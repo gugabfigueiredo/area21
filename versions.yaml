@@ -1,0 +1,40 @@
+schemaVersion: 1
+
+cluster:
+  provider: k3d
+  k3sImage: rancher/k3s:v1.32.2-k3s1
+  containerdSocket: /run/k3s/containerd/containerd.sock
+
+components:
+  bitcoind:
+    repository: bitcoin/bitcoin
+    tag: "28.1"
+    milestone: M1
+  cln:
+    repository: elementsproject/lightningd
+    tag: "v24.11.1"
+    milestone: M1
+  lnd:
+    repository: lightninglabs/lnd
+    tag: "v0.18.5-beta"
+    milestone: M2
+  strfry:
+    repository: dockurr/strfry
+    tag: "1.0.4"
+    milestone: M1
+  nostr-rs-relay:
+    repository: scsibug/nostr-rs-relay
+    tag: "0.9.0"
+    milestone: M1
+  mailpit:
+    repository: axllent/mailpit
+    tag: "v1.22.3"
+    milestone: M3
+  toxiproxy:
+    repository: ghcr.io/shopify/toxiproxy
+    tag: "2.11.0"
+    milestone: M5
+  k6-nostr:
+    repository: ghcr.io/gugabfigueiredo/area21-k6-nostr
+    tag: "0.1.0"
+    milestone: M6

@@ -1,0 +1,8 @@
+[tools]
+go = "1.26"
+helm = "3.17"
+k3d = "5.8"
+kubectl = "1.32"
+
+[env]
+KUBECONFIG = "{{ env.XDG_CONFIG_HOME | default(value=env.HOME ~ '/.config') }}/area21/kubeconfig.yaml"

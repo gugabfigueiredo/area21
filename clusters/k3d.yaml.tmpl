@@ -1,0 +1,18 @@
+apiVersion: k3d.io/v1alpha5
+kind: Simple
+metadata:
+  name: {{ .Name }}
+servers: 1
+agents: 1
+image: {{ .Image }}
+ports:
+  - port: 127.0.0.1:21080:80
+    nodeFilters:
+      - loadbalancer
+  - port: 127.0.0.1:21443:443
+    nodeFilters:
+      - loadbalancer
+options:
+  kubeconfig:
+    updateDefaultKubeconfig: false
+    switchCurrentContext: false
