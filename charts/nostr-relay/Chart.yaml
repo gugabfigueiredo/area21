@@ -1,0 +1,6 @@
+apiVersion: v2
+name: nostr-relay
+description: Swappable ephemeral Nostr relay (strfry, nostr-rs-relay, khatru) for area21
+type: application
+version: 0.1.0
+appVersion: "1.0.4"

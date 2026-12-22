@@ -1,0 +1,20 @@
+variant: strfry
+runID: local
+
+image:
+  repository: dockurr/strfry
+  tag: "1.0.4"
+  digest: ""
+  pullPolicy: IfNotPresent
+
+servicePort: 7777
+
+strfry:
+  mapsizeBytes: "1073741824"
+
+khatru:
+  requireAuth: false
+
+ingress:
+  enabled: true
+  hostSuffix: localhost

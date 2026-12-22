@@ -208,6 +208,8 @@ func TestManager_Up(t *testing.T) {
 			expectedOutput: Env{
 				RunID:      "12345678",
 				Namespace:  "a21-12345678",
+				Profile:    ProfileNone,
+				Relay:      RelayStrfry,
 				Kubeconfig: kc,
 				Context:    "k3d-area21",
 				Manifest:   manifest,
@@ -225,6 +227,22 @@ func TestManager_Up(t *testing.T) {
 			upOpts:        UpOptions{RunID: "deadbeef", Manifest: manifest},
 			runner:        &runnerStub{},
 			expectedError: errors.New("isolated kubeconfig path is required"),
+		},
+		{
+			name: "require-auth with strfry relay - should reject invalid relay option",
+			opts: Options{
+				Kubeconfig: kc,
+				Now:        func() time.Time { return fixedNow },
+			},
+			upOpts: UpOptions{
+				RunID:       "deadbeef",
+				Profile:     ProfileNostr,
+				Relay:       RelayStrfry,
+				RequireAuth: true,
+				Manifest:    manifest,
+			},
+			runner:        &runnerStub{},
+			expectedError: errors.New(`invalid relay option: --require-auth is only supported with --relay khatru, got "strfry"`),
 		},
 		{
 			name: "invalid run id - should reject before calling kubectl",

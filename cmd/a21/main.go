@@ -8,9 +8,11 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -18,6 +20,7 @@ import (
 	"github.com/gugabfigueiredo/area21"
 	"github.com/gugabfigueiredo/area21/doctor"
 	"github.com/gugabfigueiredo/area21/lab"
+	"github.com/gugabfigueiredo/area21/verify"
 	"github.com/gugabfigueiredo/area21/versions"
 )
 
@@ -30,9 +33,14 @@ commands:
   kubeconfig  print the isolated area21 kubeconfig path
   doctor      check local k3d, kubectl, helm, and isolated cluster readiness
   versions    print pinned component image versions (supports --override)
-  up          create an isolated ephemeral area21 Kubernetes namespace
+  up          create an isolated area21 namespace and optional profile (--profile core)
   down        delete an area21-managed Kubernetes namespace
-  status      list active area21-managed Kubernetes namespaces`
+  status      list active area21-managed Kubernetes namespaces
+  verify      run cross-seam contract checks in an ephemeral namespace (supports --override)
+  relay       build and import the programmable a21-relay image into local k3d (build)
+  mine        mine regtest blocks in an active area21 namespace
+  fund        send regtest BTC from bitcoind to an address in a namespace
+  logs        dump pod status, Kubernetes events, and recent logs for a namespace`
 
 type deps struct {
 	lookup  doctor.Lookup
@@ -48,7 +56,7 @@ func main() {
 
 	err := run(ctx, os.Args[1:], os.Stdout, os.Stderr, deps{})
 	switch {
-	case err == nil:
+	case err == nil, errors.Is(err, flag.ErrHelp):
 	case errors.Is(err, errUsage):
 		fmt.Fprintf(os.Stderr, "a21: %v\n%s\n", err, usage)
 		os.Exit(2)
@@ -80,16 +88,36 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, d deps) e
 		return runDown(ctx, args[1:], stdout, stderr, d)
 	case "status":
 		return runStatus(ctx, args[1:], stdout, stderr, d)
+	case "verify":
+		return runVerify(ctx, args[1:], stdout, stderr, d)
+	case "relay":
+		return runRelay(ctx, args[1:], stdout, stderr, d)
+	case "mine":
+		return runMine(ctx, args[1:], stdout, stderr, d)
+	case "fund":
+		return runFund(ctx, args[1:], stdout, stderr, d)
+	case "logs":
+		return runLogs(ctx, args[1:], stdout, stderr, d)
 	default:
 		return fmt.Errorf("%w: unknown command %q", errUsage, args[0])
 	}
 }
 
+func parseFlags(fs *flag.FlagSet, args []string) error {
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return flag.ErrHelp
+		}
+		return fmt.Errorf("%w: %w", errUsage, err)
+	}
+	return nil
+}
+
 func runKubeconfig(args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("kubeconfig", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	if err := fs.Parse(args); err != nil {
-		return fmt.Errorf("%w: %w", errUsage, err)
+	if err := parseFlags(fs, args); err != nil {
+		return err
 	}
 	if err := requireNoArgs(fs, "kubeconfig"); err != nil {
 		return err
@@ -122,8 +150,8 @@ func runClusterInit(ctx context.Context, args []string, stdout, stderr io.Writer
 	cfgPath := fs.String("config", "", "path to k3d cluster config (defaults to embedded template)")
 	clusterName := fs.String("name", "area21", "k3d cluster name")
 	kubeconfig := fs.String("kubeconfig", "", "isolated kubeconfig output path")
-	if err := fs.Parse(args); err != nil {
-		return fmt.Errorf("%w: %w", errUsage, err)
+	if err := parseFlags(fs, args); err != nil {
+		return err
 	}
 	if err := requireNoArgs(fs, "cluster init"); err != nil {
 		return err
@@ -205,8 +233,8 @@ func runClusterDestroy(ctx context.Context, args []string, stdout, stderr io.Wri
 	fs.SetOutput(stderr)
 	clusterName := fs.String("name", "area21", "k3d cluster name")
 	kubeconfig := fs.String("kubeconfig", "", "isolated kubeconfig path to remove if matching")
-	if err := fs.Parse(args); err != nil {
-		return fmt.Errorf("%w: %w", errUsage, err)
+	if err := parseFlags(fs, args); err != nil {
+		return err
 	}
 	if err := requireNoArgs(fs, "cluster destroy"); err != nil {
 		return err
@@ -256,8 +284,8 @@ func runDoctor(ctx context.Context, args []string, stdout, stderr io.Writer, d d
 	kubeconfig := fs.String("kubeconfig", "", "path to isolated kubeconfig")
 	kubeCtx := fs.String("context", "", "kubernetes context")
 	remote := fs.Bool("remote", false, "skip local docker and k3d checks for remote clusters")
-	if err := fs.Parse(args); err != nil {
-		return fmt.Errorf("%w: %w", errUsage, err)
+	if err := parseFlags(fs, args); err != nil {
+		return err
 	}
 	if err := requireNoArgs(fs, "doctor"); err != nil {
 		return err
@@ -293,8 +321,8 @@ func runVersions(args []string, stdout, stderr io.Writer) error {
 	file := fs.String("file", "", "path to versions.yaml (defaults to embedded manifest)")
 	overrides := overrideMap{}
 	fs.Var(&overrides, "override", "override a component tag (component=tag), repeatable")
-	if err := fs.Parse(args); err != nil {
-		return fmt.Errorf("%w: %w", errUsage, err)
+	if err := parseFlags(fs, args); err != nil {
+		return err
 	}
 	if err := requireNoArgs(fs, "versions"); err != nil {
 		return err
@@ -317,17 +345,29 @@ func runUp(ctx context.Context, args []string, stdout, stderr io.Writer, d deps)
 	kubeconfig := fs.String("kubeconfig", "", "path to isolated kubeconfig")
 	kubeCtx := fs.String("context", "", "kubernetes context")
 	runID := fs.String("run-id", "", "explicit run id (defaults to random)")
+	profileRaw := fs.String("profile", "none", "module profile (none, core, bitcoin, nostr)")
+	relayRaw := fs.String("relay", "strfry", "nostr relay variant (strfry, nostr-rs-relay, khatru)")
+	requireAuth := fs.Bool("require-auth", false, "require NIP-42 AUTH on khatru relay")
 	persist := fs.Bool("persist", false, "mark namespace as persistent staging")
+	keepOnFailure := fs.Bool("keep-on-failure", false, "keep namespace if deployment fails")
 	file := fs.String("file", "", "path to versions.yaml (defaults to embedded manifest)")
 	overrides := overrideMap{}
 	fs.Var(&overrides, "override", "override a component tag (component=tag), repeatable")
-	if err := fs.Parse(args); err != nil {
-		return fmt.Errorf("%w: %w", errUsage, err)
+	if err := parseFlags(fs, args); err != nil {
+		return err
 	}
 	if err := requireNoArgs(fs, "up"); err != nil {
 		return err
 	}
 
+	profile, err := lab.ParseProfile(*profileRaw)
+	if err != nil {
+		return err
+	}
+	relay, err := lab.ParseRelayVariant(*relayRaw)
+	if err != nil {
+		return err
+	}
 	kc, err := resolveKubeconfig(*kubeconfig)
 	if err != nil {
 		return err
@@ -343,15 +383,292 @@ func runUp(ctx context.Context, args []string, stdout, stderr io.Writer, d deps)
 		NewID:      d.newID,
 	})
 	env, err := mgr.Up(ctx, lab.UpOptions{
-		RunID:      *runID,
-		Persistent: *persist,
-		Manifest:   m,
+		RunID:         *runID,
+		Profile:       profile,
+		Relay:         relay,
+		RequireAuth:   *requireAuth,
+		Persistent:    *persist,
+		KeepOnFailure: *keepOnFailure,
+		Manifest:      m,
+		ChartsFS:      area21.ChartsFS(),
 	})
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(stdout, "namespace=%s run_id=%s persistent=%t\n", env.Namespace, env.RunID, env.Persistent)
+	fmt.Fprintf(stdout, "namespace=%s run_id=%s profile=%s relay=%s persistent=%t\n", env.Namespace, env.RunID, env.Profile, env.Relay, env.Persistent)
+	if env.Profile.HasBitcoind() {
+		fmt.Fprintf(stdout, "bitcoind_rpc_user=%s bitcoind_rpc_pass=%s\n", env.Credentials.BitcoindRPCUser, env.Credentials.BitcoindRPCPass)
+		fmt.Fprintf(stdout, "port_forward_bitcoind=kubectl --kubeconfig %s -n %s port-forward svc/bitcoind 18443:18443 28332:28332 28333:28333\n", env.Kubeconfig, env.Namespace)
+	}
+	if env.Profile.HasCLN() {
+		fmt.Fprintf(stdout, "cln_alice_pubkey=%s cln_alice_rune=%s\n", env.Credentials.CLNAlicePubKey, env.Credentials.CLNAliceRune)
+		fmt.Fprintf(stdout, "cln_bob_pubkey=%s cln_bob_rune=%s\n", env.Credentials.CLNBobPubKey, env.Credentials.CLNBobRune)
+		fmt.Fprintf(stdout, "port_forward_cln=kubectl --kubeconfig %s -n %s port-forward svc/cln-alice 7171:7171\n", env.Kubeconfig, env.Namespace)
+	}
+	if env.Endpoints.NostrRelayIngress != "" {
+		fmt.Fprintf(stdout, "relay_ingress=%s\n", env.Endpoints.NostrRelayIngress)
+		fmt.Fprintf(stdout, "port_forward_relay=kubectl --kubeconfig %s -n %s port-forward svc/nostr-relay 7777:7777\n", env.Kubeconfig, env.Namespace)
+	}
 	return nil
+}
+
+func runRelay(ctx context.Context, args []string, stdout, stderr io.Writer, d deps) error {
+	if len(args) == 0 {
+		return fmt.Errorf("%w: relay requires subcommand (build)", errUsage)
+	}
+	switch args[0] {
+	case "build":
+		return runRelayBuild(ctx, args[1:], stdout, stderr, d)
+	default:
+		return fmt.Errorf("%w: unknown relay subcommand %q", errUsage, args[0])
+	}
+}
+
+func runRelayBuild(ctx context.Context, args []string, stdout, stderr io.Writer, d deps) error {
+	fs := flag.NewFlagSet("relay build", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	clusterName := fs.String("cluster", "area21", "k3d cluster name to import image into")
+	contextDir := fs.String("dir", ".", "area21 repository directory containing Dockerfile.relay")
+	skipImport := fs.Bool("no-import", false, "build docker image without importing into k3d")
+	if err := parseFlags(fs, args); err != nil {
+		return err
+	}
+	if err := requireNoArgs(fs, "relay build"); err != nil {
+		return err
+	}
+	if !*skipImport {
+		if err := lab.ValidateClusterName(*clusterName); err != nil {
+			return err
+		}
+	}
+
+	m, err := area21.DefaultManifest()
+	if err != nil {
+		return err
+	}
+	comp, ok := m.Components["khatru"]
+	if !ok {
+		return errors.New("khatru component missing from versions.yaml")
+	}
+	img := comp.Image()
+	dockerfile := filepath.Join(*contextDir, "Dockerfile.relay")
+
+	runner := d.labRun
+	if runner == nil {
+		runner = lab.ExecRunner{Stream: stderr}
+	}
+	if _, err := runner.Run(ctx, "docker", "build", "-f", dockerfile, "-t", img, *contextDir); err != nil {
+		return fmt.Errorf("build relay image %s: %w", img, err)
+	}
+	if !*skipImport {
+		if _, err := runner.Run(ctx, "k3d", "image", "import", img, "-c", *clusterName); err != nil {
+			return fmt.Errorf("import relay image %s into k3d-%s: %w", img, *clusterName, err)
+		}
+		fmt.Fprintf(stdout, "image=%s cluster=%s\n", img, *clusterName)
+		return nil
+	}
+	fmt.Fprintf(stdout, "image=%s\n", img)
+	return nil
+}
+
+func runVerify(ctx context.Context, args []string, stdout, stderr io.Writer, d deps) error {
+	fs := flag.NewFlagSet("verify", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	kubeconfig := fs.String("kubeconfig", "", "path to isolated kubeconfig")
+	kubeCtx := fs.String("context", "", "kubernetes context")
+	profileRaw := fs.String("profile", "core", "module profile to verify (core, bitcoin, nostr)")
+	relayRaw := fs.String("relay", "strfry", "nostr relay variant (strfry, nostr-rs-relay, khatru)")
+	requireAuth := fs.Bool("require-auth", false, "verify NIP-42 AUTH enforcement on khatru relay")
+	checkIngress := fs.Bool("check-ingress", true, "verify local k3d Traefik ingress routing on 127.0.0.1:21080")
+	keepOnFailure := fs.Bool("keep-on-failure", false, "keep namespace when a contract check fails")
+	file := fs.String("file", "", "path to versions.yaml (defaults to embedded manifest)")
+	overrides := overrideMap{}
+	fs.Var(&overrides, "override", "override a component tag (component=tag), repeatable")
+	if err := parseFlags(fs, args); err != nil {
+		return err
+	}
+	if err := requireNoArgs(fs, "verify"); err != nil {
+		return err
+	}
+
+	profile, err := lab.ParseProfile(*profileRaw)
+	if err != nil {
+		return err
+	}
+	if profile == lab.ProfileNone {
+		return fmt.Errorf("%w: verify requires a profile with modules (core, bitcoin, nostr)", errUsage)
+	}
+	relay, err := lab.ParseRelayVariant(*relayRaw)
+	if err != nil {
+		return err
+	}
+	kc, err := resolveKubeconfig(*kubeconfig)
+	if err != nil {
+		return err
+	}
+	m, err := loadManifest(*file, overrides)
+	if err != nil {
+		return err
+	}
+
+	doIngress := *checkIngress
+	if doIngress && !flagWasSet(fs, "check-ingress") {
+		if isLocalK3d, _ := lab.KubeconfigOwnedByCluster(kc, "area21"); !isLocalK3d {
+			doIngress = false
+		}
+	}
+
+	mgr := lab.NewManager(d.labRun, lab.Options{
+		Kubeconfig: kc,
+		Context:    *kubeCtx,
+		NewID:      d.newID,
+	})
+	env, err := mgr.Up(ctx, lab.UpOptions{
+		Profile:       profile,
+		Relay:         relay,
+		RequireAuth:   *requireAuth,
+		KeepOnFailure: *keepOnFailure,
+		PortForward:   true,
+		Manifest:      m,
+		ChartsFS:      area21.ChartsFS(),
+	})
+	if err != nil {
+		return err
+	}
+
+	results := verify.RunAll(ctx, env, verify.Options{
+		RequireAuth:  *requireAuth,
+		CheckIngress: doIngress,
+	})
+	_ = env.Close()
+
+	for _, r := range results {
+		status := "PASS"
+		detail := r.Detail
+		if !r.Passed {
+			status = "FAIL"
+			detail = r.Err.Error()
+		}
+		fmt.Fprintf(stdout, "[%-4s] %-16s %-20s (%s) %s\n", status, r.Seam, r.Check, r.Duration.Round(time.Millisecond), detail)
+	}
+
+	passed := verify.AllPassed(results)
+	var verifyErr error
+	if !passed {
+		verifyErr = errors.New("contract verification failed")
+		diagCtx, diagCancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		if diag, diagErr := mgr.Diagnostics(diagCtx, env.Namespace); diagErr == nil {
+			fmt.Fprintln(stderr, diag)
+		}
+		diagCancel()
+		if *keepOnFailure {
+			fmt.Fprintf(stderr, "a21: keeping namespace %s for inspection\n", env.Namespace)
+			return verifyErr
+		}
+	}
+
+	cleanCtx, cleanCancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
+	defer cleanCancel()
+	if err := mgr.Down(cleanCtx, env.Namespace, lab.DownOptions{}); err != nil {
+		return errors.Join(verifyErr, fmt.Errorf("cleanup %s: %w", env.Namespace, err))
+	}
+	return verifyErr
+}
+
+func runMine(ctx context.Context, args []string, stdout, stderr io.Writer, d deps) error {
+	fs := flag.NewFlagSet("mine", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	kubeconfig := fs.String("kubeconfig", "", "path to isolated kubeconfig")
+	kubeCtx := fs.String("context", "", "kubernetes context")
+	if err := parseFlags(fs, args); err != nil {
+		return err
+	}
+	if fs.NArg() < 1 || fs.NArg() > 2 {
+		return fmt.Errorf("%w: mine requires <namespace> [blocks]", errUsage)
+	}
+	blocks := 1
+	if fs.NArg() == 2 {
+		n, err := strconv.Atoi(fs.Arg(1))
+		if err != nil || n <= 0 {
+			return fmt.Errorf("%w: blocks must be a positive integer, got %q", errUsage, fs.Arg(1))
+		}
+		blocks = n
+	}
+
+	kc, err := resolveKubeconfig(*kubeconfig)
+	if err != nil {
+		return err
+	}
+	mgr := lab.NewManager(d.labRun, lab.Options{Kubeconfig: kc, Context: *kubeCtx})
+	height, err := mgr.Mine(ctx, fs.Arg(0), blocks)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(stdout, "namespace=%s mined=%d height=%d\n", fs.Arg(0), blocks, height)
+	return nil
+}
+
+func runFund(ctx context.Context, args []string, stdout, stderr io.Writer, d deps) error {
+	fs := flag.NewFlagSet("fund", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	kubeconfig := fs.String("kubeconfig", "", "path to isolated kubeconfig")
+	kubeCtx := fs.String("context", "", "kubernetes context")
+	if err := parseFlags(fs, args); err != nil {
+		return err
+	}
+	if fs.NArg() != 3 {
+		return fmt.Errorf("%w: fund requires <namespace> <address> <btc>", errUsage)
+	}
+	amount, err := strconv.ParseFloat(fs.Arg(2), 64)
+	if err != nil || math.IsNaN(amount) || math.IsInf(amount, 0) || amount <= 0 {
+		return fmt.Errorf("%w: btc amount must be a finite positive number, got %q", errUsage, fs.Arg(2))
+	}
+
+	kc, err := resolveKubeconfig(*kubeconfig)
+	if err != nil {
+		return err
+	}
+	mgr := lab.NewManager(d.labRun, lab.Options{Kubeconfig: kc, Context: *kubeCtx})
+	txid, err := mgr.Fund(ctx, fs.Arg(0), fs.Arg(1), amount)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(stdout, "namespace=%s txid=%s\n", fs.Arg(0), txid)
+	return nil
+}
+
+func runLogs(ctx context.Context, args []string, stdout, stderr io.Writer, d deps) error {
+	fs := flag.NewFlagSet("logs", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	kubeconfig := fs.String("kubeconfig", "", "path to isolated kubeconfig")
+	kubeCtx := fs.String("context", "", "kubernetes context")
+	if err := parseFlags(fs, args); err != nil {
+		return err
+	}
+	if fs.NArg() != 1 {
+		return fmt.Errorf("%w: logs requires exactly one <namespace>", errUsage)
+	}
+	kc, err := resolveKubeconfig(*kubeconfig)
+	if err != nil {
+		return err
+	}
+	mgr := lab.NewManager(d.labRun, lab.Options{Kubeconfig: kc, Context: *kubeCtx})
+	diag, err := mgr.Diagnostics(ctx, fs.Arg(0))
+	if err != nil {
+		return err
+	}
+	fmt.Fprint(stdout, diag)
+	return nil
+}
+
+func flagWasSet(fs *flag.FlagSet, name string) bool {
+	found := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == name {
+			found = true
+		}
+	})
+	return found
 }
 
 func runDown(ctx context.Context, args []string, stdout, stderr io.Writer, d deps) error {
@@ -360,8 +677,8 @@ func runDown(ctx context.Context, args []string, stdout, stderr io.Writer, d dep
 	kubeconfig := fs.String("kubeconfig", "", "path to isolated kubeconfig")
 	kubeCtx := fs.String("context", "", "kubernetes context")
 	force := fs.Bool("force", false, "allow deleting persistent staging namespaces")
-	if err := fs.Parse(args); err != nil {
-		return fmt.Errorf("%w: %w", errUsage, err)
+	if err := parseFlags(fs, args); err != nil {
+		return err
 	}
 	if fs.NArg() != 1 {
 		return fmt.Errorf("%w: down requires exactly one <namespace>", errUsage)
@@ -388,8 +705,8 @@ func runStatus(ctx context.Context, args []string, stdout, stderr io.Writer, d d
 	fs.SetOutput(stderr)
 	kubeconfig := fs.String("kubeconfig", "", "path to isolated kubeconfig")
 	kubeCtx := fs.String("context", "", "kubernetes context")
-	if err := fs.Parse(args); err != nil {
-		return fmt.Errorf("%w: %w", errUsage, err)
+	if err := parseFlags(fs, args); err != nil {
+		return err
 	}
 	if err := requireNoArgs(fs, "status"); err != nil {
 		return err

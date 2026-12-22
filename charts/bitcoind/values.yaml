@@ -1,0 +1,19 @@
+image:
+  repository: bitcoin/bitcoin
+  tag: "28.1"
+  digest: ""
+  pullPolicy: IfNotPresent
+
+rpc:
+  user: area21
+  password: area21pass
+  port: 18443
+
+p2p:
+  port: 18444
+
+zmq:
+  rawBlockPort: 28332
+  rawTxPort: 28333
+
+fallbackFee: "0.0002"

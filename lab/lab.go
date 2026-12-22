@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"regexp"
 	"slices"
 	"strconv"
@@ -28,6 +29,8 @@ var (
 	ErrInvalidRunID        = errors.New("invalid run id")
 	ErrUnmanagedTarget     = errors.New("namespace is not managed by area21")
 	ErrPersistentNamespace = errors.New("namespace is marked persistent; pass --force to delete")
+	ErrNamespaceNotFound   = errors.New("namespace not found")
+	ErrInvalidRelayOption  = errors.New("invalid relay option")
 	runIDPattern           = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]{0,38}[a-z0-9])?$`)
 )
 
@@ -47,9 +50,15 @@ type Options struct {
 
 // UpOptions configures a single ephemeral or persistent lab run.
 type UpOptions struct {
-	RunID      string
-	Persistent bool
-	Manifest   versions.Manifest
+	RunID         string
+	Profile       Profile
+	Relay         RelayVariant
+	RequireAuth   bool
+	Persistent    bool
+	KeepOnFailure bool
+	PortForward   bool
+	Manifest      versions.Manifest
+	ChartsFS      fs.FS
 }
 
 // DownOptions configures teardown guards for a namespace deletion.
@@ -57,15 +66,51 @@ type DownOptions struct {
 	Force bool
 }
 
-// Env represents a running area21 namespace and its resolved version manifest.
+// Endpoints holds host-reachable and ingress URLs for deployed services.
+type Endpoints struct {
+	BitcoindRPC        string
+	BitcoindZMQBlock   string
+	BitcoindZMQTx      string
+	CLNAliceREST       string
+	CLNBobREST         string
+	NostrRelayWS       string
+	NostrRelayHTTP     string
+	NostrRelayIngress  string
+}
+
+// Credentials holds generated credentials and node identifiers for deployed services.
+type Credentials struct {
+	BitcoindRPCUser string
+	BitcoindRPCPass string
+	CLNAliceRune    string
+	CLNBobRune      string
+	CLNAlicePubKey  string
+	CLNBobPubKey    string
+}
+
+// Env represents a running area21 namespace, endpoints, credentials, and resolved manifest.
 type Env struct {
-	RunID      string
-	Namespace  string
-	Kubeconfig string
-	Context    string
-	Manifest   versions.Manifest
-	CreatedAt  time.Time
-	Persistent bool
+	RunID       string
+	Namespace   string
+	Profile     Profile
+	Relay       RelayVariant
+	Kubeconfig  string
+	Context     string
+	Manifest    versions.Manifest
+	Endpoints   Endpoints
+	Credentials Credentials
+	CreatedAt   time.Time
+	Persistent  bool
+
+	forwarder *PortForwarder
+}
+
+// Close terminates any active local port-forwards associated with the environment.
+func (e *Env) Close() error {
+	if e == nil || e.forwarder == nil {
+		return nil
+	}
+	return e.forwarder.Close()
 }
 
 // NamespaceInfo summarizes an active area21-managed Kubernetes namespace.
@@ -76,7 +121,7 @@ type NamespaceInfo struct {
 	Ephemeral bool
 }
 
-// Manager creates, inspects, and deletes area21 Kubernetes namespaces.
+// Manager creates, inspects, deploys into, and deletes area21 Kubernetes namespaces.
 type Manager struct {
 	runner Runner
 	opts   Options
@@ -96,11 +141,20 @@ func NewManager(runner Runner, opts Options) *Manager {
 	return &Manager{runner: runner, opts: opts}
 }
 
-// Up atomically creates and labels an isolated area21 Kubernetes namespace.
+// Up atomically creates a labelled namespace, deploys the requested profile, and optionally starts port-forwards.
 func (m *Manager) Up(ctx context.Context, opts UpOptions) (Env, error) {
 	kc, err := ValidateKubeconfig(m.opts.Kubeconfig)
 	if err != nil {
 		return Env{}, err
+	}
+	if opts.Profile == "" {
+		opts.Profile = ProfileNone
+	}
+	if opts.Relay == "" {
+		opts.Relay = RelayStrfry
+	}
+	if opts.RequireAuth && opts.Relay != RelayKhatru {
+		return Env{}, fmt.Errorf("%w: --require-auth is only supported with --relay khatru, got %q", ErrInvalidRelayOption, opts.Relay)
 	}
 	runID := strings.TrimSpace(opts.RunID)
 	if runID == "" {
@@ -123,15 +177,34 @@ func (m *Manager) Up(ctx context.Context, opts UpOptions) (Env, error) {
 		return Env{}, fmt.Errorf("create namespace %s: %w", ns, err)
 	}
 
-	return Env{
-		RunID:      runID,
-		Namespace:  ns,
-		Kubeconfig: kc,
-		Context:    m.opts.Context,
-		Manifest:   opts.Manifest,
-		CreatedAt:  m.opts.Now(),
-		Persistent: opts.Persistent,
-	}, nil
+	creds, err := m.deployProfile(ctx, kc, ns, runID, opts)
+	if err != nil {
+		return Env{}, m.handlePartialUpFailure(ctx, kc, ns, opts.KeepOnFailure, err)
+	}
+
+	env := Env{
+		RunID:       runID,
+		Namespace:   ns,
+		Profile:     opts.Profile,
+		Relay:       opts.Relay,
+		Kubeconfig:  kc,
+		Context:     m.opts.Context,
+		Manifest:    opts.Manifest,
+		Credentials: creds,
+		CreatedAt:   m.opts.Now(),
+		Persistent:  opts.Persistent,
+	}
+	if opts.Profile.HasRelay() {
+		env.Endpoints.NostrRelayIngress = fmt.Sprintf("ws://relay-%s.localhost:21080", runID)
+	}
+
+	if opts.PortForward && opts.Profile != ProfileNone {
+		if err := m.startPortForwards(ctx, kc, ns, &env); err != nil {
+			_ = env.Close()
+			return Env{}, m.handlePartialUpFailure(ctx, kc, ns, opts.KeepOnFailure, err)
+		}
+	}
+	return env, nil
 }
 
 // Down verifies area21 ownership and persistence guards before deleting a namespace.
@@ -140,9 +213,9 @@ func (m *Manager) Down(ctx context.Context, namespace string, opts DownOptions) 
 	if err != nil {
 		return err
 	}
-	ns := strings.TrimSpace(namespace)
-	if !strings.HasPrefix(ns, NamespacePrefix) || !runIDPattern.MatchString(strings.TrimPrefix(ns, NamespacePrefix)) {
-		return fmt.Errorf("%w: %q must match %s<run-id>", ErrUnmanagedTarget, ns, NamespacePrefix)
+	ns, err := validateManagedNamespace(namespace)
+	if err != nil {
+		return err
 	}
 
 	exists, err := m.verifyDeletable(ctx, kc, ns, opts.Force)
@@ -193,6 +266,94 @@ func (m *Manager) List(ctx context.Context) ([]NamespaceInfo, error) {
 	return infos, nil
 }
 
+func (m *Manager) startPortForwards(ctx context.Context, kc, ns string, env *Env) error {
+	pf := NewPortForwarder(kc, m.opts.Context, ns)
+	env.forwarder = pf
+
+	if env.Profile.HasBitcoind() {
+		rpcPort, err := pf.Forward(ctx, "bitcoind", 18443)
+		if err != nil {
+			return err
+		}
+		zmqBlockPort, err := pf.Forward(ctx, "bitcoind", 28332)
+		if err != nil {
+			return err
+		}
+		zmqTxPort, err := pf.Forward(ctx, "bitcoind", 28333)
+		if err != nil {
+			return err
+		}
+		env.Endpoints.BitcoindRPC = fmt.Sprintf("http://127.0.0.1:%d", rpcPort)
+		env.Endpoints.BitcoindZMQBlock = fmt.Sprintf("tcp://127.0.0.1:%d", zmqBlockPort)
+		env.Endpoints.BitcoindZMQTx = fmt.Sprintf("tcp://127.0.0.1:%d", zmqTxPort)
+	}
+	if env.Profile.HasCLN() {
+		alicePort, err := pf.Forward(ctx, "cln-alice", 7171)
+		if err != nil {
+			return err
+		}
+		bobPort, err := pf.Forward(ctx, "cln-bob", 7171)
+		if err != nil {
+			return err
+		}
+		env.Endpoints.CLNAliceREST = fmt.Sprintf("http://127.0.0.1:%d", alicePort)
+		env.Endpoints.CLNBobREST = fmt.Sprintf("http://127.0.0.1:%d", bobPort)
+	}
+	if env.Profile.HasRelay() {
+		relayPort, err := pf.Forward(ctx, "nostr-relay", 7777)
+		if err != nil {
+			return err
+		}
+		env.Endpoints.NostrRelayWS = fmt.Sprintf("ws://127.0.0.1:%d", relayPort)
+		env.Endpoints.NostrRelayHTTP = fmt.Sprintf("http://127.0.0.1:%d", relayPort)
+	}
+	return nil
+}
+
+func (m *Manager) handlePartialUpFailure(ctx context.Context, kc, ns string, keep bool, cause error) error {
+	baseCtx := context.WithoutCancel(ctx)
+	diagCtx, diagCancel := context.WithTimeout(baseCtx, 30*time.Second)
+	diag := m.collectDiagnostics(diagCtx, kc, ns)
+	diagCancel()
+
+	var cleanErr error
+	if !keep {
+		delCtx, delCancel := context.WithTimeout(baseCtx, 60*time.Second)
+		_, cleanErr = m.runner.Run(delCtx, "kubectl", m.kubectlArgs(kc, "delete", "namespace", ns, "--ignore-not-found=true", "--wait=false")...)
+		delCancel()
+	}
+	if cleanErr != nil {
+		return fmt.Errorf("%w (cleanup %s failed: %v)\n\n%s", cause, ns, cleanErr, diag)
+	}
+	return fmt.Errorf("%w\n\n%s", cause, diag)
+}
+
+func validateManagedNamespace(namespace string) (string, error) {
+	ns := strings.TrimSpace(namespace)
+	if !strings.HasPrefix(ns, NamespacePrefix) || !runIDPattern.MatchString(strings.TrimPrefix(ns, NamespacePrefix)) {
+		return "", fmt.Errorf("%w: %q must match %s<run-id>", ErrUnmanagedTarget, ns, NamespacePrefix)
+	}
+	return ns, nil
+}
+
+func (m *Manager) requireManagedNamespace(ctx context.Context, kc, ns string) error {
+	out, err := m.runner.Run(ctx, "kubectl", m.kubectlArgs(kc, "get", "namespace", ns, "-o", "json", "--ignore-not-found=true")...)
+	if err != nil {
+		return fmt.Errorf("inspect namespace %s: %w", ns, err)
+	}
+	if len(strings.TrimSpace(string(out))) == 0 {
+		return fmt.Errorf("%w: %s", ErrNamespaceNotFound, ns)
+	}
+	var item k8sNamespace
+	if err := json.Unmarshal(out, &item); err != nil {
+		return fmt.Errorf("decode namespace %s: %w", ns, err)
+	}
+	if item.Metadata.Labels[ManagedByLabel] != ManagedByValue {
+		return fmt.Errorf("%w: %s lacks label %s=%s", ErrUnmanagedTarget, ns, ManagedByLabel, ManagedByValue)
+	}
+	return nil
+}
+
 func (m *Manager) verifyDeletable(ctx context.Context, kc, ns string, force bool) (bool, error) {
 	out, err := m.runner.Run(ctx, "kubectl", m.kubectlArgs(kc, "get", "namespace", ns, "-o", "json", "--ignore-not-found=true")...)
 	if err != nil {
@@ -209,7 +370,7 @@ func (m *Manager) verifyDeletable(ctx context.Context, kc, ns string, force bool
 	if item.Metadata.Labels[ManagedByLabel] != ManagedByValue {
 		return false, fmt.Errorf("%w: %s lacks label %s=%s", ErrUnmanagedTarget, ns, ManagedByLabel, ManagedByValue)
 	}
-	if item.Metadata.Labels[EphemeralLabel] == "false" && !force {
+	if item.Metadata.Labels[EphemeralLabel] != "true" && !force {
 		return false, fmt.Errorf("%w: %s", ErrPersistentNamespace, ns)
 	}
 	return true, nil

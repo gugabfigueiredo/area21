@@ -26,7 +26,7 @@ components:
   bitcoind:
     repository: bitcoin/bitcoin
     tag: "28.1"
-    digest: sha256:abc123
+    digest: sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
     milestone: M1
 `,
 			expectedOutput: Manifest{
@@ -40,7 +40,7 @@ components:
 					"bitcoind": {
 						Repository: "bitcoin/bitcoin",
 						Tag:        "28.1",
-						Digest:     "sha256:abc123",
+						Digest:     "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
 						Milestone:  "M1",
 					},
 				},
@@ -65,6 +65,16 @@ components:
 			name:          "cluster k3sImage uses floating latest tag - should reject manifest",
 			input:         "schemaVersion: 1\ncluster:\n  k3sImage: rancher/k3s:latest\ncomponents:\n  bitcoind:\n    repository: bitcoin/bitcoin\n    tag: '28.1'\n",
 			expectedError: errors.New(`invalid versions manifest: cluster.k3sImage cannot use floating tag "latest"`),
+		},
+		{
+			name:          "component digest is malformed - should reject manifest",
+			input:         "schemaVersion: 1\ncomponents:\n  bitcoind:\n    repository: bitcoin/bitcoin\n    tag: '28.1'\n    digest: sha256:short\n",
+			expectedError: errors.New(`invalid versions manifest: bitcoind digest "sha256:short" must match sha256:<64 hex chars>`),
+		},
+		{
+			name:          "component repository has injection chars - should reject manifest",
+			input:         "schemaVersion: 1\ncomponents:\n  bitcoind:\n    repository: bitcoin/bitcoin,evil=1\n    tag: '28.1'\n",
+			expectedError: errors.New(`invalid versions manifest: bitcoind repository "bitcoin/bitcoin,evil=1" is not a valid OCI repository`),
 		},
 		{
 			name:          "no components defined - should return validation error",

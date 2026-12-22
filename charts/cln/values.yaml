@@ -1,0 +1,26 @@
+nodeName: cln-alice
+alias: alice
+
+image:
+  repository: elementsproject/lightningd
+  tag: "v24.11.1"
+  digest: ""
+  pullPolicy: IfNotPresent
+
+bitcoind:
+  image: bitcoin/bitcoin:28.1
+  host: bitcoind
+  rpcPort: 18443
+  rpcUser: area21
+  rpcPassword: area21pass
+  minHeight: 101
+
+ports:
+  p2p: 9735
+  rest: 7171
+  grpc: 9736
+
+clnrest:
+  protocol: http
+
+developerFlags: true

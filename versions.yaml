@@ -26,6 +26,10 @@ components:
     repository: scsibug/nostr-rs-relay
     tag: "0.9.0"
     milestone: M1
+  khatru:
+    repository: ghcr.io/gugabfigueiredo/area21-relay
+    tag: "0.1.0"
+    milestone: M1
   mailpit:
     repository: axllent/mailpit
     tag: "v1.22.3"

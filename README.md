@@ -27,10 +27,26 @@ a21 doctor --remote --kubeconfig /path/to/remote.yaml
 a21 kubeconfig
 a21 versions
 a21 versions --override bitcoind=30.2
-a21 up
+
+# Ephemeral stack lifecycle
+a21 up --profile core
+a21 up --profile core --relay nostr-rs-relay
+a21 up --profile core --override bitcoind=29.0
 a21 status
+a21 mine <namespace> 6
+a21 fund <namespace> <bech32-addr> 1.5
+a21 logs <namespace>
 a21 down <namespace>
 a21 down --force <persistent-namespace>
+
+# Automated cross-seam upgrade verification (spins up, runs contracts, tears down)
+a21 verify --profile core
+a21 verify --profile core --override bitcoind=29.0
+a21 verify --profile nostr --relay nostr-rs-relay
+
+# Build and import the programmable NIP-42 relay locally, then verify NIP-42 AUTH
+a21 relay build
+a21 verify --profile nostr --relay khatru --require-auth
 ```
 
 Inside `area21/`, `.mise.toml` automatically scopes `KUBECONFIG` to `~/.config/area21/kubeconfig.yaml`. Outside `area21/`:
@@ -43,8 +59,12 @@ KUBECONFIG=$(a21 kubeconfig) kubectl get ns
 
 ```go
 env := area21.Start(t, area21.Options{
-    Overrides:     map[string]string{"bitcoind": "30.2"},
+    Profile:       lab.ProfileCore,
+    Relay:         lab.RelayStrfry,
+    Overrides:     map[string]string{"bitcoind": "29.0"},
     KeepOnFailure: true,
 })
-_ = env.Namespace
+_ = env.Endpoints.BitcoindRPC
+_ = env.Endpoints.CLNAliceREST
+_ = env.Endpoints.NostrRelayWS
 ```

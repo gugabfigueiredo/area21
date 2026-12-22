@@ -17,8 +17,10 @@ var (
 	ErrUnknownComponent = errors.New("unknown component")
 	ErrInvalidOverride  = errors.New("invalid version override")
 
-	ociTagPattern = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$`)
-	floatingTags  = map[string]struct{}{
+	ociRepoPattern   = regexp.MustCompile(`^[a-z0-9]+([._-][a-z0-9]+)*(:[0-9]+)?(/[a-z0-9]+([._-][a-z0-9]+)*)*$`)
+	ociTagPattern    = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$`)
+	ociDigestPattern = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+	floatingTags     = map[string]struct{}{
 		"latest":  {},
 		"main":    {},
 		"master":  {},
@@ -134,10 +136,13 @@ func validate(m Manifest) error {
 	}
 	for _, name := range m.SortedNames() {
 		c := m.Components[name]
-		if strings.TrimSpace(c.Repository) == "" {
-			return fmt.Errorf("%w: component %s missing repository", ErrInvalidManifest, name)
+		if err := validateRepo(name, c.Repository); err != nil {
+			return err
 		}
 		if err := validateTag(name, c.Tag, ErrInvalidManifest); err != nil {
+			return err
+		}
+		if err := validateDigest(name, c.Digest); err != nil {
 			return err
 		}
 	}
@@ -149,12 +154,40 @@ func validateCluster(c Cluster) error {
 	if img == "" {
 		return nil
 	}
-	ref, _, _ := strings.Cut(img, "@")
+	ref, digest, hasDigest := strings.Cut(img, "@")
+	if hasDigest {
+		if err := validateDigest("cluster.k3sImage", digest); err != nil {
+			return err
+		}
+	}
 	idx := strings.LastIndex(ref, ":")
 	if idx <= 0 || idx == len(ref)-1 {
 		return fmt.Errorf("%w: cluster.k3sImage %q must include a pinned tag", ErrInvalidManifest, img)
 	}
+	if err := validateRepo("cluster.k3sImage", ref[:idx]); err != nil {
+		return err
+	}
 	return validateTag("cluster.k3sImage", ref[idx+1:], ErrInvalidManifest)
+}
+
+func validateRepo(component, repo string) error {
+	if strings.TrimSpace(repo) == "" {
+		return fmt.Errorf("%w: component %s missing repository", ErrInvalidManifest, component)
+	}
+	if !ociRepoPattern.MatchString(repo) {
+		return fmt.Errorf("%w: %s repository %q is not a valid OCI repository", ErrInvalidManifest, component, repo)
+	}
+	return nil
+}
+
+func validateDigest(component, digest string) error {
+	if digest == "" {
+		return nil
+	}
+	if !ociDigestPattern.MatchString(digest) {
+		return fmt.Errorf("%w: %s digest %q must match sha256:<64 hex chars>", ErrInvalidManifest, component, digest)
+	}
+	return nil
 }
 
 func validateTag(component, tag string, sentinel error) error {

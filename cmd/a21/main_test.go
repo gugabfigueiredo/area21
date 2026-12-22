@@ -112,10 +112,32 @@ func TestRun(t *testing.T) {
 			name:           "up with explicit run id - should atomically create namespace using isolated kubeconfig",
 			args:           []string{"up", "--kubeconfig", area21KC, "--run-id", "demo1"},
 			runner:         &labRunnerStub{},
-			expectedOutput: "namespace=a21-demo1 run_id=demo1 persistent=false\n",
+			expectedOutput: "namespace=a21-demo1 run_id=demo1 profile=none relay=strfry persistent=false\n",
 			expectedRunCalled: []string{
 				"kubectl --kubeconfig " + area21KC + " create -f -",
 			},
+		},
+		{
+			name:           "relay build - should build Dockerfile.relay and import into k3d",
+			args:           []string{"relay", "build", "--dir", "/tmp/repo", "--cluster", "area21"},
+			runner:         &labRunnerStub{},
+			expectedOutput: "image=ghcr.io/gugabfigueiredo/area21-relay:0.1.0 cluster=area21\n",
+			expectedRunCalled: []string{
+				"docker build -f /tmp/repo/Dockerfile.relay -t ghcr.io/gugabfigueiredo/area21-relay:0.1.0 /tmp/repo",
+				"k3d image import ghcr.io/gugabfigueiredo/area21-relay:0.1.0 -c area21",
+			},
+		},
+		{
+			name:          "fund with +Inf amount - should return usage error",
+			args:          []string{"fund", "--kubeconfig", area21KC, "a21-demo1", "bcrt1qtest", "Inf"},
+			runner:        &labRunnerStub{},
+			expectedError: errors.New(`usage: btc amount must be a finite positive number, got "Inf"`),
+		},
+		{
+			name:          "logs against kube-system - should refuse unmanaged namespace",
+			args:          []string{"logs", "--kubeconfig", area21KC, "kube-system"},
+			runner:        &labRunnerStub{},
+			expectedError: errors.New(`namespace is not managed by area21: "kube-system" must match a21-<run-id>`),
 		},
 		{
 			name: "down with valid managed namespace - should inspect and delete using isolated kubeconfig",
