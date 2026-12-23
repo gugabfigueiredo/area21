@@ -9,6 +9,13 @@ prometheus:
     enabled: true
     host: "prometheus.localhost"
 
+kubeStateMetrics:
+  image:
+    repository: registry.k8s.io/kube-state-metrics/kube-state-metrics
+    tag: "v2.16.0"
+    digest: ""
+    pullPolicy: IfNotPresent
+
 pushgateway:
   image:
     repository: prom/pushgateway

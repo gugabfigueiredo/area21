@@ -572,10 +572,10 @@ func runRemove(ctx context.Context, args []string, stdout, stderr io.Writer, d d
 	}
 	users := strings.Join(removed.UsedBy, " and ")
 	if removed.Replaceable {
-		fmt.Fprintf(stderr, "a21: %s still uses %s; a relay you add with --name %s takes over that address and starts empty\n", users, lab.RelayURL(removed.Part), removed.Part)
+		fmt.Fprintf(stderr, "a21: %s is set to use %s; a relay you add with --name %s takes over that address and starts empty\n", users, lab.RelayURL(removed.Part), removed.Part)
 		return nil
 	}
-	fmt.Fprintf(stderr, "a21: still running without %s: %s; a new %s cannot take its place, so remove them before you add one\n", removed.Part, users, removed.Part)
+	fmt.Fprintf(stderr, "a21: %s depended on it and cannot use a new %s, so remove them before you add one\n", users, removed.Part)
 	return nil
 }
 

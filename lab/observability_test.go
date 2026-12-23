@@ -17,9 +17,10 @@ func TestManager_ObservabilityLifecycle(t *testing.T) {
 	obsManifest := versions.Manifest{
 		SchemaVersion: 1,
 		Components: map[string]versions.Component{
-			"prometheus":  {Repository: "prom/prometheus", Tag: "v3.2.1", Milestone: "M2"},
-			"pushgateway": {Repository: "prom/pushgateway", Tag: "v1.11.0", Milestone: "M2"},
-			"grafana":     {Repository: "grafana/grafana", Tag: "11.5.2", Milestone: "M2"},
+			"prometheus":         {Repository: "prom/prometheus", Tag: "v3.2.1", Milestone: "M2"},
+			"pushgateway":        {Repository: "prom/pushgateway", Tag: "v1.11.0", Milestone: "M2"},
+			"grafana":            {Repository: "grafana/grafana", Tag: "11.5.2", Milestone: "M2"},
+			"kube-state-metrics": {Repository: "ksm", Tag: "v2.16.0", Milestone: "M2"},
 		},
 	}
 	chartsFS := fstest.MapFS{
@@ -47,6 +48,7 @@ func TestManager_ObservabilityLifecycle(t *testing.T) {
 	assert.Equal(t, "kubectl --kubeconfig "+kc+" create -f -", runner.calls[2])
 	assert.Contains(t, runner.calls[3], "helm upgrade --install observability ")
 	assert.Contains(t, runner.calls[3], "--set-string grafana.image.tag=11.5.2")
+	assert.Contains(t, runner.calls[3], "--set-string kubeStateMetrics.image.repository=ksm --set-string kubeStateMetrics.image.tag=v2.16.0")
 
 	runner.outputs[getKey] = []byte(`{"metadata":{"name":"a21-observability","labels":{"app.kubernetes.io/managed-by":"area21","area21.dev/ephemeral":"false"}}}`)
 	info, err = mgr.ObservabilityStatus(context.Background())
@@ -101,12 +103,13 @@ func TestManager_ObservabilityImages(t *testing.T) {
 	pod := func(name, image, ready, deleted string) string {
 		return `{"kind":"Pod","metadata":{"labels":{"app.kubernetes.io/name":"` + name + `"},"deletionTimestamp":"` + deleted + `"},"spec":{"containers":[{"name":"` + name + `","image":"` + image + `"}]},"status":{"conditions":[{"type":"Ready","status":"` + ready + `"}]}}`
 	}
-	others := deployment("prometheus", "localhost:5000/prom/prometheus") + "," + deployment("pushgateway", "prom/pushgateway:v1.11.0@sha256:ab")
+	others := deployment("prometheus", "localhost:5000/prom/prometheus") + "," + deployment("pushgateway", "prom/pushgateway:v1.11.0@sha256:ab") + "," + deployment("kube-state-metrics", "ksm:v2.16.0")
 	withGrafana := func(tag string) versions.Manifest {
 		return versions.Manifest{Components: map[string]versions.Component{
-			"prometheus":  {Repository: "localhost:5000/prom/prometheus"},
-			"pushgateway": {Repository: "prom/pushgateway", Tag: "v1.11.0", Digest: "sha256:ab"},
-			"grafana":     {Repository: "grafana/grafana", Tag: tag},
+			"prometheus":         {Repository: "localhost:5000/prom/prometheus"},
+			"pushgateway":        {Repository: "prom/pushgateway", Tag: "v1.11.0", Digest: "sha256:ab"},
+			"grafana":            {Repository: "grafana/grafana", Tag: tag},
+			"kube-state-metrics": {Repository: "ksm", Tag: "v2.16.0"},
 		}}
 	}
 	tt := []struct {

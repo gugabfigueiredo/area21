@@ -1,54 +1,3 @@
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: prometheus-config
-  labels:
-    app.kubernetes.io/name: prometheus
-    app.kubernetes.io/managed-by: area21
-data:
-  prometheus.yml: |
-    global:
-      scrape_interval: 5s
-      evaluation_interval: 5s
-    scrape_configs:
-      - job_name: prometheus
-        scrape_interval: 15s
-        static_configs:
-          - targets: ["localhost:9090"]
-      - job_name: pushgateway
-        honor_labels: true
-        scrape_interval: 5s
-        static_configs:
-          - targets: ["pushgateway:9091"]
-      - job_name: area21-pods
-        scrape_interval: 5s
-        kubernetes_sd_configs:
-          - role: pod
-        relabel_configs:
-          - source_labels: [__meta_kubernetes_namespace]
-            action: keep
-            regex: a21-.*
-          - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_scrape]
-            action: keep
-            regex: "true"
-          - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_path]
-            action: replace
-            target_label: __metrics_path__
-            regex: (.+)
-          - source_labels: [__address__, __meta_kubernetes_pod_annotation_prometheus_io_port]
-            action: replace
-            regex: ([^:]+)(?::\d+)?;(\d+)
-            replacement: $1:$2
-            target_label: __address__
-          - source_labels: [__meta_kubernetes_namespace]
-            target_label: namespace
-          - source_labels: [__meta_kubernetes_pod_name]
-            target_label: pod
-          - source_labels: [__meta_kubernetes_pod_label_app_kubernetes_io_name]
-            target_label: app
-          - source_labels: [__meta_kubernetes_pod_label_area21_dev_relay_variant]
-            target_label: relay_variant
----
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -65,6 +14,8 @@ spec:
       app.kubernetes.io/name: prometheus
   template:
     metadata:
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/prometheus-config.yaml") . | sha256sum }}
       labels:
         app.kubernetes.io/name: prometheus
         app.kubernetes.io/managed-by: area21

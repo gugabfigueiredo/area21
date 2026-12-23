@@ -30,10 +30,10 @@ func (m *Manager) Stop(ctx context.Context, namespace, name string) (Stopped, er
 		}
 		releases, _ := partReleases(part.role, part.name)
 		if err := m.scale(ctx, kc, ns, releases, 0); err != nil {
-			return fmt.Errorf("stop %s: %w", part.name, err)
+			return changeFailure(ctx, "stop", part.name, err)
 		}
 		if err := m.waitPodsGone(ctx, kc, ns, releases); err != nil {
-			return fmt.Errorf("stop %s: %w", part.name, err)
+			return changeFailure(ctx, "stop", part.name, err)
 		}
 		out = Stopped{Part: part.name, Forgets: !part.keepsData}
 		for _, user := range present.usersOf(part) {
@@ -58,18 +58,25 @@ func (m *Manager) Start(ctx context.Context, namespace, name string) error {
 		}
 		releases, _ := partReleases(part.role, part.name)
 		if err := m.scale(ctx, kc, ns, releases, 1); err != nil {
-			return fmt.Errorf("start %s: %w", part.name, err)
+			return changeFailure(ctx, "start", part.name, err)
 		}
 		for _, release := range releases {
 			if err := m.watched(ctx, kc, ns, release, func(ctx context.Context) error {
 				_, err := m.runner.Run(ctx, "kubectl", m.kubectlArgs(kc, "-n", ns, "wait", "--for=jsonpath={.status.readyReplicas}=1", "deployment/"+release, "--timeout="+startTimeout)...)
 				return err
 			}); err != nil {
-				return fmt.Errorf("start %s: %w", part.name, err)
+				return changeFailure(ctx, "start", part.name, err)
 			}
 		}
 		return nil
 	})
+}
+
+func changeFailure(ctx context.Context, action, name string, err error) error {
+	if ctx.Err() != nil {
+		return fmt.Errorf("%s %s: interrupted, so it may be half done; `a21 status` shows the state, and running it again finishes it: %w", action, name, ctx.Err())
+	}
+	return fmt.Errorf("%s %s: %w", action, name, err)
 }
 
 func checkStoppable(part member) error {

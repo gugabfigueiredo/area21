@@ -553,7 +553,14 @@ func (m *Manager) clearLeftovers(ctx context.Context, kc, ns string, role Role, 
 	if err := m.uninstall(ctx, kc, ns, role, name); err != nil {
 		return err
 	}
-	return m.refuseForeign(ctx, kc, ns, "services", releases)
+	if err := m.refuseForeign(ctx, kc, ns, "services", releases); err != nil {
+		return err
+	}
+	var claims []string
+	for _, release := range releases {
+		claims = append(claims, release+"-data")
+	}
+	return m.refuseForeign(ctx, kc, ns, "persistentvolumeclaims", claims)
 }
 
 func (m *Manager) refuseForeign(ctx context.Context, kc, ns, kind string, names []string) error {

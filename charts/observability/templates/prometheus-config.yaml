@@ -1,0 +1,91 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: prometheus-config
+  labels:
+    app.kubernetes.io/name: prometheus
+    app.kubernetes.io/managed-by: area21
+data:
+  prometheus.yml: |
+    global:
+      scrape_interval: 5s
+      evaluation_interval: 5s
+    scrape_configs:
+      - job_name: prometheus
+        scrape_interval: 15s
+        static_configs:
+          - targets: ["localhost:9090"]
+      - job_name: pushgateway
+        honor_labels: true
+        scrape_interval: 5s
+        static_configs:
+          - targets: ["pushgateway:9091"]
+      - job_name: area21-pods
+        scrape_interval: 5s
+        kubernetes_sd_configs:
+          - role: pod
+        relabel_configs:
+          - source_labels: [__meta_kubernetes_namespace]
+            action: keep
+            regex: a21-.*
+          - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_scrape]
+            action: keep
+            regex: "true"
+          - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_path]
+            action: replace
+            target_label: __metrics_path__
+            regex: (.+)
+          - source_labels: [__address__, __meta_kubernetes_pod_annotation_prometheus_io_port]
+            action: replace
+            regex: ([^:]+)(?::\d+)?;(\d+)
+            replacement: $1:$2
+            target_label: __address__
+          - source_labels: [__meta_kubernetes_namespace]
+            target_label: namespace
+          - source_labels: [__meta_kubernetes_pod_name]
+            target_label: pod
+          - source_labels: [__meta_kubernetes_pod_label_app_kubernetes_io_name]
+            target_label: app
+          - source_labels: [__meta_kubernetes_pod_label_area21_dev_relay_variant]
+            target_label: relay_variant
+      - job_name: lab-state
+        scrape_interval: 5s
+        honor_labels: true
+        static_configs:
+          - targets: ["kube-state-metrics:8080"]
+        metric_relabel_configs:
+          - source_labels: [namespace]
+            action: keep
+            regex: a21-.*
+          - source_labels: [pod]
+            regex: (.+)-[a-z0-9]+-[a-z0-9]{5}
+            target_label: part
+          - source_labels: [deployment]
+            regex: (.+)
+            target_label: part
+      - job_name: lab-usage
+        scrape_interval: 10s
+        scheme: https
+        metrics_path: /metrics/cadvisor
+        # WHY: without this a part that ended keeps its last value for five minutes https://prometheus.io/docs/prometheus/latest/configuration/configuration/#scrape_config
+        track_timestamps_staleness: true
+        authorization:
+          credentials_file: /var/run/secrets/kubernetes.io/serviceaccount/token
+        # WHY: a kubelet serves a certificate it signed itself https://kubernetes.io/docs/reference/access-authn-authz/kubelet-tls-bootstrapping/
+        tls_config:
+          insecure_skip_verify: true
+        kubernetes_sd_configs:
+          - role: node
+        metric_relabel_configs:
+          - source_labels: [__name__]
+            action: keep
+            regex: container_cpu_usage_seconds_total|container_memory_working_set_bytes
+          - source_labels: [container]
+            action: keep
+            regex: .+
+          - source_labels: [namespace]
+            action: keep
+            regex: a21-.*
+          - source_labels: [pod]
+            regex: (.+)-[a-z0-9]+-[a-z0-9]{5}
+            target_label: part

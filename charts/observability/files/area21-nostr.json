@@ -11,6 +11,7 @@
   "time": { "from": "now-30m", "to": "now" },
   "links": [
     { "title": "Roadmap & Scorecard", "url": "/d/area21-roadmap", "type": "link", "icon": "dashboard", "keepTime": true, "includeVars": true },
+    { "title": "Lab", "url": "/d/area21-lab", "type": "link", "icon": "dashboard", "keepTime": true, "includeVars": false },
     { "title": "Bitcoin Core", "url": "/d/area21-bitcoind", "type": "link", "icon": "bolt", "keepTime": true, "includeVars": true },
     { "title": "Lightning (CLN / LND)", "url": "/d/area21-lightning", "type": "link", "icon": "bolt", "keepTime": true, "includeVars": true },
     { "title": "Nostr Relays", "url": "/d/area21-nostr", "type": "link", "icon": "cloud", "keepTime": true, "includeVars": true }

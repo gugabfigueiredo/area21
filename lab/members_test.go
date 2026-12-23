@@ -215,6 +215,11 @@ func TestManager_Add(t *testing.T) {
 			runner:        &labRunner{deployments: deploymentList(), foreignService: "service/strfry\n"},
 			expectedError: "add strfry: in the way and not made by area21: service/strfry in a21-demo; remove it or use another lab",
 		},
+		{
+			name:          "volume claim of somebody else - should leave it alone",
+			runner:        &labRunner{deployments: deploymentList(), foreignClaim: "persistentvolumeclaim/strfry-data\n"},
+			expectedError: "add strfry: in the way and not made by area21: persistentvolumeclaim/strfry-data in a21-demo; remove it or use another lab",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := add(tc.runner, "strfry", false)
@@ -506,6 +511,7 @@ type labRunner struct {
 	deployments    string
 	foreign        string
 	foreignService string
+	foreignClaim   string
 	installArgs    string
 	releasesLeft   string
 	manifest       string
@@ -547,6 +553,8 @@ func (r *labRunner) Run(ctx context.Context, name string, args ...string) ([]byt
 		return []byte(r.foreign), nil
 	case strings.Contains(call, "get services --ignore-not-found=true"):
 		return []byte(r.foreignService), nil
+	case strings.HasSuffix(call, "get persistentvolumeclaims --ignore-not-found=true -o name strfry-data"):
+		return []byte(r.foreignClaim), nil
 	case strings.Contains(call, "get deployments"):
 		return []byte(r.deployments), nil
 	case strings.Contains(call, "get namespace a21-demo -o json"):

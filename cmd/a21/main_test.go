@@ -770,7 +770,7 @@ func TestRunObsUp_Target(t *testing.T) {
 	stack := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case strings.HasSuffix(r.URL.Path, "/targets"):
-			_, _ = w.Write([]byte(`{"data":{"activeTargets":[{"labels":{"job":"pushgateway"},"health":"up"}]}}`))
+			_, _ = w.Write([]byte(`{"data":{"activeTargets":[{"labels":{"job":"pushgateway"},"health":"up"},{"labels":{"job":"lab-state"},"health":"up"},{"labels":{"job":"lab-usage"},"health":"up"}]}}`))
 		case strings.HasSuffix(r.URL.Path, "/query"):
 			_, _ = w.Write([]byte(`{"data":{"result":[{"value":[1,"36"]}]}}`))
 		default:
@@ -785,7 +785,7 @@ func TestRunObsUp_Target(t *testing.T) {
 
 	m, err := loadManifest("", nil)
 	require.NoError(t, err)
-	pinned := "grafana=" + m.Components["grafana"].Image() + ",prometheus=" + m.Components["prometheus"].Image() + ",pushgateway=" + m.Components["pushgateway"].Image()
+	pinned := "grafana=" + m.Components["grafana"].Image() + ",kube-state-metrics=" + m.Components["kube-state-metrics"].Image() + ",prometheus=" + m.Components["prometheus"].Image() + ",pushgateway=" + m.Components["pushgateway"].Image()
 
 	tt := []struct {
 		name           string
@@ -837,7 +837,7 @@ func TestRunObsVerify(t *testing.T) {
 	stack := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case strings.HasSuffix(r.URL.Path, "/targets"):
-			_, _ = w.Write([]byte(`{"data":{"activeTargets":[{"labels":{"job":"pushgateway"},"health":"up"}]}}`))
+			_, _ = w.Write([]byte(`{"data":{"activeTargets":[{"labels":{"job":"pushgateway"},"health":"up"},{"labels":{"job":"lab-state"},"health":"up"},{"labels":{"job":"lab-usage"},"health":"up"}]}}`))
 		case strings.HasSuffix(r.URL.Path, "/query"):
 			_, _ = w.Write([]byte(`{"data":{"result":[{"value":[1,"36"]}]}}`))
 		default:
@@ -884,7 +884,7 @@ func TestRunObsVerify(t *testing.T) {
 			defer push.Close()
 
 			var items []string
-			for name, image := range map[string]string{"prometheus": m.Components["prometheus"].Image(), "pushgateway": m.Components["pushgateway"].Image(), "grafana": tc.grafana} {
+			for name, image := range map[string]string{"prometheus": m.Components["prometheus"].Image(), "pushgateway": m.Components["pushgateway"].Image(), "kube-state-metrics": m.Components["kube-state-metrics"].Image(), "grafana": tc.grafana} {
 				items = append(items, `{"kind":"Deployment","metadata":{"labels":{"app.kubernetes.io/name":"`+name+`"}},"spec":{"template":{"spec":{"containers":[{"name":"`+name+`","image":"`+image+`"}]}}}}`)
 			}
 			kc := filepath.Join(t.TempDir(), "area21.yaml")
@@ -1159,11 +1159,11 @@ func TestRunAddRemove(t *testing.T) {
 		{name: "relay nobody uses - should only confirm", args: []string{"rm", "--kubeconfig", kc, "a21-demo", "strfry"}, running: []string{deployment("strfry", "strfry")}, expectedOutput: "removed strfry from a21-demo\n"},
 		{
 			name: "relay a wallet uses - should say how to take over its address", args: []string{"rm", "--kubeconfig", kc, "demo", "strfry"}, running: []string{deployment("strfry", "strfry"), strings.Replace(deployment("alby-hub", ""), `}}}}}`, `}},"spec":{"containers":[{"env":[{"name":"RELAY","value":"ws://strfry:7777"}]}]}}}}`, 1)},
-			expectedOutput: "removed strfry from a21-demo\n", expectedStderr: "a21: alby-hub still uses ws://strfry:7777; a relay you add with --name strfry takes over that address and starts empty\n",
+			expectedOutput: "removed strfry from a21-demo\n", expectedStderr: "a21: alby-hub is set to use ws://strfry:7777; a relay you add with --name strfry takes over that address and starts empty\n",
 		},
 		{
 			name: "chain under nodes - should say it cannot be replaced", args: []string{"rm", "--kubeconfig", kc, "demo", "bitcoind"}, running: []string{deployment("bitcoind", ""), deployment("cln-bob", ""), deployment("lnd", "")},
-			expectedOutput: "removed bitcoind from a21-demo\n", expectedStderr: "a21: still running without bitcoind: cln and lnd; a new bitcoind cannot take its place, so remove them before you add one\n",
+			expectedOutput: "removed bitcoind from a21-demo\n", expectedStderr: "a21: cln and lnd depended on it and cannot use a new bitcoind, so remove them before you add one\n",
 		},
 		{
 			name: "stop a relay without a volume - should say it forgets", args: []string{"stop", "--kubeconfig", kc, "demo", "khatru"}, running: []string{deployment("khatru", "khatru")},

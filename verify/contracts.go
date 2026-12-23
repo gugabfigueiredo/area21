@@ -29,10 +29,13 @@ var errNoTip = errors.New("not proven: bitcoind gave no chain tip in this run")
 
 var expectedDashboards = []string{
 	"area21-roadmap",
+	"area21-lab",
 	"area21-bitcoind",
 	"area21-lightning",
 	"area21-nostr",
 }
+
+var expectedScrapes = []string{"pushgateway", "lab-state", "lab-usage"}
 
 // Options tunes which optional seams RunAll executes.
 type Options struct {
@@ -303,12 +306,20 @@ func probePrometheusTargets(ctx context.Context, client *http.Client, baseURL, h
 	if err := json.Unmarshal(body, &payload); err != nil {
 		return "", fmt.Errorf("decode prometheus targets: %w", err)
 	}
+	up := map[string]bool{}
 	for _, tgt := range payload.Data.ActiveTargets {
-		if tgt.Labels["job"] == "pushgateway" && tgt.Health == "up" {
-			return fmt.Sprintf("activeTargets=%d pushgateway=up", len(payload.Data.ActiveTargets)), nil
+		job := tgt.Labels["job"]
+		if _, seen := up[job]; !seen {
+			up[job] = true
+		}
+		up[job] = up[job] && tgt.Health == "up"
+	}
+	for _, job := range expectedScrapes {
+		if !up[job] {
+			return "", fmt.Errorf("prometheus cannot read %s yet (activeTargets=%d)", job, len(payload.Data.ActiveTargets))
 		}
 	}
-	return "", fmt.Errorf("prometheus pushgateway scrape target is not up yet (activeTargets=%d)", len(payload.Data.ActiveTargets))
+	return fmt.Sprintf("activeTargets=%d up=%s", len(payload.Data.ActiveTargets), strings.Join(expectedScrapes, ",")), nil
 }
 
 func checkGrafanaDashboards(ctx context.Context, client *http.Client, baseURL, hostHeader string) (string, error) {

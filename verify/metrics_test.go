@@ -173,6 +173,8 @@ func TestCheckObservability(t *testing.T) {
 				"data": map[string]any{
 					"activeTargets": []map[string]any{
 						{"labels": map[string]string{"job": "pushgateway"}, "health": "up"},
+						{"labels": map[string]string{"job": "lab-state"}, "health": "up"},
+						{"labels": map[string]string{"job": "lab-usage"}, "health": "up"},
 					},
 				},
 			})
@@ -197,9 +199,9 @@ func TestCheckObservability(t *testing.T) {
 	require.Len(t, results, 2)
 	assert.True(t, AllPassed(results))
 	assert.Equal(t, "M2", results[0].Milestone)
-	assert.Equal(t, "activeTargets=1 pushgateway=up", results[0].Detail)
+	assert.Equal(t, "activeTargets=3 up=pushgateway,lab-state,lab-usage", results[0].Detail)
 	assert.Equal(t, "M2", results[1].Milestone)
-	assert.Equal(t, "dashboards=4 (area21-roadmap,area21-bitcoind,area21-lightning,area21-nostr) contract_series=36", results[1].Detail)
+	assert.Equal(t, "dashboards=5 (area21-roadmap,area21-lab,area21-bitcoind,area21-lightning,area21-nostr) contract_series=36", results[1].Detail)
 }
 
 func TestPublishResults_LeavesNoStaleGreen(t *testing.T) {
@@ -378,7 +380,17 @@ func TestProbeObservability_Refusals(t *testing.T) {
 		}))
 		defer srv.Close()
 		output, err := probePrometheusTargets(context.Background(), srv.Client(), srv.URL, "")
-		require.EqualError(t, err, "prometheus pushgateway scrape target is not up yet (activeTargets=1)")
+		require.EqualError(t, err, "prometheus cannot read pushgateway yet (activeTargets=1)")
+		assert.Empty(t, output)
+	})
+
+	t.Run("one of two nodes does not report - should fail", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`{"data":{"activeTargets":[{"labels":{"job":"pushgateway"},"health":"up"},{"labels":{"job":"lab-state"},"health":"up"},{"labels":{"job":"lab-usage"},"health":"down"},{"labels":{"job":"lab-usage"},"health":"up"}]}}`))
+		}))
+		defer srv.Close()
+		output, err := probePrometheusTargets(context.Background(), srv.Client(), srv.URL, "")
+		require.EqualError(t, err, "prometheus cannot read lab-usage yet (activeTargets=4)")
 		assert.Empty(t, output)
 	})
 

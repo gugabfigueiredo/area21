@@ -118,6 +118,40 @@ func TestManager_Start(t *testing.T) {
 	})
 }
 
+func TestManager_StopStart_Interrupted(t *testing.T) {
+	useTempCache(t)
+	const hint = " khatru: interrupted, so it may be half done; `a21 status` shows the state, and running it again finishes it: context canceled"
+	manager := func(t *testing.T) (context.Context, *Manager) {
+		ctx, cancel := context.WithCancel(context.Background())
+		t.Cleanup(cancel)
+		runner := &interruptedRunner{scriptedRunner: labScript([]string{deploymentJSON("a21-demo", "khatru", "khatru", "x:1")}, nil), cancel: cancel}
+		return ctx, NewManager(runner, Options{Kubeconfig: membersKC})
+	}
+	t.Run("stop - should say how to finish it", func(t *testing.T) {
+		ctx, m := manager(t)
+		output, err := m.Stop(ctx, "a21-demo", "khatru")
+		require.EqualError(t, err, "stop"+hint)
+		assert.Equal(t, Stopped{}, output)
+	})
+	t.Run("start - should say how to finish it", func(t *testing.T) {
+		ctx, m := manager(t)
+		require.EqualError(t, m.Start(ctx, "a21-demo", "khatru"), "start"+hint)
+	})
+}
+
+type interruptedRunner struct {
+	*scriptedRunner
+	cancel func()
+}
+
+func (r *interruptedRunner) Run(ctx context.Context, name string, args ...string) ([]byte, error) {
+	if strings.Contains(strings.Join(args, " "), " scale ") {
+		r.cancel()
+		return nil, errors.New("signal: interrupt")
+	}
+	return r.scriptedRunner.Run(ctx, name, args...)
+}
+
 func TestManager_MineAndFund_WhileBitcoindIsStopped(t *testing.T) {
 	stopped := []string{stoppedJSON(deploymentJSON("a21-demo", "bitcoind", "", "x:1"))}
 	t.Run("mine - should ask to start it first", func(t *testing.T) {

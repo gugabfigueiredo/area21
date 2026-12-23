@@ -83,6 +83,8 @@ A lab can hold any number of relays and one of every other part. Each relay has 
 
 `stop` and `start` show what the other parts make of an outage; area21 does not restart or repair them for it. CLN, for one, ends itself after about a minute without `bitcoind`, and Kubernetes then retries it with pauses that grow to five minutes; `a21 stop demo cln` and `a21 start demo cln` skip the pause. Every part with data has a volume that lasts until `rm` or `down`, so the data also survives a pod that Kubernetes replaces. khatru, the zap service and a relay of your own without `data:` keep everything in memory and come back empty. `start` returns when that part is ready; the others may need some seconds more to reconnect, as Alby Hub does after LND returns. It refuses while something the part needs is stopped, except for a relay. A `local:` relay you stop and start yourself.
 
+After `a21 obs up`, `http://grafana.localhost:21080/d/area21-lab` shows every part of a lab, your own included: whether it is up, down, stopped or just started, its restarts, processor and memory use, and image. A lab stays readable there for 7 days after `down`: pick a time when it ran, and a day or less at a time, because over several days a short lab falls between two points. It needs nothing from the parts themselves. For a `local:` relay it shows the connection to your program, not the program.
+
 Inside `area21/`, `.mise.toml` automatically scopes `KUBECONFIG` to `~/.config/area21/kubeconfig.yaml`. Outside `area21/`:
 
 ```bash

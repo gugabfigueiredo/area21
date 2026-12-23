@@ -1,0 +1,467 @@
+{
+  "uid": "area21-lab",
+  "title": "area21 — Lab",
+  "description": "Every part of one lab: whether it is up, its restarts, processor and memory use.",
+  "tags": [
+    "area21",
+    "lab"
+  ],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "5s",
+  "editable": true,
+  "time": {
+    "from": "now-15m",
+    "to": "now"
+  },
+  "links": [
+    {
+      "title": "Roadmap & Scorecard",
+      "url": "/d/area21-roadmap",
+      "type": "link",
+      "icon": "dashboard",
+      "keepTime": true,
+      "includeVars": true
+    },
+    {
+      "title": "Lab",
+      "url": "/d/area21-lab",
+      "type": "link",
+      "icon": "dashboard",
+      "keepTime": true,
+      "includeVars": false
+    },
+    {
+      "title": "Bitcoin Core",
+      "url": "/d/area21-bitcoind",
+      "type": "link",
+      "icon": "bolt",
+      "keepTime": true,
+      "includeVars": true
+    },
+    {
+      "title": "Lightning (CLN / LND)",
+      "url": "/d/area21-lightning",
+      "type": "link",
+      "icon": "bolt",
+      "keepTime": true,
+      "includeVars": true
+    },
+    {
+      "title": "Nostr Relays",
+      "url": "/d/area21-nostr",
+      "type": "link",
+      "icon": "cloud",
+      "keepTime": true,
+      "includeVars": true
+    }
+  ],
+  "templating": {
+    "list": [
+      {
+        "name": "lab",
+        "label": "Lab",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "prometheus"
+        },
+        "query": "label_values(kube_deployment_spec_replicas{namespace!=\"a21-observability\"}, namespace)",
+        "refresh": 2,
+        "sort": 1,
+        "multi": false,
+        "includeAll": false
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "table",
+      "title": "Parts now",
+      "description": "One row per part. STOPPED means `a21 stop`, DOWN means it should run but is not ready, JUST STARTED means its program is less than 15 seconds old. Restarts and last exit belong to the pod that runs now, so they begin again when the pod is replaced. UNKNOWN means the monitoring itself cannot tell.",
+      "gridPos": {
+        "h": 11,
+        "w": 24,
+        "x": 0,
+        "y": 0
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "State",
+          "expr": "((clamp_max(sum by (part) (kube_deployment_status_replicas_ready{namespace=\"$lab\"}), 1) + 2 * (sum by (part) (kube_deployment_spec_replicas{namespace=\"$lab\"}) == bool 0)) + 2 * ((clamp_max(sum by (part) (kube_deployment_status_replicas_ready{namespace=\"$lab\"}), 1) + 2 * (sum by (part) (kube_deployment_spec_replicas{namespace=\"$lab\"}) == bool 0)) == bool 1) * ((time() - max by (part) (kube_pod_container_state_started{namespace=\"$lab\"})) < bool 15)) or (clamp_max(sum by (part) (kube_deployment_status_replicas_ready{namespace=\"$lab\"}), 1) + 2 * (sum by (part) (kube_deployment_spec_replicas{namespace=\"$lab\"}) == bool 0))",
+          "instant": true,
+          "format": "table"
+        },
+        {
+          "refId": "Restarts",
+          "expr": "(sum by (part) (kube_pod_container_status_restarts_total{namespace=\"$lab\"})) and on (part) kube_deployment_spec_replicas{namespace=\"$lab\"}",
+          "instant": true,
+          "format": "table"
+        },
+        {
+          "refId": "Age",
+          "expr": "((time() - max by (part) (kube_pod_container_state_started{namespace=\"$lab\"}))) and on (part) kube_deployment_spec_replicas{namespace=\"$lab\"}",
+          "instant": true,
+          "format": "table"
+        },
+        {
+          "refId": "Exit",
+          "expr": "(max by (part, reason) (kube_pod_container_status_last_terminated_reason{namespace=\"$lab\"} == 1)) and on (part) kube_deployment_spec_replicas{namespace=\"$lab\"}",
+          "instant": true,
+          "format": "table"
+        },
+        {
+          "refId": "CPU",
+          "expr": "(sum by (part) (rate(container_cpu_usage_seconds_total{namespace=\"$lab\"}[1m]))) and on (part) kube_deployment_spec_replicas{namespace=\"$lab\"} or (sum by (part) (rate(container_cpu_usage_seconds_total{namespace=\"$lab\"}[1m]))) unless on () (up{job=\"lab-state\"} == 1)",
+          "instant": true,
+          "format": "table"
+        },
+        {
+          "refId": "Memory",
+          "expr": "(sum by (part) (container_memory_working_set_bytes{namespace=\"$lab\"})) and on (part) kube_deployment_spec_replicas{namespace=\"$lab\"} or (sum by (part) (container_memory_working_set_bytes{namespace=\"$lab\"})) unless on () (up{job=\"lab-state\"} == 1)",
+          "instant": true,
+          "format": "table"
+        },
+        {
+          "refId": "Image",
+          "expr": "(max by (part, image_spec) (kube_pod_container_info{namespace=\"$lab\"})) and on (part) kube_deployment_spec_replicas{namespace=\"$lab\"}",
+          "instant": true,
+          "format": "table"
+        }
+      ],
+      "transformations": [
+        {
+          "id": "merge",
+          "options": {}
+        },
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true,
+              "Value #Exit": true,
+              "Value #Image": true
+            },
+            "indexByName": {
+              "part": 0,
+              "Value #State": 1,
+              "Value #Age": 2,
+              "Value #Restarts": 3,
+              "reason": 4,
+              "Value #CPU": 5,
+              "Value #Memory": 6,
+              "image_spec": 7
+            },
+            "renameByName": {
+              "part": "Part",
+              "Value #State": "State",
+              "Value #Restarts": "Restarts",
+              "reason": "Last exit",
+              "Value #CPU": "CPU (cores)",
+              "Value #Memory": "Memory",
+              "Value #Age": "Up for",
+              "image_spec": "Image"
+            }
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "State"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "0": {
+                        "text": "DOWN",
+                        "color": "red",
+                        "index": 0
+                      },
+                      "1": {
+                        "text": "UP",
+                        "color": "green",
+                        "index": 1
+                      },
+                      "2": {
+                        "text": "STOPPED",
+                        "color": "blue",
+                        "index": 2
+                      },
+                      "3": {
+                        "text": "JUST STARTED",
+                        "color": "orange",
+                        "index": 3
+                      }
+                    }
+                  },
+                  {
+                    "type": "special",
+                    "options": {
+                      "match": "null+nan",
+                      "result": {
+                        "text": "UNKNOWN",
+                        "color": "#6e7077",
+                        "index": 4
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-background"
+                }
+              },
+              {
+                "id": "custom.width",
+                "value": 110
+              },
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "#6e7077",
+                      "value": null
+                    }
+                  ]
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Restarts"
+            },
+            "properties": [
+              {
+                "id": "decimals",
+                "value": 0
+              },
+              {
+                "id": "custom.width",
+                "value": 90
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "CPU (cores)"
+            },
+            "properties": [
+              {
+                "id": "decimals",
+                "value": 3
+              },
+              {
+                "id": "custom.width",
+                "value": 110
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Memory"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "bytes"
+              },
+              {
+                "id": "custom.width",
+                "value": 110
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Up for"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "dtdurations"
+              },
+              {
+                "id": "custom.width",
+                "value": 150
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 2,
+      "type": "state-timeline",
+      "title": "Over time: green up, orange just started, red down, blue stopped",
+      "description": "A part that goes down, or restarts so fast that it never looks down, shows here within 15 seconds. Look at a day or less at a time: over several days a short lab falls between two points.",
+      "gridPos": {
+        "h": 9,
+        "w": 24,
+        "x": 0,
+        "y": 11
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "((clamp_max(sum by (part) (kube_deployment_status_replicas_ready{namespace=\"$lab\"}), 1) + 2 * (sum by (part) (kube_deployment_spec_replicas{namespace=\"$lab\"}) == bool 0)) + 2 * ((clamp_max(sum by (part) (kube_deployment_status_replicas_ready{namespace=\"$lab\"}), 1) + 2 * (sum by (part) (kube_deployment_spec_replicas{namespace=\"$lab\"}) == bool 0)) == bool 1) * ((time() - max by (part) (kube_pod_container_state_started{namespace=\"$lab\"})) < bool scalar(clamp_min(vector($__interval_ms / 1000), 15)))) or (clamp_max(sum by (part) (kube_deployment_status_replicas_ready{namespace=\"$lab\"}), 1) + 2 * (sum by (part) (kube_deployment_spec_replicas{namespace=\"$lab\"}) == bool 0))",
+          "legendFormat": "{{part}}"
+        }
+      ],
+      "options": {
+        "mergeValues": true,
+        "showValue": "never",
+        "rowHeight": 0.8,
+        "legend": {
+          "showLegend": false,
+          "displayMode": "list",
+          "placement": "bottom"
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "DOWN",
+                  "color": "red",
+                  "index": 0
+                },
+                "1": {
+                  "text": "UP",
+                  "color": "green",
+                  "index": 1
+                },
+                "2": {
+                  "text": "STOPPED",
+                  "color": "blue",
+                  "index": 2
+                },
+                "3": {
+                  "text": "JUST STARTED",
+                  "color": "orange",
+                  "index": 3
+                }
+              }
+            }
+          ],
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "green",
+                "value": 1
+              },
+              {
+                "color": "blue",
+                "value": 2
+              },
+              {
+                "color": "orange",
+                "value": 3
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "interval": "5s"
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "CPU (cores)",
+      "description": "Processor time per part.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 20
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (part) (rate(container_cpu_usage_seconds_total{namespace=\"$lab\"}[1m]))",
+          "legendFormat": "{{part}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "min": 0
+        },
+        "overrides": []
+      },
+      "interval": "10s"
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "Memory",
+      "description": "Memory in use per part, without what can be freed.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 20
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (part) (container_memory_working_set_bytes{namespace=\"$lab\"})",
+          "legendFormat": "{{part}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "interval": "10s"
+    }
+  ]
+}

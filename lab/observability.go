@@ -32,7 +32,7 @@ type ObservabilityInfo struct {
 	PushgatewayURL string
 }
 
-// ObservabilityUp installs or upgrades Prometheus, Pushgateway, and Grafana in a21-observability.
+// ObservabilityUp installs or upgrades Prometheus, Pushgateway, Grafana and kube-state-metrics in a21-observability.
 func (m *Manager) ObservabilityUp(ctx context.Context, opts ObservabilityOptions) (ObservabilityInfo, error) {
 	kc, err := ValidateKubeconfig(m.opts.Kubeconfig)
 	if err != nil {
@@ -55,6 +55,11 @@ func (m *Manager) ObservabilityUp(ctx context.Context, opts ObservabilityOptions
 		return ObservabilityInfo{}, fmt.Errorf("install observability: grafana component missing from manifest")
 	}
 
+	stateComp, ok := opts.Manifest.Components["kube-state-metrics"]
+	if !ok {
+		return ObservabilityInfo{}, fmt.Errorf("install observability: kube-state-metrics component missing from manifest")
+	}
+
 	if err := m.ensureObservabilityNamespace(ctx, kc); err != nil {
 		return ObservabilityInfo{}, err
 	}
@@ -72,6 +77,9 @@ func (m *Manager) ObservabilityUp(ctx context.Context, opts ObservabilityOptions
 		"--set-string", "pushgateway.image.repository="+pushComp.Repository,
 		"--set-string", "pushgateway.image.tag="+pushComp.Tag,
 		"--set-string", "pushgateway.image.digest="+pushComp.Digest,
+		"--set-string", "kubeStateMetrics.image.repository="+stateComp.Repository,
+		"--set-string", "kubeStateMetrics.image.tag="+stateComp.Tag,
+		"--set-string", "kubeStateMetrics.image.digest="+stateComp.Digest,
 		"--set-string", "grafana.image.repository="+grafComp.Repository,
 		"--set-string", "grafana.image.tag="+grafComp.Tag,
 		"--set-string", "grafana.image.digest="+grafComp.Digest,
@@ -191,7 +199,7 @@ func containerImage(containers []k8sContainer, name string) string {
 
 // ObservabilityComponents lists the manifest components of the observability stack.
 func ObservabilityComponents() []string {
-	return []string{"prometheus", "pushgateway", "grafana"}
+	return []string{"prometheus", "pushgateway", "grafana", "kube-state-metrics"}
 }
 
 func parseImage(image string) versions.Component {
