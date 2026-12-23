@@ -38,6 +38,14 @@ components:
     repository: registry.k8s.io/kube-state-metrics/kube-state-metrics
     tag: "v2.16.0"
     milestone: M2
+  loki:
+    repository: grafana/loki
+    tag: "3.6.24"
+    milestone: M2
+  alloy:
+    repository: grafana/alloy
+    tag: "v1.23.0"
+    milestone: M2
   grafana:
     repository: grafana/grafana
     tag: "11.5.2"

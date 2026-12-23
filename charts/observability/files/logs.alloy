@@ -1,0 +1,41 @@
+local.file_match "parts" {
+  path_targets = [{
+    "__path__"         = "/var/log/pods/a21-*_*/*/*.log",
+    "__path_exclude__" = "/var/log/pods/a21-observability_*/*/*.log",
+  }]
+  sync_period = "1s"
+}
+
+loki.source.file "parts" {
+  targets    = local.file_match.parts.targets
+  forward_to = [loki.process.parts.receiver]
+}
+
+loki.process "parts" {
+  stage.cri { }
+
+  stage.regex {
+    source     = "filename"
+    expression = "^/var/log/pods/(?P<namespace>[^_]+)_(?P<pod>(?P<part>.+)-[a-z0-9]+-[a-z0-9]{5})_[^/]+/(?P<container>[^/]+)/(?P<start>[0-9]+)\\.log$"
+  }
+
+  stage.labels {
+    values = { namespace = "", part = "", container = "" }
+  }
+
+  stage.structured_metadata {
+    values = { pod = "", start = "" }
+  }
+
+  stage.label_drop {
+    values = ["filename", "stream"]
+  }
+
+  forward_to = [loki.write.loki.receiver]
+}
+
+loki.write "loki" {
+  endpoint {
+    url = "http://loki:3100/loki/api/v1/push"
+  }
+}

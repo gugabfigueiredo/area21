@@ -32,7 +32,7 @@ type ObservabilityInfo struct {
 	PushgatewayURL string
 }
 
-// ObservabilityUp installs or upgrades Prometheus, Pushgateway, Grafana and kube-state-metrics in a21-observability.
+// ObservabilityUp installs or upgrades Prometheus, Pushgateway, Grafana, kube-state-metrics, Loki and Alloy in a21-observability.
 func (m *Manager) ObservabilityUp(ctx context.Context, opts ObservabilityOptions) (ObservabilityInfo, error) {
 	kc, err := ValidateKubeconfig(m.opts.Kubeconfig)
 	if err != nil {
@@ -60,6 +60,15 @@ func (m *Manager) ObservabilityUp(ctx context.Context, opts ObservabilityOptions
 		return ObservabilityInfo{}, fmt.Errorf("install observability: kube-state-metrics component missing from manifest")
 	}
 
+	logsComp, ok := opts.Manifest.Components["loki"]
+	if !ok {
+		return ObservabilityInfo{}, fmt.Errorf("install observability: loki component missing from manifest")
+	}
+	readerComp, ok := opts.Manifest.Components["alloy"]
+	if !ok {
+		return ObservabilityInfo{}, fmt.Errorf("install observability: alloy component missing from manifest")
+	}
+
 	if err := m.ensureObservabilityNamespace(ctx, kc); err != nil {
 		return ObservabilityInfo{}, err
 	}
@@ -80,6 +89,12 @@ func (m *Manager) ObservabilityUp(ctx context.Context, opts ObservabilityOptions
 		"--set-string", "kubeStateMetrics.image.repository="+stateComp.Repository,
 		"--set-string", "kubeStateMetrics.image.tag="+stateComp.Tag,
 		"--set-string", "kubeStateMetrics.image.digest="+stateComp.Digest,
+		"--set-string", "loki.image.repository="+logsComp.Repository,
+		"--set-string", "loki.image.tag="+logsComp.Tag,
+		"--set-string", "loki.image.digest="+logsComp.Digest,
+		"--set-string", "alloy.image.repository="+readerComp.Repository,
+		"--set-string", "alloy.image.tag="+readerComp.Tag,
+		"--set-string", "alloy.image.digest="+readerComp.Digest,
 		"--set-string", "grafana.image.repository="+grafComp.Repository,
 		"--set-string", "grafana.image.tag="+grafComp.Tag,
 		"--set-string", "grafana.image.digest="+grafComp.Digest,
@@ -139,7 +154,7 @@ func (m *Manager) ObservabilityImages(ctx context.Context) (versions.Manifest, e
 	if err != nil {
 		return versions.Manifest{}, err
 	}
-	out, err := m.runner.Run(ctx, "kubectl", m.kubectlArgs(kc, "get", "deployments,pods", "-n", ObservabilityNamespace, "-o", "json")...)
+	out, err := m.runner.Run(ctx, "kubectl", m.kubectlArgs(kc, "get", "deployments,daemonsets,pods", "-n", ObservabilityNamespace, "-o", "json")...)
 	if err != nil {
 		return versions.Manifest{}, fmt.Errorf("read observability images: %w", err)
 	}
@@ -166,7 +181,7 @@ func servingImage(items []k8sWorkload, name string) (string, error) {
 		if item.Metadata.Labels["app.kubernetes.io/name"] != name {
 			continue
 		}
-		if item.Kind == "Deployment" {
+		if item.Kind == "Deployment" || item.Kind == "DaemonSet" {
 			deployed = containerImage(item.Spec.Template.Spec.Containers, name)
 			continue
 		}
@@ -199,7 +214,7 @@ func containerImage(containers []k8sContainer, name string) string {
 
 // ObservabilityComponents lists the manifest components of the observability stack.
 func ObservabilityComponents() []string {
-	return []string{"prometheus", "pushgateway", "grafana", "kube-state-metrics"}
+	return []string{"prometheus", "pushgateway", "grafana", "kube-state-metrics", "loki", "alloy"}
 }
 
 func parseImage(image string) versions.Component {

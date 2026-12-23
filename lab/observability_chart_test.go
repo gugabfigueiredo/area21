@@ -72,6 +72,65 @@ func TestObservabilityChart(t *testing.T) {
 		assert.Contains(t, output, `"match":"null+nan","result":{"text":"UNKNOWN","color":"#6e7077"`)
 		assert.Contains(t, output, `{"id":"thresholds","value":{"mode":"absolute","steps":[{"color":"#6e7077","value":null}]}}`)
 	})
+	t.Run("log reader - should only read, without rights in the cluster", func(t *testing.T) {
+		reader := strings.Join(strings.Fields(render(t, "--show-only", "templates/alloy.yaml")), " ")
+		for _, expected := range []string{
+			"kind: DaemonSet", "automountServiceAccountToken: false", "allowPrivilegeEscalation: false", "readOnlyRootFilesystem: true",
+			`drop: ["ALL"]`, "mountPath: /var/log/pods readOnly: true", "hostPath: path: /var/log/pods type: Directory",
+		} {
+			assert.Contains(t, reader, expected)
+		}
+		assert.Equal(t, 1, strings.Count(reader, "hostPath:"))
+		assert.NotContains(t, reader, "privileged")
+	})
+	t.Run("log line - should carry the lab, the part and the start it came from", func(t *testing.T) {
+		raw, err := os.ReadFile("../charts/observability/files/logs.alloy")
+		require.NoError(t, err)
+		found := regexp.MustCompile(`expression = "(.+)"`).FindSubmatch(raw)
+		require.Len(t, found, 2)
+		pattern := regexp.MustCompile(strings.ReplaceAll(string(found[1]), `\\`, `\`))
+		match := pattern.FindStringSubmatch("/var/log/pods/a21-demo_a-bcde-fghij-84bf4747-sh6ks_0f281c34-d28c-4682-bdd4-4bfd7e27904b/relay/12.log")
+		require.NotNil(t, match)
+		output := map[string]string{}
+		for i, name := range pattern.SubexpNames() {
+			if name != "" {
+				output[name] = match[i]
+			}
+		}
+		assert.Equal(t, map[string]string{
+			"namespace": "a21-demo", "pod": "a-bcde-fghij-84bf4747-sh6ks", "part": "a-bcde-fghij", "container": "relay", "start": "12",
+		}, output)
+		assert.Contains(t, string(raw), `values = { namespace = "", part = "", container = "" }`)
+		assert.Contains(t, string(raw), `values = { pod = "", start = "" }`)
+		assert.Contains(t, string(raw), `"/var/log/pods/a21-*_*/*/*.log"`)
+	})
+	t.Run("logs - should be kept as long as the metrics", func(t *testing.T) {
+		assert.Contains(t, render(t, "--show-only", "templates/loki.yaml"), "retention_period: 7d\n")
+		assert.Contains(t, render(t, "--show-only", "templates/loki.yaml"), "retention_enabled: true\n")
+		assert.Contains(t, render(t, "--show-only", "templates/prometheus.yaml"), "--storage.tsdb.retention.time=7d\"")
+		assert.Contains(t, render(t, "--show-only", "templates/grafana.yaml"), "uid: loki\n")
+	})
+	t.Run("removed part - should lose its row in every column", func(t *testing.T) {
+		raw, err := os.ReadFile("../charts/observability/files/area21-lab.json")
+		require.NoError(t, err)
+		var output struct {
+			Panels []struct {
+				Type    string `json:"type"`
+				Targets []struct {
+					RefID string `json:"refId"`
+					Expr  string `json:"expr"`
+				} `json:"targets"`
+			} `json:"panels"`
+		}
+		require.NoError(t, json.Unmarshal(raw, &output))
+		require.Equal(t, "table", output.Panels[0].Type)
+		require.Len(t, output.Panels[0].Targets, 7)
+		for _, target := range output.Panels[0].Targets {
+			if target.RefID != "State" {
+				assert.Contains(t, target.Expr, `) and on (part) kube_deployment_spec_replicas{namespace="$lab"}`, target.RefID)
+			}
+		}
+	})
 	t.Run("lab dashboard - should only ask for series that are kept", func(t *testing.T) {
 		raw, err := os.ReadFile("../charts/observability/files/area21-lab.json")
 		require.NoError(t, err)

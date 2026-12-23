@@ -72,6 +72,44 @@
         "sort": 1,
         "multi": false,
         "includeAll": false
+      },
+      {
+        "name": "part",
+        "label": "Logs of",
+        "type": "query",
+        "datasource": {
+          "type": "loki",
+          "uid": "loki"
+        },
+        "query": {
+          "type": 1,
+          "label": "part",
+          "stream": "{namespace=\"$lab\"}",
+          "refId": "part"
+        },
+        "refresh": 2,
+        "sort": 1,
+        "multi": true,
+        "includeAll": true,
+        "allValue": ".+",
+        "current": {
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        }
+      },
+      {
+        "name": "search",
+        "label": "Search logs",
+        "type": "textbox",
+        "query": "",
+        "current": {
+          "text": "",
+          "value": ""
+        }
       }
     ]
   },
@@ -308,6 +346,23 @@
                 "value": 150
               }
             ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Part"
+            },
+            "properties": [
+              {
+                "id": "links",
+                "value": [
+                  {
+                    "title": "Show only the logs of this part",
+                    "url": "/d/area21-lab?var-lab=${lab}&var-part=${__value.raw}&${__url_time_range}"
+                  }
+                ]
+              }
+            ]
           }
         ]
       }
@@ -462,6 +517,44 @@
         "overrides": []
       },
       "interval": "10s"
+    },
+    {
+      "id": 5,
+      "title": "Logs",
+      "type": "logs",
+      "description": "What the parts chosen above wrote, newest first, also from starts that ended at once. Search finds plain text in upper or lower case. Open a line to see its pod and which start of the part it came from, counted from 0. Lines stay readable for 7 days, also after the lab is gone.",
+      "gridPos": {
+        "h": 16,
+        "w": 24,
+        "x": 0,
+        "y": 28
+      },
+      "datasource": {
+        "type": "loki",
+        "uid": "loki"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki"
+          },
+          "queryType": "range",
+          "maxLines": 1000,
+          "expr": "{namespace=\"$lab\", part=~\"${part:regex}\"} |~ `(?i)${search:regex}` | line_format `{{.part}} | {{__line__}}`"
+        }
+      ],
+      "options": {
+        "showTime": true,
+        "showLabels": false,
+        "showCommonLabels": false,
+        "wrapLogMessage": true,
+        "prettifyLogMessage": false,
+        "enableLogDetails": true,
+        "dedupStrategy": "none",
+        "sortOrder": "Descending"
+      }
     }
   ]
 }

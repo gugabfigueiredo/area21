@@ -3,6 +3,7 @@ package lab
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"testing/fstest"
 
@@ -21,6 +22,8 @@ func TestManager_ObservabilityLifecycle(t *testing.T) {
 			"pushgateway":        {Repository: "prom/pushgateway", Tag: "v1.11.0", Milestone: "M2"},
 			"grafana":            {Repository: "grafana/grafana", Tag: "11.5.2", Milestone: "M2"},
 			"kube-state-metrics": {Repository: "ksm", Tag: "v2.16.0", Milestone: "M2"},
+			"loki":               {Repository: "loki", Tag: "3.6.24", Milestone: "M2"},
+			"alloy":              {Repository: "alloy", Tag: "v1.23.0", Milestone: "M2"},
 		},
 	}
 	chartsFS := fstest.MapFS{
@@ -49,6 +52,8 @@ func TestManager_ObservabilityLifecycle(t *testing.T) {
 	assert.Contains(t, runner.calls[3], "helm upgrade --install observability ")
 	assert.Contains(t, runner.calls[3], "--set-string grafana.image.tag=11.5.2")
 	assert.Contains(t, runner.calls[3], "--set-string kubeStateMetrics.image.repository=ksm --set-string kubeStateMetrics.image.tag=v2.16.0")
+	assert.Contains(t, runner.calls[3], "--set-string loki.image.repository=loki --set-string loki.image.tag=3.6.24")
+	assert.Contains(t, runner.calls[3], "--set-string alloy.image.repository=alloy --set-string alloy.image.tag=v1.23.0")
 
 	runner.outputs[getKey] = []byte(`{"metadata":{"name":"a21-observability","labels":{"app.kubernetes.io/managed-by":"area21","area21.dev/ephemeral":"false"}}}`)
 	info, err = mgr.ObservabilityStatus(context.Background())
@@ -103,13 +108,15 @@ func TestManager_ObservabilityImages(t *testing.T) {
 	pod := func(name, image, ready, deleted string) string {
 		return `{"kind":"Pod","metadata":{"labels":{"app.kubernetes.io/name":"` + name + `"},"deletionTimestamp":"` + deleted + `"},"spec":{"containers":[{"name":"` + name + `","image":"` + image + `"}]},"status":{"conditions":[{"type":"Ready","status":"` + ready + `"}]}}`
 	}
-	others := deployment("prometheus", "localhost:5000/prom/prometheus") + "," + deployment("pushgateway", "prom/pushgateway:v1.11.0@sha256:ab") + "," + deployment("kube-state-metrics", "ksm:v2.16.0")
+	others := deployment("prometheus", "localhost:5000/prom/prometheus") + "," + deployment("pushgateway", "prom/pushgateway:v1.11.0@sha256:ab") + "," + deployment("kube-state-metrics", "ksm:v2.16.0") + "," + deployment("loki", "loki:3.6.24") + "," + strings.Replace(deployment("alloy", "alloy:v1.23.0"), "Deployment", "DaemonSet", 1)
 	withGrafana := func(tag string) versions.Manifest {
 		return versions.Manifest{Components: map[string]versions.Component{
 			"prometheus":         {Repository: "localhost:5000/prom/prometheus"},
 			"pushgateway":        {Repository: "prom/pushgateway", Tag: "v1.11.0", Digest: "sha256:ab"},
 			"grafana":            {Repository: "grafana/grafana", Tag: tag},
 			"kube-state-metrics": {Repository: "ksm", Tag: "v2.16.0"},
+			"loki":               {Repository: "loki", Tag: "3.6.24"},
+			"alloy":              {Repository: "alloy", Tag: "v1.23.0"},
 		}}
 	}
 	tt := []struct {
@@ -149,7 +156,7 @@ func TestManager_ObservabilityImages(t *testing.T) {
 
 	for _, tc := range tt {
 		t.Run(tc.name, func(t *testing.T) {
-			runner := &obsRunnerStub{outputs: map[string][]byte{"kubectl --kubeconfig " + kc + " get deployments,pods -n a21-observability -o json": []byte(`{"items":[` + tc.items + `]}`)}}
+			runner := &obsRunnerStub{outputs: map[string][]byte{"kubectl --kubeconfig " + kc + " get deployments,daemonsets,pods -n a21-observability -o json": []byte(`{"items":[` + tc.items + `]}`)}}
 			output, err := NewManager(runner, Options{Kubeconfig: kc}).ObservabilityImages(context.Background())
 			if tc.expectedError != nil {
 				require.EqualError(t, err, tc.expectedError.Error())

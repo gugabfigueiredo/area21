@@ -770,7 +770,7 @@ func TestRunObsUp_Target(t *testing.T) {
 	stack := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case strings.HasSuffix(r.URL.Path, "/targets"):
-			_, _ = w.Write([]byte(`{"data":{"activeTargets":[{"labels":{"job":"pushgateway"},"health":"up"},{"labels":{"job":"lab-state"},"health":"up"},{"labels":{"job":"lab-usage"},"health":"up"}]}}`))
+			_, _ = w.Write([]byte(`{"data":{"activeTargets":[{"labels":{"job":"pushgateway"},"health":"up"},{"labels":{"job":"lab-state"},"health":"up"},{"labels":{"job":"lab-usage"},"health":"up"},{"labels":{"job":"lab-logs"},"health":"up"}]}}`))
 		case strings.HasSuffix(r.URL.Path, "/query"):
 			_, _ = w.Write([]byte(`{"data":{"result":[{"value":[1,"36"]}]}}`))
 		default:
@@ -785,7 +785,7 @@ func TestRunObsUp_Target(t *testing.T) {
 
 	m, err := loadManifest("", nil)
 	require.NoError(t, err)
-	pinned := "grafana=" + m.Components["grafana"].Image() + ",kube-state-metrics=" + m.Components["kube-state-metrics"].Image() + ",prometheus=" + m.Components["prometheus"].Image() + ",pushgateway=" + m.Components["pushgateway"].Image()
+	pinned := "alloy=" + m.Components["alloy"].Image() + ",grafana=" + m.Components["grafana"].Image() + ",kube-state-metrics=" + m.Components["kube-state-metrics"].Image() + ",loki=" + m.Components["loki"].Image() + ",prometheus=" + m.Components["prometheus"].Image() + ",pushgateway=" + m.Components["pushgateway"].Image()
 
 	tt := []struct {
 		name           string
@@ -837,7 +837,7 @@ func TestRunObsVerify(t *testing.T) {
 	stack := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case strings.HasSuffix(r.URL.Path, "/targets"):
-			_, _ = w.Write([]byte(`{"data":{"activeTargets":[{"labels":{"job":"pushgateway"},"health":"up"},{"labels":{"job":"lab-state"},"health":"up"},{"labels":{"job":"lab-usage"},"health":"up"}]}}`))
+			_, _ = w.Write([]byte(`{"data":{"activeTargets":[{"labels":{"job":"pushgateway"},"health":"up"},{"labels":{"job":"lab-state"},"health":"up"},{"labels":{"job":"lab-usage"},"health":"up"},{"labels":{"job":"lab-logs"},"health":"up"}]}}`))
 		case strings.HasSuffix(r.URL.Path, "/query"):
 			_, _ = w.Write([]byte(`{"data":{"result":[{"value":[1,"36"]}]}}`))
 		default:
@@ -884,11 +884,11 @@ func TestRunObsVerify(t *testing.T) {
 			defer push.Close()
 
 			var items []string
-			for name, image := range map[string]string{"prometheus": m.Components["prometheus"].Image(), "pushgateway": m.Components["pushgateway"].Image(), "kube-state-metrics": m.Components["kube-state-metrics"].Image(), "grafana": tc.grafana} {
+			for name, image := range map[string]string{"loki": m.Components["loki"].Image(), "alloy": m.Components["alloy"].Image(), "prometheus": m.Components["prometheus"].Image(), "pushgateway": m.Components["pushgateway"].Image(), "kube-state-metrics": m.Components["kube-state-metrics"].Image(), "grafana": tc.grafana} {
 				items = append(items, `{"kind":"Deployment","metadata":{"labels":{"app.kubernetes.io/name":"`+name+`"}},"spec":{"template":{"spec":{"containers":[{"name":"`+name+`","image":"`+image+`"}]}}}}`)
 			}
 			kc := filepath.Join(t.TempDir(), "area21.yaml")
-			runner := &labRunnerStub{outputs: map[string][]byte{"kubectl --kubeconfig " + kc + " get deployments,pods -n a21-observability -o json": []byte(`{"items":[` + strings.Join(items, ",") + `]}`)}}
+			runner := &labRunnerStub{outputs: map[string][]byte{"kubectl --kubeconfig " + kc + " get deployments,daemonsets,pods -n a21-observability -o json": []byte(`{"items":[` + strings.Join(items, ",") + `]}`)}}
 			err := run(context.Background(), []string{"obs", "verify", "--kubeconfig", kc, "--pushgateway", push.URL, "--prometheus", stack.URL, "--grafana", tc.grafanaURL}, io.Discard, io.Discard, deps{labRun: runner})
 			if tc.expectedError != nil {
 				require.EqualError(t, err, tc.expectedError.Error())

@@ -35,7 +35,7 @@ var expectedDashboards = []string{
 	"area21-nostr",
 }
 
-var expectedScrapes = []string{"pushgateway", "lab-state", "lab-usage"}
+var expectedScrapes = []string{"pushgateway", "lab-state", "lab-usage", "lab-logs"}
 
 // Options tunes which optional seams RunAll executes.
 type Options struct {
@@ -380,6 +380,9 @@ func probeGrafanaDashboards(ctx context.Context, client *http.Client, baseURL, h
 	if err != nil {
 		return "", err
 	}
+	if err := probeGrafanaLogs(ctx, client, baseURL, hostHeader); err != nil {
+		return "", err
+	}
 	return fmt.Sprintf("dashboards=%d (%s) contract_series=%s", len(expectedDashboards), strings.Join(expectedDashboards, ","), series), nil
 }
 
@@ -419,6 +422,29 @@ func probeGrafanaDatasource(ctx context.Context, client *http.Client, baseURL, h
 		return "", errors.New("grafana sees no area21_contract_status series; run `a21 obs seed`")
 	}
 	return fmt.Sprint(payload.Data.Result[0].Value[1]), nil
+}
+
+func probeGrafanaLogs(ctx context.Context, client *http.Client, baseURL, hostHeader string) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(baseURL, "/")+"/api/datasources/proxy/uid/loki/loki/api/v1/labels", nil)
+	if err != nil {
+		return err
+	}
+	if hostHeader != "" {
+		req.Host = hostHeader
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return fmt.Errorf("grafana logs query: %w", err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return fmt.Errorf("read grafana logs query: %w", err)
+	}
+	if resp.StatusCode/100 != 2 {
+		return fmt.Errorf("grafana logs query status %d: %s", resp.StatusCode, bytes.TrimSpace(body))
+	}
+	return nil
 }
 
 func checkBitcoindRPC(ctx context.Context, client *http.Client, env lab.Env) (int, string, []MetricSample, error) {

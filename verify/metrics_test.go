@@ -175,6 +175,7 @@ func TestCheckObservability(t *testing.T) {
 						{"labels": map[string]string{"job": "pushgateway"}, "health": "up"},
 						{"labels": map[string]string{"job": "lab-state"}, "health": "up"},
 						{"labels": map[string]string{"job": "lab-usage"}, "health": "up"},
+						{"labels": map[string]string{"job": "lab-logs"}, "health": "up"},
 					},
 				},
 			})
@@ -189,6 +190,9 @@ func TestCheckObservability(t *testing.T) {
 			})
 		case r.URL.Path == "/api/datasources/proxy/uid/prometheus/api/v1/query":
 			_, _ = w.Write([]byte(`{"data":{"result":[{"value":[1797933600,"36"]}]}}`))
+		case r.URL.Path == "/api/datasources/proxy/uid/loki/loki/api/v1/labels":
+			assert.Equal(t, "grafana.localhost", r.Host)
+			_, _ = w.Write([]byte(`{"status":"success"}`))
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -199,7 +203,7 @@ func TestCheckObservability(t *testing.T) {
 	require.Len(t, results, 2)
 	assert.True(t, AllPassed(results))
 	assert.Equal(t, "M2", results[0].Milestone)
-	assert.Equal(t, "activeTargets=3 up=pushgateway,lab-state,lab-usage", results[0].Detail)
+	assert.Equal(t, "activeTargets=4 up=pushgateway,lab-state,lab-usage,lab-logs", results[0].Detail)
 	assert.Equal(t, "M2", results[1].Milestone)
 	assert.Equal(t, "dashboards=5 (area21-roadmap,area21-lab,area21-bitcoind,area21-lightning,area21-nostr) contract_series=36", results[1].Detail)
 }
@@ -403,6 +407,21 @@ func TestProbeObservability_Refusals(t *testing.T) {
 		require.EqualError(t, err, `unexpected dashboard uid "home" (want "area21-roadmap")`)
 		assert.Empty(t, output)
 	})
+}
+
+func TestProbeGrafanaLogs_Refusal(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "/uid/loki/") {
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = w.Write([]byte("no loki\n"))
+			return
+		}
+		_, _ = w.Write([]byte(`{"dashboard":{"uid":"` + r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:] + `"},"data":{"result":[{"value":[1,"36"]}]}}`))
+	}))
+	defer srv.Close()
+	output, err := probeGrafanaDashboards(context.Background(), srv.Client(), srv.URL, "")
+	require.EqualError(t, err, "grafana logs query status 502: no loki")
+	assert.Empty(t, output)
 }
 
 func decodePushPath(t *testing.T, path string) string {
