@@ -159,7 +159,7 @@ func (m *Manager) bootstrapCLN(ctx context.Context, kc, ns string) (Credentials,
 	if _, err := m.mineBlocks(ctx, kc, ns, 6); err != nil {
 		return Credentials{}, fmt.Errorf("confirm channel: %w", err)
 	}
-	if err := m.waitChannelNormal(ctx, kc, ns, "cln-alice"); err != nil {
+	if err := m.waitChannelNormal(ctx, kc, ns, "cln-alice", bobPub); err != nil {
 		return Credentials{}, err
 	}
 
@@ -257,7 +257,7 @@ func (m *Manager) waitCLNFunds(ctx context.Context, kc, ns, node string) error {
 	})
 }
 
-func (m *Manager) waitChannelNormal(ctx context.Context, kc, ns, node string) error {
+func (m *Manager) waitChannelNormal(ctx context.Context, kc, ns, node, peer string) error {
 	return pollUntil(ctx, 60*time.Second, time.Second, func(pollCtx context.Context) (bool, error) {
 		out, err := m.clnCLI(pollCtx, kc, ns, node, "listpeerchannels")
 		if err != nil {
@@ -265,14 +265,15 @@ func (m *Manager) waitChannelNormal(ctx context.Context, kc, ns, node string) er
 		}
 		var resp struct {
 			Channels []struct {
-				State string `json:"state"`
+				State  string `json:"state"`
+				PeerID string `json:"peer_id"`
 			} `json:"channels"`
 		}
 		if err := json.Unmarshal(out, &resp); err != nil {
 			return false, nil
 		}
 		for _, ch := range resp.Channels {
-			if ch.State == "CHANNELD_NORMAL" {
+			if ch.State == "CHANNELD_NORMAL" && ch.PeerID == peer {
 				return true, nil
 			}
 		}

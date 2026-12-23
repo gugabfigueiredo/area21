@@ -1,0 +1,5 @@
+apiVersion: v2
+name: lnd
+description: Ephemeral LND regtest node for area21
+type: application
+version: 0.1.0

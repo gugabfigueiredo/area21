@@ -239,6 +239,8 @@ func componentGroupOf(r Result) (componentGroupKey, bool) {
 		return componentGroupKey{Component: "bitcoind", Variant: "regtest"}, true
 	case "bitcoind<->cln", "cln<->cln":
 		return componentGroupKey{Component: "lightning", Variant: "cln"}, true
+	case "lnd", "cln<->lnd":
+		return componentGroupKey{Component: "lightning", Variant: "lnd"}, true
 	case "nostr-relay", "ingress":
 		return componentGroupKey{Component: "nostr-relay", Variant: r.Variant}, true
 	default:

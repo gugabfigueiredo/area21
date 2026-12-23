@@ -29,8 +29,8 @@ var contractCatalog = []Contract{
 	{Milestone: "M2", Seam: "observability", Check: "prometheus-scrape", Implemented: true, Description: "Prometheus scrapes Pushgateway target cleanly"},
 	{Milestone: "M2", Seam: "observability", Check: "grafana-dashboard", Implemented: true, Description: "Grafana serves every provisioned dashboard and can query contract metrics"},
 
-	{Milestone: "M3", Seam: "lnd", Check: "rpc-and-sync", Implemented: false, Description: "LND regtest sync and gRPC/macaroon readiness"},
-	{Milestone: "M3", Seam: "cln<->lnd", Check: "cross-impl-payment", Implemented: false, Description: "cross-implementation Lightning payment between CLN and LND"},
+	{Milestone: "M3", Seam: "lnd", Check: "rpc-and-sync", Implemented: true, Description: "LND regtest sync and authenticated gRPC, refused without a macaroon"},
+	{Milestone: "M3", Seam: "cln<->lnd", Check: "cross-impl-payment", Implemented: true, Description: "BOLT11 payments between CLN and LND in both directions, proven by preimage"},
 	{Milestone: "M3", Seam: "lnurl<->nostr", Check: "nip57-zap-receipt", Implemented: false, Description: "LNURL-pay and NIP-57 zap request to kind:9735 receipt"},
 	{Milestone: "M3", Seam: "nwc", Check: "nip47-pay-invoice", Implemented: false, Description: "NIP-47 Nostr Wallet Connect invoice payment roundtrip"},
 

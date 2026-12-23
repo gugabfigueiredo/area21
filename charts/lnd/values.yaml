@@ -1,0 +1,21 @@
+nodeName: lnd
+alias: lnd
+
+image:
+  repository: lightninglabs/lnd
+  tag: "v0.18.5-beta"
+  digest: ""
+  pullPolicy: IfNotPresent
+
+bitcoind:
+  host: bitcoind
+  rpcPort: 18443
+  rpcUser: area21
+  rpcPassword: area21pass
+  zmqBlockPort: 28332
+  zmqTxPort: 28333
+
+ports:
+  p2p: 9735
+  rest: 8080
+  grpc: 10009

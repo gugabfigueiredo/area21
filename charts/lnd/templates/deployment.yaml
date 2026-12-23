@@ -1,0 +1,68 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Values.nodeName }}
+  labels:
+    app.kubernetes.io/name: {{ .Values.nodeName }}
+    app.kubernetes.io/component: lnd
+    app.kubernetes.io/managed-by: area21
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ .Values.nodeName }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: {{ .Values.nodeName }}
+        app.kubernetes.io/component: lnd
+        app.kubernetes.io/managed-by: area21
+    spec:
+      enableServiceLinks: false
+      containers:
+        - name: lnd
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}{{ if .Values.image.digest }}@{{ .Values.image.digest }}{{ end }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command:
+            - lnd
+          args:
+            - --noseedbackup
+            - --alias={{ .Values.alias }}
+            - --bitcoin.active
+            - --bitcoin.regtest
+            - --bitcoin.node=bitcoind
+            - --bitcoind.rpchost={{ .Values.bitcoind.host }}:{{ .Values.bitcoind.rpcPort }}
+            - --bitcoind.rpcuser={{ .Values.bitcoind.rpcUser }}
+            - --bitcoind.rpcpass={{ .Values.bitcoind.rpcPassword }}
+            - --bitcoind.zmqpubrawblock=tcp://{{ .Values.bitcoind.host }}:{{ .Values.bitcoind.zmqBlockPort }}
+            - --bitcoind.zmqpubrawtx=tcp://{{ .Values.bitcoind.host }}:{{ .Values.bitcoind.zmqTxPort }}
+            - --listen=0.0.0.0:{{ .Values.ports.p2p }}
+            - --rpclisten=0.0.0.0:{{ .Values.ports.grpc }}
+            - --restlisten=0.0.0.0:{{ .Values.ports.rest }}
+            - --tlsextradomain={{ .Values.nodeName }}
+            - --tlsextradomain={{ .Values.nodeName }}.{{ .Release.Namespace }}
+            - --tlsextradomain={{ .Values.nodeName }}.{{ .Release.Namespace }}.svc.cluster.local
+            - --accept-keysend
+          ports:
+            - name: p2p
+              containerPort: {{ .Values.ports.p2p }}
+            - name: rest
+              containerPort: {{ .Values.ports.rest }}
+            - name: grpc
+              containerPort: {{ .Values.ports.grpc }}
+          volumeMounts:
+            - name: data
+              mountPath: /root/.lnd
+          readinessProbe:
+            exec:
+              command:
+                - lncli
+                - --network=regtest
+                - getinfo
+            initialDelaySeconds: 2
+            periodSeconds: 2
+            timeoutSeconds: 5
+            failureThreshold: 45
+      volumes:
+        - name: data
+          emptyDir: {}

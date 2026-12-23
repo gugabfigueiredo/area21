@@ -66,6 +66,15 @@ func (m *Manager) deployProfile(ctx context.Context, kc, ns, runID string, opts 
 		creds.CLNBobPubKey = clnCreds.CLNBobPubKey
 	}
 
+	if opts.Profile.HasLND() {
+		if err := m.installLND(ctx, kc, ns, chartRoot, opts.Manifest); err != nil {
+			return Credentials{}, &DeployError{Component: "lnd", Err: err}
+		}
+		if err := m.bootstrapLND(ctx, kc, ns, creds.CLNAlicePubKey, &creds); err != nil {
+			return Credentials{}, &DeployError{Component: "lnd", Err: err}
+		}
+	}
+
 	if opts.Profile.HasRelay() {
 		if err := m.installRelay(ctx, kc, ns, runID, chartRoot, opts.Relay, opts.RequireAuth, opts.Manifest); err != nil {
 			return Credentials{}, &DeployError{Component: string(opts.Relay), Err: err}

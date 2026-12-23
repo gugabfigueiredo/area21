@@ -14,6 +14,10 @@ func contractComponents(seam, variant string) []string {
 		return []string{"bitcoind"}
 	case "bitcoind<->cln", "cln<->cln":
 		return []string{"bitcoind", "cln"}
+	case "lnd":
+		return []string{"bitcoind", "lnd"}
+	case "cln<->lnd":
+		return []string{"bitcoind", "cln", "lnd"}
 	case "nostr-relay", "ingress":
 		return []string{variant}
 	case "observability":

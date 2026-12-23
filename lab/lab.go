@@ -74,6 +74,8 @@ type Endpoints struct {
 	BitcoindZMQTx      string
 	CLNAliceREST       string
 	CLNBobREST         string
+	LNDGRPC            string
+	LNDREST            string
 	NostrRelayWS       string
 	NostrRelayHTTP     string
 	NostrRelayIngress  string
@@ -87,6 +89,9 @@ type Credentials struct {
 	CLNBobRune      string
 	CLNAlicePubKey  string
 	CLNBobPubKey    string
+	LNDPubKey       string
+	LNDTLSCert      string
+	LNDMacaroonHex  string
 }
 
 // Env represents a running area21 namespace, endpoints, credentials, and resolved manifest.
@@ -305,6 +310,18 @@ func (m *Manager) startPortForwards(ctx context.Context, kc, ns string, env *Env
 		}
 		env.Endpoints.CLNAliceREST = fmt.Sprintf("http://127.0.0.1:%d", alicePort)
 		env.Endpoints.CLNBobREST = fmt.Sprintf("http://127.0.0.1:%d", bobPort)
+	}
+	if env.Profile.HasLND() {
+		grpcPort, err := pf.Forward(ctx, "lnd", 10009)
+		if err != nil {
+			return err
+		}
+		restPort, err := pf.Forward(ctx, "lnd", 8080)
+		if err != nil {
+			return err
+		}
+		env.Endpoints.LNDGRPC = fmt.Sprintf("127.0.0.1:%d", grpcPort)
+		env.Endpoints.LNDREST = fmt.Sprintf("https://127.0.0.1:%d", restPort)
 	}
 	if env.Profile.HasRelay() {
 		relayPort, err := pf.Forward(ctx, "nostr-relay", 7777)

@@ -120,6 +120,9 @@ func contractChecks(env lab.Env, opts Options) []contractCheck {
 			})},
 		)
 	}
+	if env.Profile.HasLND() {
+		checks = append(checks, lndChecks(client, env, &minHeight)...)
+	}
 	if env.Profile.HasRelay() {
 		checks = append(checks, relayChecks(client, env, opts)...)
 	}

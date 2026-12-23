@@ -43,6 +43,8 @@ a21 down --force <persistent-namespace>
 a21 verify --profile core
 a21 verify --profile core --override bitcoind=29.0
 a21 verify --profile nostr --relay nostr-rs-relay
+a21 verify --profile lightning
+a21 verify --profile lightning --override lnd=v0.19.3-beta
 
 # Build and import the programmable NIP-42 relay locally, then verify NIP-42 AUTH
 a21 relay build

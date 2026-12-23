@@ -352,7 +352,7 @@ func runUp(ctx context.Context, args []string, stdout, stderr io.Writer, d deps)
 	kubeconfig := fs.String("kubeconfig", "", "path to isolated kubeconfig")
 	kubeCtx := fs.String("context", "", "kubernetes context")
 	runID := fs.String("run-id", "", "explicit run id (defaults to random)")
-	profileRaw := fs.String("profile", "none", "module profile (none, core, bitcoin, nostr)")
+	profileRaw := fs.String("profile", "none", "module profile (none, core, bitcoin, nostr, lightning)")
 	relayRaw := fs.String("relay", "strfry", "nostr relay variant (strfry, nostr-rs-relay, khatru)")
 	requireAuth := fs.Bool("require-auth", false, "require NIP-42 AUTH on khatru relay")
 	persist := fs.Bool("persist", false, "mark namespace as persistent staging")
@@ -411,6 +411,12 @@ func runUp(ctx context.Context, args []string, stdout, stderr io.Writer, d deps)
 		fmt.Fprintf(stdout, "cln_alice_pubkey=%s cln_alice_rune=%s\n", env.Credentials.CLNAlicePubKey, env.Credentials.CLNAliceRune)
 		fmt.Fprintf(stdout, "cln_bob_pubkey=%s cln_bob_rune=%s\n", env.Credentials.CLNBobPubKey, env.Credentials.CLNBobRune)
 		fmt.Fprintf(stdout, "port_forward_cln=kubectl --kubeconfig %s -n %s port-forward svc/cln-alice :7171\n", env.Kubeconfig, env.Namespace)
+	}
+	if env.Profile.HasLND() {
+		fmt.Fprintf(stdout, "lnd_pubkey=%s\n", env.Credentials.LNDPubKey)
+		fmt.Fprintf(stdout, "lnd_macaroon_hex=kubectl --kubeconfig %s -n %s exec deploy/lnd -- cat /root/.lnd/data/chain/bitcoin/regtest/admin.macaroon | od -An -v -tx1 | tr -d ' \\n'\n", env.Kubeconfig, env.Namespace)
+		fmt.Fprintf(stdout, "lnd_tls_cert=kubectl --kubeconfig %s -n %s exec deploy/lnd -- cat /root/.lnd/tls.cert\n", env.Kubeconfig, env.Namespace)
+		fmt.Fprintf(stdout, "port_forward_lnd=kubectl --kubeconfig %s -n %s port-forward svc/lnd :10009 :8080\n", env.Kubeconfig, env.Namespace)
 	}
 	if env.Endpoints.NostrRelayIngress != "" {
 		fmt.Fprintf(stdout, "relay_ingress=%s\n", env.Endpoints.NostrRelayIngress)
@@ -483,7 +489,7 @@ func runVerify(ctx context.Context, args []string, stdout, stderr io.Writer, d d
 	fs.SetOutput(stderr)
 	kubeconfig := fs.String("kubeconfig", "", "path to isolated kubeconfig")
 	kubeCtx := fs.String("context", "", "kubernetes context")
-	profileRaw := fs.String("profile", "core", "module profile to verify (core, bitcoin, nostr)")
+	profileRaw := fs.String("profile", "core", "module profile to verify (core, bitcoin, nostr, lightning)")
 	relayRaw := fs.String("relay", "strfry", "nostr relay variant (strfry, nostr-rs-relay, khatru)")
 	requireAuth := fs.Bool("require-auth", false, "verify NIP-42 AUTH enforcement on khatru relay")
 	checkIngress := fs.Bool("check-ingress", true, "verify local k3d Traefik ingress routing on 127.0.0.1:21080")
@@ -506,7 +512,7 @@ func runVerify(ctx context.Context, args []string, stdout, stderr io.Writer, d d
 		return err
 	}
 	if profile == lab.ProfileNone {
-		return fmt.Errorf("%w: verify requires a profile with modules (core, bitcoin, nostr)", errUsage)
+		return fmt.Errorf("%w: verify requires a profile with modules (core, bitcoin, nostr, lightning)", errUsage)
 	}
 	relay, err := lab.ParseRelayVariant(*relayRaw)
 	if err != nil {
