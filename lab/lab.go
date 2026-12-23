@@ -32,6 +32,7 @@ var (
 	ErrNamespaceNotFound   = errors.New("namespace not found")
 	ErrObservabilityTarget = errors.New("the observability stack is removed with `a21 obs down --force`")
 	ErrInvalidRelayOption  = errors.New("invalid relay option")
+	ErrLabFault            = errors.New("the lab itself failed")
 	runIDPattern           = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]{0,38}[a-z0-9])?$`)
 )
 
@@ -69,14 +70,14 @@ type DownOptions struct {
 
 // Endpoints holds host-reachable and ingress URLs for deployed services.
 type Endpoints struct {
-	BitcoindRPC        string
-	BitcoindZMQBlock   string
-	BitcoindZMQTx      string
-	CLNAliceREST       string
-	CLNBobREST         string
-	NostrRelayWS       string
-	NostrRelayHTTP     string
-	NostrRelayIngress  string
+	BitcoindRPC       string
+	BitcoindZMQBlock  string
+	BitcoindZMQTx     string
+	CLNAliceREST      string
+	CLNBobREST        string
+	NostrRelayWS      string
+	NostrRelayHTTP    string
+	NostrRelayIngress string
 }
 
 // Credentials holds generated credentials and node identifiers for deployed services.
@@ -167,6 +168,9 @@ func (m *Manager) Up(ctx context.Context, opts UpOptions) (Env, error) {
 	}
 	if !runIDPattern.MatchString(runID) {
 		return Env{}, fmt.Errorf("%w: %q must match DNS label rules", ErrInvalidRunID, runID)
+	}
+	if NamespacePrefix+runID == ObservabilityNamespace {
+		return Env{}, fmt.Errorf("%w: %q is reserved for the observability stack", ErrInvalidRunID, runID)
 	}
 
 	ns := NamespacePrefix + runID

@@ -1,6 +1,7 @@
 package verify
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -249,6 +250,7 @@ func TestSeedCatalog_OutdatedResults(t *testing.T) {
 		target           string
 		status           string
 		images           string
+		check            string
 		tag              string
 		reset            bool
 		expectedRequests []string
@@ -263,7 +265,20 @@ func TestSeedCatalog_OutdatedResults(t *testing.T) {
 			expectedRequests: []string{"PUT area21_contracts baseline M1 nostr-relay nip11-info strfry", "DELETE area21_components baseline nostr-relay strfry"},
 		},
 		{name: "already planned - should leave it", target: "baseline", status: "-1", tag: "1.0.4"},
-		{name: "override target - should keep results of other images", target: "override:strfry=1.0.5", status: "1", images: "strfry=dockurr/strfry:1.0.5", tag: "1.0.4"},
+		{name: "override of this component - should keep the result", target: "override:strfry=1.0.5", status: "1", images: "strfry=dockurr/strfry:1.0.5", tag: "1.0.4"},
+		{
+			name: "override whose other component was re-pinned - should remove the result and its metrics", target: "override:bitcoind=29.0", status: "1", images: "bitcoind=bitcoin/bitcoin:29.0,strfry=dockurr/strfry:1.0.4", tag: "1.0.5",
+			expectedRequests: []string{"DELETE area21_contracts override:bitcoind=29.0 M1 nostr-relay nip11-info strfry", "DELETE area21_components override:bitcoind=29.0 nostr-relay strfry", "PUT area21_contracts override:bitcoind=29.0 M1 nostr-relay nip11-info strfry"},
+		},
+		{
+			name: "override of a component whose repository moved - should remove the result", target: "override:strfry=1.0.5", status: "1", images: "strfry=old/strfry:1.0.5", tag: "1.0.4",
+			expectedRequests: []string{"DELETE area21_contracts override:strfry=1.0.5 M1 nostr-relay nip11-info strfry", "DELETE area21_components override:strfry=1.0.5 nostr-relay strfry", "PUT area21_contracts override:strfry=1.0.5 M1 nostr-relay nip11-info strfry"},
+		},
+		{name: "override by full image - should keep the result", target: "override:strfry=mine/strfry:1", status: "1", images: "strfry=mine/strfry:1", tag: "1.0.4"},
+		{
+			name: "contract is no longer in the catalog - should remove the result", target: "baseline", check: "nip99-gone", status: "1", images: proven, tag: "1.0.4",
+			expectedRequests: []string{"DELETE area21_contracts baseline M1 nostr-relay nip99-gone strfry", "PUT area21_contracts baseline M1 nostr-relay nip11-info strfry"},
+		},
 		{
 			name: "reset - should drop the metrics too", target: "baseline", status: "1", images: proven, tag: "1.0.4", reset: true,
 			expectedRequests: []string{"PUT area21_contracts baseline M1 nostr-relay nip11-info strfry", "DELETE area21_components baseline nostr-relay strfry"},
@@ -276,7 +291,7 @@ func TestSeedCatalog_OutdatedResults(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Method == http.MethodGet {
 					_ = json.NewEncoder(w).Encode(map[string]any{"data": []map[string]any{{
-						"labels":                 map[string]string{"job": pushJobName, "target": tc.target, "milestone": "M1", "seam": "nostr-relay", "check": "nip11-info", "variant": "strfry"},
+						"labels":                 map[string]string{"job": pushJobName, "target": tc.target, "milestone": "M1", "seam": "nostr-relay", "check": cmp.Or(tc.check, "nip11-info"), "variant": "strfry"},
 						"area21_contract_status": map[string]any{"metrics": []map[string]any{{"value": tc.status}}},
 						"area21_contract_images": map[string]any{"metrics": []map[string]any{{"labels": map[string]string{"images": tc.images}}}},
 					}}})

@@ -567,7 +567,7 @@ func runVerify(ctx context.Context, args []string, stdout, stderr io.Writer, d d
 	if err != nil {
 		var deployErr *lab.DeployError
 		if !errors.As(err, &deployErr) || errors.Is(err, exec.ErrNotFound) {
-			fmt.Fprintln(stderr, "a21: the lab itself failed, not a component; scorecard not updated")
+			fmt.Fprintln(stderr, "a21: no component could be blamed; scorecard not updated")
 			return err
 		}
 		failed := verify.FailComponent(lab.Env{Profile: profile, Relay: relay, Manifest: m}, verifyOpts, deployErr.Component, deployErr.Err)
@@ -612,17 +612,21 @@ func publishVerifyResults(ctx context.Context, stdout, stderr io.Writer, cfg ver
 		fmt.Fprintln(stderr, "a21: pushgateway not reachable; scorecard not updated (start it with `a21 obs up`, or pass --no-metrics)")
 		return nil
 	}
+	var seedErr error
 	if target == baselineTarget {
 		pinned, err := area21.DefaultManifest()
 		if err != nil {
 			return err
 		}
 		if _, err := verify.SeedCatalog(ctx, cfg, pinned, target, false); err != nil {
-			return fmt.Errorf("reset outdated contracts: %w", err)
+			seedErr = fmt.Errorf("reset outdated contracts: %w", err)
 		}
 	}
 	if err := verify.PublishResults(ctx, cfg, target, results); err != nil {
-		return fmt.Errorf("publish verify metrics: %w", err)
+		return errors.Join(seedErr, fmt.Errorf("publish verify metrics: %w", err))
+	}
+	if seedErr != nil {
+		return seedErr
 	}
 	fmt.Fprintf(stdout, "metrics=pushed target=%s count=%d\n", target, len(results))
 	return nil
@@ -640,6 +644,9 @@ func metricsTargetFor(requested string, m versions.Manifest, components []string
 	}
 	if requested == baselineTarget && actual != baselineTarget {
 		return "", fmt.Errorf("%w: --target baseline is only for the pinned versions; this run is %s", errUsage, actual)
+	}
+	if strings.HasPrefix(requested, "override:") && requested != actual {
+		return "", fmt.Errorf("%w: --target %s names versions this run does not use; this run is %s", errUsage, requested, actual)
 	}
 	return requested, nil
 }

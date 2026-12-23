@@ -9,9 +9,12 @@ import (
 	"path/filepath"
 	"strconv"
 	"sync"
+	"time"
 
 	"github.com/gugabfigueiredo/area21/versions"
 )
+
+const probeTimeout = 20 * time.Second
 
 // DeployError names the component whose installation or bootstrap failed.
 type DeployError struct {
@@ -43,22 +46,24 @@ func (m *Manager) deployProfile(ctx context.Context, kc, ns, runID string, opts 
 		BitcoindRPCPass: DefaultBitcoindPass,
 	}
 
+	var bitcoind podInstance
 	if opts.Profile.HasBitcoind() {
 		if err := m.installBitcoind(ctx, kc, ns, chartRoot, opts.Manifest); err != nil {
-			return Credentials{}, &DeployError{Component: "bitcoind", Err: err}
+			return Credentials{}, m.deployFailure(ctx, kc, ns, bitcoind, "bitcoind", err)
 		}
 		if err := m.bootstrapBitcoind(ctx, kc, ns); err != nil {
-			return Credentials{}, &DeployError{Component: "bitcoind", Err: err}
+			return Credentials{}, m.deployFailure(ctx, kc, ns, bitcoind, "bitcoind", err)
 		}
+		bitcoind = m.runningInstance(ctx, kc, ns, "bitcoind")
 	}
 
 	if opts.Profile.HasCLN() {
 		if err := m.installCLNPair(ctx, kc, ns, chartRoot, opts.Manifest); err != nil {
-			return Credentials{}, &DeployError{Component: "cln", Err: err}
+			return Credentials{}, m.deployFailure(ctx, kc, ns, bitcoind, "cln", err)
 		}
 		clnCreds, err := m.bootstrapCLN(ctx, kc, ns)
 		if err != nil {
-			return Credentials{}, &DeployError{Component: "cln", Err: err}
+			return Credentials{}, m.deployFailure(ctx, kc, ns, bitcoind, "cln", err)
 		}
 		creds.CLNAliceRune = clnCreds.CLNAliceRune
 		creds.CLNBobRune = clnCreds.CLNBobRune
@@ -68,10 +73,56 @@ func (m *Manager) deployProfile(ctx context.Context, kc, ns, runID string, opts 
 
 	if opts.Profile.HasRelay() {
 		if err := m.installRelay(ctx, kc, ns, runID, chartRoot, opts.Relay, opts.RequireAuth, opts.Manifest); err != nil {
-			return Credentials{}, &DeployError{Component: string(opts.Relay), Err: err}
+			return Credentials{}, m.deployFailure(ctx, kc, ns, bitcoind, string(opts.Relay), err)
 		}
 	}
 	return creds, nil
+}
+
+// WHY: a dead cluster or bitcoind surfaces as whatever step came next, so both are probed before a component is blamed.
+func (m *Manager) deployFailure(ctx context.Context, kc, ns string, bitcoind podInstance, component string, err error) error {
+	if ctx.Err() != nil {
+		return &DeployError{Component: component, Err: err}
+	}
+	if !answers(ctx, func(ctx context.Context) error {
+		_, err := m.runner.Run(ctx, "kubectl", m.kubectlArgs(kc, "get", "namespace", ns, "-o", "name")...)
+		return err
+	}) {
+		return fmt.Errorf("%w: the cluster does not answer: %v", ErrLabFault, err)
+	}
+	if errors.Is(err, ErrLabFault) {
+		return err
+	}
+	if component == "cln" {
+		if m.bitcoindFailed(ctx, kc, ns, bitcoind, err) {
+			return &DeployError{Component: "bitcoind", Err: err}
+		}
+	}
+	return &DeployError{Component: component, Err: err}
+}
+
+func (m *Manager) bitcoindFailed(ctx context.Context, kc, ns string, before podInstance, err error) bool {
+	if errors.Is(err, errBitcoindCommand) {
+		return true
+	}
+	var now podInstance
+	readable := answers(ctx, func(ctx context.Context) error {
+		now = m.runningInstance(ctx, kc, ns, "bitcoind")
+		return ctx.Err()
+	})
+	if readable && before.pod != "" && now.pod != "" && now != before {
+		return true
+	}
+	return !answers(ctx, func(ctx context.Context) error {
+		_, err := m.blockCount(ctx, kc, ns)
+		return err
+	})
+}
+
+func answers(ctx context.Context, probe func(context.Context) error) bool {
+	ctx, cancel := context.WithTimeout(ctx, probeTimeout)
+	defer cancel()
+	return probe(ctx) == nil
 }
 
 func (m *Manager) installCLNPair(ctx context.Context, kc, ns, chartRoot string, manifest versions.Manifest) error {
