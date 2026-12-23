@@ -365,8 +365,9 @@ func runUp(ctx context.Context, args []string, stdout, stderr io.Writer, d deps)
 	kubeconfig := fs.String("kubeconfig", "", "path to isolated kubeconfig")
 	kubeCtx := fs.String("context", "", "kubernetes context")
 	runID := fs.String("run-id", "", "explicit run id (defaults to random)")
-	profileRaw := fs.String("profile", "none", "module profile (none, core, bitcoin, nostr, lightning, zaps)")
+	profileRaw := fs.String("profile", "none", "module profile (none, core, bitcoin, nostr, lightning, zaps, nwc)")
 	relayRaw := fs.String("relay", "strfry", "nostr relay variant (strfry, nostr-rs-relay, khatru)")
+	walletRaw := fs.String("wallet", "", "wallet service for profile nwc (default alby-hub)")
 	requireAuth := fs.Bool("require-auth", false, "require NIP-42 AUTH on khatru relay")
 	persist := fs.Bool("persist", false, "mark namespace as persistent staging")
 	keepOnFailure := fs.Bool("keep-on-failure", false, "keep namespace if deployment fails")
@@ -388,6 +389,10 @@ func runUp(ctx context.Context, args []string, stdout, stderr io.Writer, d deps)
 	if err != nil {
 		return err
 	}
+	wallet, err := parseWallet(*walletRaw, profile)
+	if err != nil {
+		return err
+	}
 	kc, err := resolveKubeconfig(*kubeconfig)
 	if err != nil {
 		return err
@@ -406,6 +411,7 @@ func runUp(ctx context.Context, args []string, stdout, stderr io.Writer, d deps)
 		RunID:         *runID,
 		Profile:       profile,
 		Relay:         relay,
+		Wallet:        wallet,
 		RequireAuth:   *requireAuth,
 		Persistent:    *persist,
 		KeepOnFailure: *keepOnFailure,
@@ -439,7 +445,21 @@ func runUp(ctx context.Context, args []string, stdout, stderr io.Writer, d deps)
 		fmt.Fprintf(stdout, "zap_nostr_pubkey=%s zap_lnurlp_path=/.well-known/lnurlp/%s zap_relay=%s\n", env.Credentials.ZapNostrPubKey, lab.ZapUser, lab.RelayClusterURL)
 		fmt.Fprintf(stdout, "port_forward_zap=kubectl --kubeconfig %s -n %s port-forward svc/zap :8080\n", env.Kubeconfig, env.Namespace)
 	}
+	if env.Profile.HasWallet() {
+		fmt.Fprintf(stdout, "wallet=%s wallet_budget_sat=%d\n", env.Wallet, lab.WalletBudgetSat)
+		fmt.Fprintf(stdout, "wallet_payer_uri=%s\nwallet_reader_uri=%s\n", env.Credentials.WalletPayerURI, env.Credentials.WalletReaderURI)
+	}
 	return nil
+}
+
+func parseWallet(raw string, profile lab.Profile) (lab.WalletVariant, error) {
+	if !profile.HasWallet() {
+		if raw != "" {
+			return "", fmt.Errorf("%w: --wallet has no effect: profile %s deploys no wallet service", errUsage, profile)
+		}
+		return "", nil
+	}
+	return lab.ParseWalletVariant(raw)
 }
 
 type imageBuild struct {
@@ -515,8 +535,9 @@ func runVerify(ctx context.Context, args []string, stdout, stderr io.Writer, d d
 	fs.SetOutput(stderr)
 	kubeconfig := fs.String("kubeconfig", "", "path to isolated kubeconfig")
 	kubeCtx := fs.String("context", "", "kubernetes context")
-	profileRaw := fs.String("profile", "core", "module profile to verify (core, bitcoin, nostr, lightning, zaps)")
+	profileRaw := fs.String("profile", "core", "module profile to verify (core, bitcoin, nostr, lightning, zaps, nwc)")
 	relayRaw := fs.String("relay", "strfry", "nostr relay variant (strfry, nostr-rs-relay, khatru)")
+	walletRaw := fs.String("wallet", "", "wallet service for profile nwc (default alby-hub)")
 	requireAuth := fs.Bool("require-auth", false, "verify NIP-42 AUTH enforcement on khatru relay")
 	checkIngress := fs.Bool("check-ingress", true, "verify local k3d Traefik ingress routing on 127.0.0.1:21080")
 	keepOnFailure := fs.Bool("keep-on-failure", false, "keep namespace when a contract check fails")
@@ -538,9 +559,13 @@ func runVerify(ctx context.Context, args []string, stdout, stderr io.Writer, d d
 		return err
 	}
 	if profile == lab.ProfileNone {
-		return fmt.Errorf("%w: verify requires a profile with modules (core, bitcoin, nostr, lightning, zaps)", errUsage)
+		return fmt.Errorf("%w: verify requires a profile with modules (core, bitcoin, nostr, lightning, zaps, nwc)", errUsage)
 	}
 	relay, err := lab.ParseRelayVariant(*relayRaw)
+	if err != nil {
+		return err
+	}
+	wallet, err := parseWallet(*walletRaw, profile)
 	if err != nil {
 		return err
 	}
@@ -560,7 +585,7 @@ func runVerify(ctx context.Context, args []string, stdout, stderr io.Writer, d d
 		}
 	}
 
-	deployed := profile.Components(relay)
+	deployed := profile.Components(relay, wallet)
 	for name := range overrides {
 		if !slices.Contains(deployed, name) {
 			return fmt.Errorf("%w: --override %s has no effect: profile %s deploys only %s", errUsage, name, profile, strings.Join(deployed, ", "))
@@ -587,6 +612,7 @@ func runVerify(ctx context.Context, args []string, stdout, stderr io.Writer, d d
 	env, err := mgr.Up(ctx, lab.UpOptions{
 		Profile:       profile,
 		Relay:         relay,
+		Wallet:        wallet,
 		RequireAuth:   *requireAuth,
 		KeepOnFailure: *keepOnFailure,
 		PortForward:   true,
@@ -602,7 +628,7 @@ func runVerify(ctx context.Context, args []string, stdout, stderr io.Writer, d d
 			fmt.Fprintln(stderr, "a21: no component could be blamed; scorecard not updated")
 			return err
 		}
-		failed := verify.FailComponent(lab.Env{Profile: profile, Relay: relay, Manifest: m}, verifyOpts, deployErr.Component, deployErr.Err)
+		failed := verify.FailComponent(lab.Env{Profile: profile, Relay: relay, Wallet: wallet, Manifest: m}, verifyOpts, deployErr.Component, deployErr.Err)
 		printVerifyResults(stdout, failed)
 		fmt.Fprintf(stderr, "a21: %s did not come up; contracts not listed above did not run\n", deployErr.Component)
 		return errors.Join(err, publish(failed))

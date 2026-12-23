@@ -1,0 +1,11 @@
+image:
+  repository: ghcr.io/getalby/hub
+  tag: "v1.24.11"
+  digest: ""
+  pullPolicy: IfNotPresent
+
+lndAddress: lnd:10009
+network: regtest
+relay: ws://nostr-relay:7777
+secretName: alby-hub-secrets
+port: 8080

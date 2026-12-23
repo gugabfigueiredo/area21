@@ -34,7 +34,9 @@ var contractCatalog = []Contract{
 	{Milestone: "M3", Seam: "lnurl<->nostr", Check: "nip57-zap-receipt", Variant: "strfry", Implemented: true, Description: "LNURL-pay invoice paid by CLN, then a valid NIP-57 zap receipt on the relay"},
 	{Milestone: "M3", Seam: "lnurl<->nostr", Check: "nip57-zap-receipt", Variant: "nostr-rs-relay", Implemented: true, Description: "LNURL-pay invoice paid by CLN, then a valid NIP-57 zap receipt on the relay"},
 	{Milestone: "M3", Seam: "lnurl<->nostr", Check: "nip57-zap-receipt", Variant: "khatru", Implemented: true, Description: "LNURL-pay invoice paid by CLN, then a valid NIP-57 zap receipt on the relay"},
-	{Milestone: "M3", Seam: "nwc", Check: "nip47-pay-invoice", Implemented: false, Description: "NIP-47 Nostr Wallet Connect invoice payment roundtrip"},
+	{Milestone: "M3", Seam: "nwc", Check: "nip47-pay-invoice", Variant: "alby-hub/strfry", Implemented: true, Description: "NIP-47 payments in both directions through a wallet service, with unauthorized payments refused"},
+	{Milestone: "M3", Seam: "nwc", Check: "nip47-pay-invoice", Variant: "alby-hub/nostr-rs-relay", Implemented: true, Description: "NIP-47 payments in both directions through a wallet service, with unauthorized payments refused"},
+	{Milestone: "M3", Seam: "nwc", Check: "nip47-pay-invoice", Variant: "alby-hub/khatru", Implemented: true, Description: "NIP-47 payments in both directions through a wallet service, with unauthorized payments refused"},
 
 	{Milestone: "M4", Seam: "blossom", Check: "bud02-blob-roundtrip", Implemented: false, Description: "Blossom BUD-01/02 blob upload and fetch with kind:24242 auth"},
 	{Milestone: "M4", Seam: "identity", Check: "nip05-lookup", Implemented: false, Description: "HTTPS NIP-05 /.well-known/nostr.json lookup via local CA"},

@@ -249,7 +249,21 @@ func TestManager_Up(t *testing.T) {
 			opts:          Options{Kubeconfig: kc},
 			upOpts:        UpOptions{RunID: "deadbeef", Profile: ProfileZaps, Relay: RelayKhatru, RequireAuth: true, Manifest: manifest},
 			runner:        &runnerStub{},
-			expectedError: errors.New("invalid relay option: --require-auth does not work with profile zaps: the zap service cannot log in to a relay"),
+			expectedError: errors.New("invalid relay option: --require-auth does not work with profile zaps: its services cannot log in to a relay"),
+		},
+		{
+			name:          "require auth with the nwc profile - should reject before calling kubectl",
+			opts:          Options{Kubeconfig: kc},
+			upOpts:        UpOptions{RunID: "deadbeef", Profile: ProfileNWC, Relay: RelayKhatru, RequireAuth: true, Manifest: manifest},
+			runner:        &runnerStub{},
+			expectedError: errors.New("invalid relay option: --require-auth does not work with profile nwc: its services cannot log in to a relay"),
+		},
+		{
+			name:          "wallet nobody can deploy - should reject before calling kubectl",
+			opts:          Options{Kubeconfig: kc},
+			upOpts:        UpOptions{RunID: "deadbeef", Profile: ProfileNWC, Wallet: "lnbits", Manifest: manifest},
+			runner:        &runnerStub{},
+			expectedError: errors.New(`unknown wallet variant: "lnbits" (valid: alby-hub)`),
 		},
 		{
 			name: "invalid run id - should reject before calling kubectl",

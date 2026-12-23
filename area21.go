@@ -31,6 +31,7 @@ type Options struct {
 	RunID              string
 	Profile            lab.Profile
 	Relay              lab.RelayVariant
+	Wallet             lab.WalletVariant
 	RequireAuth        bool
 	Overrides          map[string]string
 	Persistent         bool
@@ -169,6 +170,7 @@ func startWithDeps(ctx context.Context, opts Options, d startDeps) (lab.Env, fun
 		RunID:         opts.RunID,
 		Profile:       opts.Profile,
 		Relay:         opts.Relay,
+		Wallet:        opts.Wallet,
 		RequireAuth:   opts.RequireAuth,
 		Persistent:    opts.Persistent,
 		KeepOnFailure: opts.KeepOnFailure,

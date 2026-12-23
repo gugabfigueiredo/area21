@@ -16,6 +16,7 @@ const (
 	ProfileNostr     Profile = "nostr"
 	ProfileLightning Profile = "lightning"
 	ProfileZaps      Profile = "zaps"
+	ProfileNWC       Profile = "nwc"
 )
 
 // RelayVariant selects which Nostr relay implementation backs nostr-relay.
@@ -47,13 +48,15 @@ func ParseProfile(raw string) (Profile, error) {
 		return ProfileLightning, nil
 	case "zaps":
 		return ProfileZaps, nil
+	case "nwc":
+		return ProfileNWC, nil
 	default:
-		return "", fmt.Errorf("%w: %q (valid: none, core, bitcoin, nostr, lightning, zaps)", ErrUnknownProfile, raw)
+		return "", fmt.Errorf("%w: %q (valid: none, core, bitcoin, nostr, lightning, zaps, nwc)", ErrUnknownProfile, raw)
 	}
 }
 
-// Components lists the manifest components the profile deploys with relay.
-func (p Profile) Components(relay RelayVariant) []string {
+// Components lists the manifest components the profile deploys with relay and wallet.
+func (p Profile) Components(relay RelayVariant, wallet WalletVariant) []string {
 	var out []string
 	if p.HasBitcoind() {
 		out = append(out, "bitcoind")
@@ -69,6 +72,9 @@ func (p Profile) Components(relay RelayVariant) []string {
 	}
 	if p.HasZap() {
 		out = append(out, zapNode)
+	}
+	if p.HasWallet() {
+		out = append(out, string(wallet))
 	}
 	return out
 }
@@ -99,15 +105,20 @@ func (p Profile) HasCLN() bool {
 
 // HasLND reports whether the profile deploys lnd.
 func (p Profile) HasLND() bool {
-	return p == ProfileLightning || p == ProfileZaps
+	return p == ProfileLightning || p == ProfileZaps || p == ProfileNWC
 }
 
 // HasRelay reports whether the profile deploys nostr-relay.
 func (p Profile) HasRelay() bool {
-	return p == ProfileCore || p == ProfileNostr || p == ProfileZaps
+	return p == ProfileCore || p == ProfileNostr || p == ProfileZaps || p == ProfileNWC
 }
 
 // HasZap reports whether the profile deploys the LNURL-pay and NIP-57 zap service.
 func (p Profile) HasZap() bool {
 	return p == ProfileZaps
+}
+
+// HasWallet reports whether the profile deploys a Nostr Wallet Connect wallet service.
+func (p Profile) HasWallet() bool {
+	return p == ProfileNWC
 }

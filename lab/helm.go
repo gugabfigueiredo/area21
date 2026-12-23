@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -94,6 +95,13 @@ func (m *Manager) deployProfile(ctx context.Context, kc, ns, runID string, opts 
 			return Credentials{}, m.deployFailure(ctx, kc, ns, bitcoind, zapNode, err)
 		}
 	}
+
+	if opts.Profile.HasWallet() {
+		t := walletTarget{kc: kc, ns: ns, chartRoot: chartRoot, manifest: opts.Manifest}
+		if err := m.deployWallet(ctx, opts.Wallet, t, &creds); err != nil {
+			return Credentials{}, m.deployFailure(ctx, kc, ns, bitcoind, string(opts.Wallet), err)
+		}
+	}
 	return creds, nil
 }
 
@@ -111,10 +119,14 @@ func (m *Manager) deployFailure(ctx context.Context, kc, ns string, bitcoind pod
 	if errors.Is(err, ErrLabFault) {
 		return err
 	}
-	if component == "cln" || component == lndNode {
+	isWallet := slices.Contains(WalletVariants(), WalletVariant(component))
+	if component == "cln" || component == lndNode || isWallet {
 		if m.bitcoindFailed(ctx, kc, ns, bitcoind, err) {
 			return &DeployError{Component: "bitcoind", Err: err}
 		}
+	}
+	if isWallet && !m.lndAnswers(ctx, kc, ns) {
+		return &DeployError{Component: lndNode, Err: fmt.Errorf("lnd stopped answering: %w", err)}
 	}
 	var channelErr *DeployError
 	if !errors.As(err, &channelErr) {
@@ -126,10 +138,7 @@ func (m *Manager) deployFailure(ctx context.Context, kc, ns string, bitcoind pod
 	}) {
 		return &DeployError{Component: "cln", Err: fmt.Errorf("cln-alice stopped answering: %w", err)}
 	}
-	if !answers(ctx, func(ctx context.Context) error {
-		_, err := m.lndCLI(ctx, kc, ns, "getinfo")
-		return err
-	}) {
+	if !m.lndAnswers(ctx, kc, ns) {
 		return &DeployError{Component: lndNode, Err: fmt.Errorf("lnd stopped answering: %w", err)}
 	}
 	return channelErr
@@ -149,6 +158,13 @@ func (m *Manager) bitcoindFailed(ctx context.Context, kc, ns string, before podI
 	}
 	return !answers(ctx, func(ctx context.Context) error {
 		_, err := m.blockCount(ctx, kc, ns)
+		return err
+	})
+}
+
+func (m *Manager) lndAnswers(ctx context.Context, kc, ns string) bool {
+	return answers(ctx, func(ctx context.Context) error {
+		_, err := m.lndCLI(ctx, kc, ns, "getinfo")
 		return err
 	})
 }

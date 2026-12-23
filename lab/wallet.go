@@ -1,0 +1,105 @@
+package lab
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"net/url"
+	"slices"
+	"strings"
+
+	"github.com/gugabfigueiredo/area21/versions"
+)
+
+// WalletVariant selects which wallet service answers Nostr Wallet Connect requests.
+type WalletVariant string
+
+const (
+	WalletAlbyHub WalletVariant = "alby-hub"
+
+	// WalletBudgetSat is the total the payer connection may spend.
+	WalletBudgetSat = 100
+)
+
+// ErrUnknownWalletVariant reports a wallet name area21 has no deployer for.
+var ErrUnknownWalletVariant = errors.New("unknown wallet variant")
+
+var walletDeployers = map[WalletVariant]walletDeployer{
+	WalletAlbyHub: deployAlbyHub,
+}
+
+type walletDeployer func(ctx context.Context, m *Manager, t walletTarget) ([]string, error)
+
+type walletTarget struct {
+	kc        string
+	ns        string
+	chartRoot string
+	manifest  versions.Manifest
+	lndCert   string
+	grants    []walletGrant
+}
+
+type walletGrant struct {
+	name      string
+	methods   []string
+	budgetSat int
+}
+
+var walletGrants = []walletGrant{
+	{name: "payer", methods: []string{"get_info", "pay_invoice", "make_invoice", "lookup_invoice"}, budgetSat: WalletBudgetSat},
+	{name: "reader", methods: []string{"get_info"}},
+}
+
+// WalletVariants lists the supported wallet services in name order.
+func WalletVariants() []WalletVariant {
+	return slices.Sorted(maps.Keys(walletDeployers))
+}
+
+// ParseWalletVariant validates a wallet service name, defaulting empty to WalletAlbyHub.
+func ParseWalletVariant(raw string) (WalletVariant, error) {
+	name := WalletVariant(strings.ToLower(strings.TrimSpace(raw)))
+	if name == "" {
+		return WalletAlbyHub, nil
+	}
+	if _, ok := walletDeployers[name]; !ok {
+		var valid []string
+		for _, v := range WalletVariants() {
+			valid = append(valid, string(v))
+		}
+		return "", fmt.Errorf("%w: %q (valid: %s)", ErrUnknownWalletVariant, raw, strings.Join(valid, ", "))
+	}
+	return name, nil
+}
+
+func (m *Manager) deployWallet(ctx context.Context, variant WalletVariant, t walletTarget, creds *Credentials) error {
+	deploy, ok := walletDeployers[variant]
+	if !ok {
+		return fmt.Errorf("%w: %q", ErrUnknownWalletVariant, variant)
+	}
+	t.lndCert, t.grants = creds.LNDTLSCert, walletGrants
+	uris, err := deploy(ctx, m, t)
+	if err != nil {
+		return err
+	}
+	if len(uris) != len(t.grants) {
+		return fmt.Errorf("%s gave %d wallet connections, want %d", variant, len(uris), len(t.grants))
+	}
+	creds.WalletPayerURI, creds.WalletReaderURI = uris[0], uris[1]
+	return nil
+}
+
+// HostWalletURI rewrites a wallet connection so that it reaches the relay from this machine.
+func (e Env) HostWalletURI(connection string) (string, error) {
+	u, err := url.Parse(connection)
+	if err != nil {
+		return "", errors.New("wallet connection is not a valid URI")
+	}
+	if e.Endpoints.NostrRelayWS == "" {
+		return "", errors.New("the relay has no port-forward on this machine")
+	}
+	query := u.Query()
+	query.Set("relay", e.Endpoints.NostrRelayWS)
+	u.RawQuery = query.Encode()
+	return u.String(), nil
+}

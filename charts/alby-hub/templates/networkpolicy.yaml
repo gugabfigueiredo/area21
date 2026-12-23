@@ -1,0 +1,27 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: alby-hub-lab-only
+  labels:
+    app.kubernetes.io/name: alby-hub
+    app.kubernetes.io/managed-by: area21
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: alby-hub
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - podSelector: {}
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP

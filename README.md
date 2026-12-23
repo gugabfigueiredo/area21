@@ -51,6 +51,10 @@ a21 zap build
 a21 verify --profile zaps
 a21 verify --profile zaps --relay khatru
 
+# Prove Nostr Wallet Connect (NIP-47) end to end (one scorecard row per wallet and relay)
+a21 verify --profile nwc
+a21 verify --profile nwc --wallet alby-hub --relay khatru
+
 # Build and import the programmable NIP-42 relay locally, then verify NIP-42 AUTH
 a21 relay build
 a21 verify --profile nostr --relay khatru --require-auth

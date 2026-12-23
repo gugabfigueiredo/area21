@@ -137,7 +137,15 @@ func TestCatalog_CoversEveryCheck(t *testing.T) {
 		known[c.Seam+" "+c.Check+" "+c.Variant] = c.Implemented
 	}
 	for _, relay := range []lab.RelayVariant{lab.RelayStrfry, lab.RelayNostrRS, lab.RelayKhatru} {
-		for _, c := range contractChecks(lab.Env{Profile: lab.ProfileZaps, Relay: relay}, Options{CheckIngress: true}) {
+		envs := []lab.Env{{Profile: lab.ProfileZaps, Relay: relay}}
+		for _, wallet := range lab.WalletVariants() {
+			envs = append(envs, lab.Env{Profile: lab.ProfileNWC, Relay: relay, Wallet: wallet})
+		}
+		var checks []contractCheck
+		for _, env := range envs {
+			checks = append(checks, contractChecks(env, Options{CheckIngress: true})...)
+		}
+		for _, c := range checks {
 			assert.True(t, known[c.seam+" "+c.name+" "+c.variant], "%s %s %s is not an implemented catalog contract", c.seam, c.name, c.variant)
 		}
 	}

@@ -496,6 +496,16 @@ func TestRunVerify_MisleadingFlags(t *testing.T) {
 			args:          []string{"--override", "bitcoind=99.9"},
 			expectedError: errors.New("usage: --override bitcoind has no effect: profile nostr deploys only strfry"),
 		},
+		{
+			name:          "wallet for a profile without one - should refuse",
+			args:          []string{"--wallet", "alby-hub"},
+			expectedError: errors.New("usage: --wallet has no effect: profile nostr deploys no wallet service"),
+		},
+		{
+			name:          "unknown wallet - should list the valid ones",
+			args:          []string{"--profile", "nwc", "--wallet", "lnbits"},
+			expectedError: errors.New(`unknown wallet variant: "lnbits" (valid: alby-hub)`),
+		},
 	}
 
 	for _, tc := range tt {

@@ -55,6 +55,7 @@ type UpOptions struct {
 	RunID         string
 	Profile       Profile
 	Relay         RelayVariant
+	Wallet        WalletVariant
 	RequireAuth   bool
 	Persistent    bool
 	KeepOnFailure bool
@@ -95,6 +96,8 @@ type Credentials struct {
 	LNDTLSCert      string
 	LNDMacaroonHex  string
 	ZapNostrPubKey  string
+	WalletPayerURI  string
+	WalletReaderURI string
 }
 
 // Env represents a running area21 namespace, endpoints, credentials, and resolved manifest.
@@ -103,6 +106,7 @@ type Env struct {
 	Namespace   string
 	Profile     Profile
 	Relay       RelayVariant
+	Wallet      WalletVariant
 	Kubeconfig  string
 	Context     string
 	Manifest    versions.Manifest
@@ -134,6 +138,7 @@ type NamespaceInfo struct {
 type Manager struct {
 	runner Runner
 	opts   Options
+	reach  func(ctx context.Context, kc, ns, svc string, port int) (baseURL string, done func(), err error)
 }
 
 // NewManager constructs a Manager with default exec runner, UTC clock, and random ID generator.
@@ -147,7 +152,9 @@ func NewManager(runner Runner, opts Options) *Manager {
 	if opts.NewID == nil {
 		opts.NewID = randomRunID
 	}
-	return &Manager{runner: runner, opts: opts}
+	m := &Manager{runner: runner, opts: opts}
+	m.reach = m.forwardHTTP
+	return m
 }
 
 // Up atomically creates a labelled namespace, deploys the requested profile, and optionally starts port-forwards.
@@ -165,8 +172,15 @@ func (m *Manager) Up(ctx context.Context, opts UpOptions) (Env, error) {
 	if opts.RequireAuth && opts.Relay != RelayKhatru {
 		return Env{}, fmt.Errorf("%w: --require-auth is only supported with --relay khatru, got %q", ErrInvalidRelayOption, opts.Relay)
 	}
-	if opts.RequireAuth && opts.Profile.HasZap() {
-		return Env{}, fmt.Errorf("%w: --require-auth does not work with profile %s: the zap service cannot log in to a relay", ErrInvalidRelayOption, opts.Profile)
+	if opts.RequireAuth && (opts.Profile.HasZap() || opts.Profile.HasWallet()) {
+		return Env{}, fmt.Errorf("%w: --require-auth does not work with profile %s: its services cannot log in to a relay", ErrInvalidRelayOption, opts.Profile)
+	}
+	if opts.Profile.HasWallet() {
+		if opts.Wallet, err = ParseWalletVariant(string(opts.Wallet)); err != nil {
+			return Env{}, err
+		}
+	} else {
+		opts.Wallet = ""
 	}
 	runID := strings.TrimSpace(opts.RunID)
 	if runID == "" {
@@ -202,6 +216,7 @@ func (m *Manager) Up(ctx context.Context, opts UpOptions) (Env, error) {
 		Namespace:   ns,
 		Profile:     opts.Profile,
 		Relay:       opts.Relay,
+		Wallet:      opts.Wallet,
 		Kubeconfig:  kc,
 		Context:     m.opts.Context,
 		Manifest:    opts.Manifest,

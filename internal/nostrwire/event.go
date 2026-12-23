@@ -1,4 +1,4 @@
-// Package nostrwire reads Nostr data exactly as it was sent.
+// Package nostrwire reads, signs and verifies Nostr events as NIP-01 defines them.
 package nostrwire
 
 import (

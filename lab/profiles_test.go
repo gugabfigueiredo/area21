@@ -36,9 +36,14 @@ func TestParseProfile(t *testing.T) {
 			expectedOutput: ProfileZaps,
 		},
 		{
+			name:           "nwc profile - should parse nwc",
+			input:          "nwc",
+			expectedOutput: ProfileNWC,
+		},
+		{
 			name:          "unknown profile - should return validation error",
 			input:         "ecash",
-			expectedError: errors.New(`unknown profile: "ecash" (valid: none, core, bitcoin, nostr, lightning, zaps)`),
+			expectedError: errors.New(`unknown profile: "ecash" (valid: none, core, bitcoin, nostr, lightning, zaps, nwc)`),
 		},
 	}
 

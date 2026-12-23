@@ -20,6 +20,9 @@ func contractComponents(seam, variant string) []string {
 		return []string{"bitcoind", "cln", "lnd"}
 	case "lnurl<->nostr":
 		return []string{"bitcoind", "cln", "lnd", "zap", variant}
+	case "nwc":
+		wallet, relay, _ := strings.Cut(variant, "/")
+		return []string{"bitcoind", "cln", "lnd", wallet, relay}
 	case "nostr-relay", "ingress":
 		return []string{variant}
 	case "observability":

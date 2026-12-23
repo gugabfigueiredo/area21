@@ -200,3 +200,13 @@ func (w *cappedWriter) String() string {
 	defer w.mu.Unlock()
 	return w.buf.String()
 }
+
+func (m *Manager) forwardHTTP(ctx context.Context, kc, ns, svc string, port int) (string, func(), error) {
+	pf := NewPortForwarder(kc, m.opts.Context, ns)
+	local, err := pf.Forward(ctx, svc, port)
+	if err != nil {
+		_ = pf.Close()
+		return "", nil, err
+	}
+	return fmt.Sprintf("http://127.0.0.1:%d", local), func() { _ = pf.Close() }, nil
+}

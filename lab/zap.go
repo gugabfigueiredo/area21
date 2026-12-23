@@ -3,7 +3,6 @@ package lab
 import (
 	"context"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -29,21 +28,12 @@ func (m *Manager) createZapSecret(ctx context.Context, kc, ns string, creds *Cre
 		return err
 	}
 	key := nostr.Generate()
-	secret, err := json.Marshal(map[string]any{
-		"apiVersion": "v1",
-		"kind":       "Secret",
-		"metadata":   map[string]any{"name": zapSecretName, "namespace": ns, "labels": map[string]string{ManagedByLabel: ManagedByValue}},
-		"stringData": map[string]string{
-			"lnd.cert":         creds.LNDTLSCert,
-			"lnd.macaroon.hex": hex.EncodeToString(macaroon),
-			"nostr.key":        key.Hex(),
-		},
-	})
-	if err != nil {
-		return fmt.Errorf("%w: encode zap secret: %w", ErrLabFault, err)
-	}
-	if _, err := m.runner.RunInput(ctx, secret, "kubectl", m.kubectlArgs(kc, "create", "-f", "-")...); err != nil {
-		return fmt.Errorf("%w: create zap secret: %w", ErrLabFault, err)
+	if err := m.createSecret(ctx, kc, ns, zapSecretName, map[string][]byte{
+		"lnd.cert":         []byte(creds.LNDTLSCert),
+		"lnd.macaroon.hex": []byte(hex.EncodeToString(macaroon)),
+		"nostr.key":        []byte(key.Hex()),
+	}); err != nil {
+		return err
 	}
 	creds.ZapNostrPubKey = key.Public().Hex()
 	return nil

@@ -130,6 +130,9 @@ func contractChecks(env lab.Env, opts Options) []contractCheck {
 	if env.Profile.HasZap() {
 		checks = append(checks, zapCheck(client, env, &minHeight))
 	}
+	if env.Profile.HasWallet() {
+		checks = append(checks, nwcCheck(client, env, &minHeight))
+	}
 	return checks
 }
 

@@ -35,18 +35,18 @@ func TestManager_DeployZaps(t *testing.T) {
 		assert.Subset(t, runner.releases, []string{"bitcoind", "cln-alice", "cln-bob", "lnd", "nostr-relay", "zap"})
 
 		var secret struct {
-			Kind       string            `json:"kind"`
-			Metadata   map[string]any    `json:"metadata"`
-			StringData map[string]string `json:"stringData"`
+			Kind     string            `json:"kind"`
+			Metadata map[string]any    `json:"metadata"`
+			Data     map[string][]byte `json:"data"`
 		}
 		require.NoError(t, json.Unmarshal(runner.stdin, &secret))
 		assert.Equal(t, "Secret", secret.Kind)
 		assert.Equal(t, map[string]any{"name": "zap-secrets", "namespace": "a21-demo", "labels": map[string]any{ManagedByLabel: ManagedByValue}}, secret.Metadata)
-		key, err := nostr.SecretKeyFromHex(secret.StringData["nostr.key"])
+		key, err := nostr.SecretKeyFromHex(string(secret.Data["nostr.key"]))
 		require.NoError(t, err)
 		assert.Equal(t, key.Public().Hex(), output.ZapNostrPubKey)
-		delete(secret.StringData, "nostr.key")
-		assert.Equal(t, map[string]string{"lnd.cert": "PEM", "lnd.macaroon.hex": "0304"}, secret.StringData)
+		delete(secret.Data, "nostr.key")
+		assert.Equal(t, map[string][]byte{"lnd.cert": []byte("PEM"), "lnd.macaroon.hex": []byte("0304")}, secret.Data)
 	})
 
 	tt := []struct {
@@ -86,11 +86,12 @@ func TestProfile_Components(t *testing.T) {
 		{profile: ProfileNostr, expectedOutput: []string{"khatru"}},
 		{profile: ProfileCore, expectedOutput: []string{"bitcoind", "cln", "khatru"}},
 		{profile: ProfileLightning, expectedOutput: []string{"bitcoind", "cln", "lnd"}},
+		{profile: ProfileNWC, expectedOutput: []string{"bitcoind", "cln", "lnd", "khatru", "alby-hub"}},
 		{profile: ProfileZaps, expectedOutput: []string{"bitcoind", "cln", "lnd", "khatru", "zap"}},
 	}
 	for _, tc := range tt {
 		t.Run(string(tc.profile)+" profile - should list exactly what it deploys", func(t *testing.T) {
-			assert.Equal(t, tc.expectedOutput, tc.profile.Components(RelayKhatru))
+			assert.Equal(t, tc.expectedOutput, tc.profile.Components(RelayKhatru, WalletAlbyHub))
 		})
 	}
 }

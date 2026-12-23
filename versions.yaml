@@ -46,6 +46,10 @@ components:
     repository: ghcr.io/gugabfigueiredo/area21-zap
     tag: "0.2.0"
     milestone: M3
+  alby-hub:
+    repository: ghcr.io/getalby/hub
+    tag: "v1.24.11"
+    milestone: M3
   mailpit:
     repository: axllent/mailpit
     tag: "v1.22.3"
