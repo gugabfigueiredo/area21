@@ -46,6 +46,11 @@ a21 verify --profile nostr --relay nostr-rs-relay
 a21 verify --profile lightning
 a21 verify --profile lightning --override lnd=v0.19.3-beta
 
+# Build and import the zap service, then prove a NIP-57 zap end to end (one scorecard row per relay)
+a21 zap build
+a21 verify --profile zaps
+a21 verify --profile zaps --relay khatru
+
 # Build and import the programmable NIP-42 relay locally, then verify NIP-42 AUTH
 a21 relay build
 a21 verify --profile nostr --relay khatru --require-auth
@@ -56,6 +61,7 @@ a21 obs status
 a21 obs seed
 a21 obs verify
 a21 obs down --force  # deletes the scorecard and its history
+a21 cluster destroy --force  # deletes the cluster with the scorecard and every lab
 # Open http://grafana.localhost:21080 and http://prometheus.localhost:21080
 ```
 

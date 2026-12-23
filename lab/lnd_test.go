@@ -118,22 +118,24 @@ func TestManager_LightningWaits(t *testing.T) {
 	}
 }
 
+var lightningReplies = map[string]string{
+	"lightning-cli --network=regtest newaddr bech32":                             `{"bech32":"bcrt1qcln"}`,
+	"lightning-cli --network=regtest listfunds":                                  `{"outputs":[{"status":"confirmed"}]}`,
+	"lightning-cli --network=regtest getinfo":                                    `{"id":"03cln"}`,
+	"lightning-cli --network=regtest createrune":                                 `{"rune":"rune"}`,
+	"lightning-cli --network=regtest listpeerchannels":                           `{"channels":[{"state":"CHANNELD_NORMAL","peer_id":"03cln"},{"state":"CHANNELD_NORMAL","peer_id":"02lnd"}]}`,
+	"lncli --network=regtest newaddress p2wkh":                                   `{"address":"bcrt1qlnd"}`,
+	"lncli --network=regtest getinfo":                                            `{"identity_pubkey":"02lnd","synced_to_chain":true,"block_height":119}`,
+	"lncli --network=regtest walletbalance":                                      `{"confirmed_balance":"1"}`,
+	"lncli --network=regtest listchannels":                                       `{"channels":[{"active":true,"remote_pubkey":"03cln"}]}`,
+	"bitcoin-cli -regtest -rpcuser=area21 -rpcpassword=area21pass getblockcount": "119",
+	"bitcoin-cli -regtest -rpcuser=area21 -rpcpassword=area21pass getnewaddress": "bcrt1qminer",
+	"cat /root/.lnd/tls.cert":                                                    "PEM",
+	"cat /root/.lnd/data/chain/bitcoin/regtest/admin.macaroon":                   "\x02\x01",
+}
+
 func TestManager_DeployLightning(t *testing.T) {
-	runner := &execRunnerStub{replies: map[string]string{
-		"lightning-cli --network=regtest newaddr bech32":                             `{"bech32":"bcrt1qcln"}`,
-		"lightning-cli --network=regtest listfunds":                                  `{"outputs":[{"status":"confirmed"}]}`,
-		"lightning-cli --network=regtest getinfo":                                    `{"id":"03cln"}`,
-		"lightning-cli --network=regtest createrune":                                 `{"rune":"rune"}`,
-		"lightning-cli --network=regtest listpeerchannels":                           `{"channels":[{"state":"CHANNELD_NORMAL","peer_id":"03cln"},{"state":"CHANNELD_NORMAL","peer_id":"02lnd"}]}`,
-		"lncli --network=regtest newaddress p2wkh":                                   `{"address":"bcrt1qlnd"}`,
-		"lncli --network=regtest getinfo":                                            `{"identity_pubkey":"02lnd","synced_to_chain":true,"block_height":119}`,
-		"lncli --network=regtest walletbalance":                                      `{"confirmed_balance":"1"}`,
-		"lncli --network=regtest listchannels":                                       `{"channels":[{"active":true,"remote_pubkey":"03cln"}]}`,
-		"bitcoin-cli -regtest -rpcuser=area21 -rpcpassword=area21pass getblockcount": "119",
-		"bitcoin-cli -regtest -rpcuser=area21 -rpcpassword=area21pass getnewaddress": "bcrt1qminer",
-		"cat /root/.lnd/tls.cert":                                                    "PEM",
-		"cat /root/.lnd/data/chain/bitcoin/regtest/admin.macaroon":                   "\x02\x01",
-	}}
+	runner := &execRunnerStub{replies: lightningReplies}
 	manifest := versions.Manifest{Components: map[string]versions.Component{
 		"bitcoind": {Repository: "bitcoin/bitcoin", Tag: "28.1"},
 		"cln":      {Repository: "elementsproject/lightningd", Tag: "v24.11.1"},
@@ -217,6 +219,13 @@ type execRunnerStub struct {
 	mu        sync.Mutex
 	calls     []string
 	releases  []string
+	stdin     []byte
+	inputErr  error
+}
+
+func (r *execRunnerStub) RunInput(_ context.Context, stdin []byte, _ string, _ ...string) ([]byte, error) {
+	r.stdin = stdin
+	return nil, r.inputErr
 }
 
 func (r *execRunnerStub) Run(_ context.Context, name string, args ...string) ([]byte, error) {

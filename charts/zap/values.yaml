@@ -1,0 +1,10 @@
+image:
+  repository: ghcr.io/gugabfigueiredo/area21-zap
+  tag: "0.1.0"
+  digest: ""
+  pullPolicy: IfNotPresent
+
+user: alice
+lndURL: https://lnd:8080
+secretName: zap-secrets
+port: 8080

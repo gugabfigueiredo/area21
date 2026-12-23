@@ -1,0 +1,5 @@
+apiVersion: v2
+name: zap
+description: LNURL-pay and NIP-57 zap service for area21
+type: application
+version: 0.1.0

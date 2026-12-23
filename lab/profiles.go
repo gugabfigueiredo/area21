@@ -15,6 +15,7 @@ const (
 	ProfileBitcoin   Profile = "bitcoin"
 	ProfileNostr     Profile = "nostr"
 	ProfileLightning Profile = "lightning"
+	ProfileZaps      Profile = "zaps"
 )
 
 // RelayVariant selects which Nostr relay implementation backs nostr-relay.
@@ -44,8 +45,10 @@ func ParseProfile(raw string) (Profile, error) {
 		return ProfileNostr, nil
 	case "lightning":
 		return ProfileLightning, nil
+	case "zaps":
+		return ProfileZaps, nil
 	default:
-		return "", fmt.Errorf("%w: %q (valid: none, core, bitcoin, nostr, lightning)", ErrUnknownProfile, raw)
+		return "", fmt.Errorf("%w: %q (valid: none, core, bitcoin, nostr, lightning, zaps)", ErrUnknownProfile, raw)
 	}
 }
 
@@ -63,6 +66,9 @@ func (p Profile) Components(relay RelayVariant) []string {
 	}
 	if p.HasRelay() {
 		out = append(out, string(relay))
+	}
+	if p.HasZap() {
+		out = append(out, zapNode)
 	}
 	return out
 }
@@ -83,20 +89,25 @@ func ParseRelayVariant(raw string) (RelayVariant, error) {
 
 // HasBitcoind reports whether the profile deploys bitcoind.
 func (p Profile) HasBitcoind() bool {
-	return p == ProfileCore || p == ProfileBitcoin || p == ProfileLightning
+	return p == ProfileCore || p == ProfileBitcoin || p.HasLND()
 }
 
 // HasCLN reports whether the profile deploys cln-alice and cln-bob.
 func (p Profile) HasCLN() bool {
-	return p == ProfileCore || p == ProfileLightning
+	return p == ProfileCore || p.HasLND()
 }
 
 // HasLND reports whether the profile deploys lnd.
 func (p Profile) HasLND() bool {
-	return p == ProfileLightning
+	return p == ProfileLightning || p == ProfileZaps
 }
 
 // HasRelay reports whether the profile deploys nostr-relay.
 func (p Profile) HasRelay() bool {
-	return p == ProfileCore || p == ProfileNostr
+	return p == ProfileCore || p == ProfileNostr || p == ProfileZaps
+}
+
+// HasZap reports whether the profile deploys the LNURL-pay and NIP-57 zap service.
+func (p Profile) HasZap() bool {
+	return p == ProfileZaps
 }

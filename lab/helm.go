@@ -85,6 +85,15 @@ func (m *Manager) deployProfile(ctx context.Context, kc, ns, runID string, opts 
 			return Credentials{}, m.deployFailure(ctx, kc, ns, bitcoind, string(opts.Relay), err)
 		}
 	}
+
+	if opts.Profile.HasZap() {
+		if err := m.createZapSecret(ctx, kc, ns, &creds); err != nil {
+			return Credentials{}, m.deployFailure(ctx, kc, ns, bitcoind, lndNode, err)
+		}
+		if err := m.installZap(ctx, kc, ns, chartRoot, opts.Manifest); err != nil {
+			return Credentials{}, m.deployFailure(ctx, kc, ns, bitcoind, zapNode, err)
+		}
+	}
 	return creds, nil
 }
 

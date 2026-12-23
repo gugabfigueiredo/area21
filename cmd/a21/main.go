@@ -42,6 +42,7 @@ commands:
   verify      run cross-seam contract checks in an ephemeral namespace (supports --override)
   obs         manage cluster-wide Prometheus + Grafana observability stack (up, down, status, seed, verify)
   relay       build and import the programmable a21-relay image into local k3d (build)
+  zap         build and import the LNURL-pay and NIP-57 a21-zap image into local k3d (build)
   mine        mine regtest blocks in an active area21 namespace
   fund        send regtest BTC from bitcoind to an address in a namespace
   logs        dump pod status, Kubernetes events, and recent logs for a namespace`
@@ -98,7 +99,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, d deps) e
 	case "obs":
 		return runObs(ctx, args[1:], stdout, stderr, d)
 	case "relay":
-		return runRelay(ctx, args[1:], stdout, stderr, d)
+		return runImage(ctx, relayImage, args[1:], stdout, stderr, d)
+	case "zap":
+		return runImage(ctx, zapImage, args[1:], stdout, stderr, d)
 	case "mine":
 		return runMine(ctx, args[1:], stdout, stderr, d)
 	case "fund":
@@ -197,7 +200,7 @@ func runClusterInit(ctx context.Context, args []string, stdout, stderr io.Writer
 	created := false
 	switch state {
 	case clusterStopped:
-		return fmt.Errorf("k3d cluster %q exists but is stopped; run `k3d cluster start %s` or `a21 cluster destroy --name %s`", *clusterName, *clusterName, *clusterName)
+		return fmt.Errorf("k3d cluster %q exists but is stopped; run `k3d cluster start %s` or `a21 cluster destroy --name %s --kubeconfig %s --force`, which also deletes the scorecard and its history", *clusterName, *clusterName, *clusterName, kc)
 	case clusterMissing:
 		resolvedCfg, cleanupCfg, err := resolveK3dConfig(*cfgPath, *clusterName)
 		if err != nil {
@@ -235,11 +238,14 @@ func runClusterInit(ctx context.Context, args []string, stdout, stderr io.Writer
 	return nil
 }
 
+const defaultClusterName = "area21"
+
 func runClusterDestroy(ctx context.Context, args []string, stdout, stderr io.Writer, d deps) error {
 	fs := flag.NewFlagSet("cluster destroy", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	clusterName := fs.String("name", "area21", "k3d cluster name")
+	clusterName := fs.String("name", defaultClusterName, "k3d cluster name")
 	kubeconfig := fs.String("kubeconfig", "", "isolated kubeconfig path to remove if matching")
+	force := fs.Bool("force", false, "confirm deleting the cluster with the scorecard, its history and every lab")
 	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
@@ -257,6 +263,13 @@ func runClusterDestroy(ctx context.Context, args []string, stdout, stderr io.Wri
 	ownsKC, err := lab.KubeconfigOwnedByCluster(kc, *clusterName)
 	if err != nil {
 		return err
+	}
+
+	if *clusterName != defaultClusterName && !ownsKC {
+		return fmt.Errorf("refusing to destroy cluster %s: %s does not belong to it, so area21 may not have created it", *clusterName, kc)
+	}
+	if !*force {
+		return fmt.Errorf("destroying cluster %s also deletes the scorecard, its history and every lab; pass --force to confirm", *clusterName)
 	}
 
 	noopKC, cleanupNoop, err := newTempNoopKubeconfig()
@@ -352,7 +365,7 @@ func runUp(ctx context.Context, args []string, stdout, stderr io.Writer, d deps)
 	kubeconfig := fs.String("kubeconfig", "", "path to isolated kubeconfig")
 	kubeCtx := fs.String("context", "", "kubernetes context")
 	runID := fs.String("run-id", "", "explicit run id (defaults to random)")
-	profileRaw := fs.String("profile", "none", "module profile (none, core, bitcoin, nostr, lightning)")
+	profileRaw := fs.String("profile", "none", "module profile (none, core, bitcoin, nostr, lightning, zaps)")
 	relayRaw := fs.String("relay", "strfry", "nostr relay variant (strfry, nostr-rs-relay, khatru)")
 	requireAuth := fs.Bool("require-auth", false, "require NIP-42 AUTH on khatru relay")
 	persist := fs.Bool("persist", false, "mark namespace as persistent staging")
@@ -422,31 +435,44 @@ func runUp(ctx context.Context, args []string, stdout, stderr io.Writer, d deps)
 		fmt.Fprintf(stdout, "relay_ingress=%s\n", env.Endpoints.NostrRelayIngress)
 		fmt.Fprintf(stdout, "port_forward_relay=kubectl --kubeconfig %s -n %s port-forward svc/nostr-relay :7777\n", env.Kubeconfig, env.Namespace)
 	}
+	if env.Profile.HasZap() {
+		fmt.Fprintf(stdout, "zap_nostr_pubkey=%s zap_lnurlp_path=/.well-known/lnurlp/%s zap_relay=%s\n", env.Credentials.ZapNostrPubKey, lab.ZapUser, lab.RelayClusterURL)
+		fmt.Fprintf(stdout, "port_forward_zap=kubectl --kubeconfig %s -n %s port-forward svc/zap :8080\n", env.Kubeconfig, env.Namespace)
+	}
 	return nil
 }
 
-func runRelay(ctx context.Context, args []string, stdout, stderr io.Writer, d deps) error {
-	if len(args) == 0 {
-		return fmt.Errorf("%w: relay requires subcommand (build)", errUsage)
-	}
-	switch args[0] {
-	case "build":
-		return runRelayBuild(ctx, args[1:], stdout, stderr, d)
-	default:
-		return fmt.Errorf("%w: unknown relay subcommand %q", errUsage, args[0])
-	}
+type imageBuild struct {
+	command    string
+	component  string
+	dockerfile string
 }
 
-func runRelayBuild(ctx context.Context, args []string, stdout, stderr io.Writer, d deps) error {
-	fs := flag.NewFlagSet("relay build", flag.ContinueOnError)
+var (
+	relayImage = imageBuild{command: "relay", component: "khatru", dockerfile: "Dockerfile.relay"}
+	zapImage   = imageBuild{command: "zap", component: "zap", dockerfile: "Dockerfile.zap"}
+)
+
+func runImage(ctx context.Context, img imageBuild, args []string, stdout, stderr io.Writer, d deps) error {
+	if len(args) == 0 {
+		return fmt.Errorf("%w: %s requires subcommand (build)", errUsage, img.command)
+	}
+	if args[0] != "build" {
+		return fmt.Errorf("%w: unknown %s subcommand %q", errUsage, img.command, args[0])
+	}
+	return runImageBuild(ctx, img, args[1:], stdout, stderr, d)
+}
+
+func runImageBuild(ctx context.Context, build imageBuild, args []string, stdout, stderr io.Writer, d deps) error {
+	fs := flag.NewFlagSet(build.command+" build", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	clusterName := fs.String("cluster", "area21", "k3d cluster name to import image into")
-	contextDir := fs.String("dir", ".", "area21 repository directory containing Dockerfile.relay")
+	contextDir := fs.String("dir", ".", "area21 repository directory containing "+build.dockerfile)
 	skipImport := fs.Bool("no-import", false, "build docker image without importing into k3d")
 	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
-	if err := requireNoArgs(fs, "relay build"); err != nil {
+	if err := requireNoArgs(fs, build.command+" build"); err != nil {
 		return err
 	}
 	if !*skipImport {
@@ -459,23 +485,23 @@ func runRelayBuild(ctx context.Context, args []string, stdout, stderr io.Writer,
 	if err != nil {
 		return err
 	}
-	comp, ok := m.Components["khatru"]
+	comp, ok := m.Components[build.component]
 	if !ok {
-		return errors.New("khatru component missing from versions.yaml")
+		return fmt.Errorf("%s component missing from versions.yaml", build.component)
 	}
 	img := comp.Image()
-	dockerfile := filepath.Join(*contextDir, "Dockerfile.relay")
+	dockerfile := filepath.Join(*contextDir, build.dockerfile)
 
 	runner := d.labRun
 	if runner == nil {
 		runner = lab.ExecRunner{Stream: stderr}
 	}
 	if _, err := runner.Run(ctx, "docker", "build", "-f", dockerfile, "-t", img, *contextDir); err != nil {
-		return fmt.Errorf("build relay image %s: %w", img, err)
+		return fmt.Errorf("build %s image %s: %w", build.command, img, err)
 	}
 	if !*skipImport {
 		if _, err := runner.Run(ctx, "k3d", "image", "import", img, "-c", *clusterName); err != nil {
-			return fmt.Errorf("import relay image %s into k3d-%s: %w", img, *clusterName, err)
+			return fmt.Errorf("import %s image %s into k3d-%s: %w", build.command, img, *clusterName, err)
 		}
 		fmt.Fprintf(stdout, "image=%s cluster=%s\n", img, *clusterName)
 		return nil
@@ -489,7 +515,7 @@ func runVerify(ctx context.Context, args []string, stdout, stderr io.Writer, d d
 	fs.SetOutput(stderr)
 	kubeconfig := fs.String("kubeconfig", "", "path to isolated kubeconfig")
 	kubeCtx := fs.String("context", "", "kubernetes context")
-	profileRaw := fs.String("profile", "core", "module profile to verify (core, bitcoin, nostr, lightning)")
+	profileRaw := fs.String("profile", "core", "module profile to verify (core, bitcoin, nostr, lightning, zaps)")
 	relayRaw := fs.String("relay", "strfry", "nostr relay variant (strfry, nostr-rs-relay, khatru)")
 	requireAuth := fs.Bool("require-auth", false, "verify NIP-42 AUTH enforcement on khatru relay")
 	checkIngress := fs.Bool("check-ingress", true, "verify local k3d Traefik ingress routing on 127.0.0.1:21080")
@@ -512,7 +538,7 @@ func runVerify(ctx context.Context, args []string, stdout, stderr io.Writer, d d
 		return err
 	}
 	if profile == lab.ProfileNone {
-		return fmt.Errorf("%w: verify requires a profile with modules (core, bitcoin, nostr, lightning)", errUsage)
+		return fmt.Errorf("%w: verify requires a profile with modules (core, bitcoin, nostr, lightning, zaps)", errUsage)
 	}
 	relay, err := lab.ParseRelayVariant(*relayRaw)
 	if err != nil {

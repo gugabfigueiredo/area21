@@ -1,0 +1,49 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: zap
+  labels:
+    app.kubernetes.io/name: zap
+    app.kubernetes.io/managed-by: area21
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: zap
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: zap
+        app.kubernetes.io/managed-by: area21
+    spec:
+      enableServiceLinks: false
+      containers:
+        - name: zap
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}{{ if .Values.image.digest }}@{{ .Values.image.digest }}{{ end }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          ports:
+            - name: http
+              containerPort: {{ .Values.port }}
+          env:
+            - name: A21_ZAP_LISTEN
+              value: ":{{ .Values.port }}"
+            - name: A21_ZAP_USER
+              value: {{ .Values.user | quote }}
+            - name: A21_ZAP_LND_URL
+              value: {{ .Values.lndURL | quote }}
+            - name: A21_ZAP_SECRETS
+              value: /secrets
+          volumeMounts:
+            - name: secrets
+              mountPath: /secrets
+              readOnly: true
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 1
+            periodSeconds: 2
+      volumes:
+        - name: secrets
+          secret:
+            secretName: {{ .Values.secretName }}

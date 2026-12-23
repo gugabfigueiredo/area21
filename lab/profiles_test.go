@@ -31,9 +31,14 @@ func TestParseProfile(t *testing.T) {
 			expectedOutput: ProfileLightning,
 		},
 		{
+			name:           "zaps profile - should parse zaps",
+			input:          "zaps",
+			expectedOutput: ProfileZaps,
+		},
+		{
 			name:          "unknown profile - should return validation error",
 			input:         "ecash",
-			expectedError: errors.New(`unknown profile: "ecash" (valid: none, core, bitcoin, nostr, lightning)`),
+			expectedError: errors.New(`unknown profile: "ecash" (valid: none, core, bitcoin, nostr, lightning, zaps)`),
 		},
 	}
 

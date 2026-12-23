@@ -31,7 +31,9 @@ var contractCatalog = []Contract{
 
 	{Milestone: "M3", Seam: "lnd", Check: "rpc-and-sync", Implemented: true, Description: "LND regtest sync and authenticated gRPC, refused without a macaroon"},
 	{Milestone: "M3", Seam: "cln<->lnd", Check: "cross-impl-payment", Implemented: true, Description: "BOLT11 payments between CLN and LND in both directions, proven by preimage"},
-	{Milestone: "M3", Seam: "lnurl<->nostr", Check: "nip57-zap-receipt", Implemented: false, Description: "LNURL-pay and NIP-57 zap request to kind:9735 receipt"},
+	{Milestone: "M3", Seam: "lnurl<->nostr", Check: "nip57-zap-receipt", Variant: "strfry", Implemented: true, Description: "LNURL-pay invoice paid by CLN, then a valid NIP-57 zap receipt on the relay"},
+	{Milestone: "M3", Seam: "lnurl<->nostr", Check: "nip57-zap-receipt", Variant: "nostr-rs-relay", Implemented: true, Description: "LNURL-pay invoice paid by CLN, then a valid NIP-57 zap receipt on the relay"},
+	{Milestone: "M3", Seam: "lnurl<->nostr", Check: "nip57-zap-receipt", Variant: "khatru", Implemented: true, Description: "LNURL-pay invoice paid by CLN, then a valid NIP-57 zap receipt on the relay"},
 	{Milestone: "M3", Seam: "nwc", Check: "nip47-pay-invoice", Implemented: false, Description: "NIP-47 Nostr Wallet Connect invoice payment roundtrip"},
 
 	{Milestone: "M4", Seam: "blossom", Check: "bud02-blob-roundtrip", Implemented: false, Description: "Blossom BUD-01/02 blob upload and fetch with kind:24242 auth"},

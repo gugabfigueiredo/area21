@@ -31,6 +31,9 @@ func TestRun(t *testing.T) {
 	require.NoError(t, os.WriteFile(remoteKC, []byte("current-context: homelab\nclusters:\n- name: homelab\ncontexts:\n- name: homelab\n  context:\n    cluster: homelab\n"), 0o600))
 	require.NoError(t, os.WriteFile(stagingKC, []byte("current-context: k3d-area21-staging\nclusters:\n- name: k3d-area21-staging\ncontexts:\n- name: k3d-area21-staging\n  context:\n    cluster: k3d-area21-staging\n"), 0o600))
 
+	dev3KC := filepath.Join(tmp, "dev3.yaml")
+	require.NoError(t, os.WriteFile(dev3KC, []byte("current-context: k3d-dev3\nclusters:\n- name: k3d-dev3\ncontexts:\n- name: k3d-dev3\n  context:\n    cluster: k3d-dev3\n"), 0o600))
+
 	getDemoKey := "kubectl --kubeconfig " + area21KC + " get namespace a21-demo1 -o json --ignore-not-found=true"
 
 	tt := []struct {
@@ -87,7 +90,7 @@ func TestRun(t *testing.T) {
 				},
 			},
 			expectedRunCalled: []string{"k3d cluster list -o json"},
-			expectedError:     errors.New("k3d cluster \"area21\" exists but is stopped; run `k3d cluster start area21` or `a21 cluster destroy --name area21`"),
+			expectedError:     errors.New("k3d cluster \"area21\" exists but is stopped; run `k3d cluster start area21` or `a21 cluster destroy --name area21 --kubeconfig " + area21KC + " --force`, which also deletes the scorecard and its history"),
 		},
 		{
 			name:          "cluster init targeting existing foreign kubeconfig - should refuse without calling k3d",
@@ -109,12 +112,31 @@ func TestRun(t *testing.T) {
 		},
 		{
 			name:           "cluster destroy with prefix-colliding staging kubeconfig - should skip removing staging file",
-			args:           []string{"cluster", "destroy", "--name", "area21", "--kubeconfig", stagingKC},
+			args:           []string{"cluster", "destroy", "--name", "area21", "--kubeconfig", stagingKC, "--force"},
 			runner:         &labRunnerStub{},
 			expectedOutput: "destroyed cluster=area21 removed=skipped\n",
 			expectedRunCalled: []string{
 				"k3d cluster delete area21",
 			},
+		},
+		{
+			name:          "cluster destroy without force - should refuse without calling k3d",
+			args:          []string{"cluster", "destroy", "--kubeconfig", stagingKC},
+			runner:        &labRunnerStub{},
+			expectedError: errors.New("destroying cluster area21 also deletes the scorecard, its history and every lab; pass --force to confirm"),
+		},
+		{
+			name:          "cluster destroy of a cluster area21 did not set up - should refuse even with force",
+			args:          []string{"cluster", "destroy", "--name", "homelab", "--kubeconfig", stagingKC, "--force"},
+			runner:        &labRunnerStub{},
+			expectedError: errors.New("refusing to destroy cluster homelab: " + stagingKC + " does not belong to it, so area21 may not have created it"),
+		},
+		{
+			name:              "cluster destroy of another area21 cluster - should delete it and its kubeconfig",
+			args:              []string{"cluster", "destroy", "--name", "dev3", "--kubeconfig", dev3KC, "--force"},
+			runner:            &labRunnerStub{},
+			expectedOutput:    "destroyed cluster=dev3 removed=" + dev3KC + "\n",
+			expectedRunCalled: []string{"k3d cluster delete dev3"},
 		},
 		{
 			name:           "up with explicit run id - should atomically create namespace using isolated kubeconfig",
@@ -134,6 +156,28 @@ func TestRun(t *testing.T) {
 				"docker build -f /tmp/repo/Dockerfile.relay -t ghcr.io/gugabfigueiredo/area21-relay:0.1.0 /tmp/repo",
 				"k3d image import ghcr.io/gugabfigueiredo/area21-relay:0.1.0 -c area21",
 			},
+		},
+		{
+			name:           "zap build - should build Dockerfile.zap and import into k3d",
+			args:           []string{"zap", "build", "--dir", "/tmp/repo", "--cluster", "area21"},
+			runner:         &labRunnerStub{},
+			expectedOutput: "image=ghcr.io/gugabfigueiredo/area21-zap:0.1.0 cluster=area21\n",
+			expectedRunCalled: []string{
+				"docker build -f /tmp/repo/Dockerfile.zap -t ghcr.io/gugabfigueiredo/area21-zap:0.1.0 /tmp/repo",
+				"k3d image import ghcr.io/gugabfigueiredo/area21-zap:0.1.0 -c area21",
+			},
+		},
+		{
+			name:          "zap without a subcommand - should return usage error",
+			args:          []string{"zap"},
+			runner:        &labRunnerStub{},
+			expectedError: errors.New("usage: zap requires subcommand (build)"),
+		},
+		{
+			name:          "zap with an unknown subcommand - should return usage error",
+			args:          []string{"zap", "push"},
+			runner:        &labRunnerStub{},
+			expectedError: errors.New(`usage: unknown zap subcommand "push"`),
 		},
 		{
 			name:          "fund with +Inf amount - should return usage error",

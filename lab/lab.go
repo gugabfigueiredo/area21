@@ -80,6 +80,7 @@ type Endpoints struct {
 	NostrRelayWS      string
 	NostrRelayHTTP    string
 	NostrRelayIngress string
+	ZapHTTP           string
 }
 
 // Credentials holds generated credentials and node identifiers for deployed services.
@@ -93,6 +94,7 @@ type Credentials struct {
 	LNDPubKey       string
 	LNDTLSCert      string
 	LNDMacaroonHex  string
+	ZapNostrPubKey  string
 }
 
 // Env represents a running area21 namespace, endpoints, credentials, and resolved manifest.
@@ -162,6 +164,9 @@ func (m *Manager) Up(ctx context.Context, opts UpOptions) (Env, error) {
 	}
 	if opts.RequireAuth && opts.Relay != RelayKhatru {
 		return Env{}, fmt.Errorf("%w: --require-auth is only supported with --relay khatru, got %q", ErrInvalidRelayOption, opts.Relay)
+	}
+	if opts.RequireAuth && opts.Profile.HasZap() {
+		return Env{}, fmt.Errorf("%w: --require-auth does not work with profile %s: the zap service cannot log in to a relay", ErrInvalidRelayOption, opts.Profile)
 	}
 	runID := strings.TrimSpace(opts.RunID)
 	if runID == "" {
@@ -334,6 +339,13 @@ func (m *Manager) startPortForwards(ctx context.Context, kc, ns string, env *Env
 		}
 		env.Endpoints.NostrRelayWS = fmt.Sprintf("ws://127.0.0.1:%d", relayPort)
 		env.Endpoints.NostrRelayHTTP = fmt.Sprintf("http://127.0.0.1:%d", relayPort)
+	}
+	if env.Profile.HasZap() {
+		zapPort, err := pf.Forward(ctx, zapNode, 8080)
+		if err != nil {
+			return err
+		}
+		env.Endpoints.ZapHTTP = fmt.Sprintf("http://127.0.0.1:%d", zapPort)
 	}
 	return nil
 }

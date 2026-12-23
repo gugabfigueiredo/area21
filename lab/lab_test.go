@@ -245,6 +245,13 @@ func TestManager_Up(t *testing.T) {
 			expectedError: errors.New(`invalid relay option: --require-auth is only supported with --relay khatru, got "strfry"`),
 		},
 		{
+			name:          "require-auth with the zap service - should reject before calling kubectl",
+			opts:          Options{Kubeconfig: kc},
+			upOpts:        UpOptions{RunID: "deadbeef", Profile: ProfileZaps, Relay: RelayKhatru, RequireAuth: true, Manifest: manifest},
+			runner:        &runnerStub{},
+			expectedError: errors.New("invalid relay option: --require-auth does not work with profile zaps: the zap service cannot log in to a relay"),
+		},
+		{
 			name: "invalid run id - should reject before calling kubectl",
 			opts: Options{
 				Kubeconfig: kc,

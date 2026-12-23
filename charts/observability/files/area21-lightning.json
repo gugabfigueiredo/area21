@@ -122,6 +122,18 @@
       "fieldConfig": { "defaults": { "unit": "s" } }
     },
     {
+      "id": 10,
+      "type": "timeseries",
+      "title": "Zap Payment & Receipt Latency (s)",
+      "gridPos": { "h": 8, "w": 24, "x": 0, "y": 20 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        { "refId": "A", "expr": "area21_zap_settle_seconds{target=\"$target\"}", "legendFormat": "pay ({{variant}})" },
+        { "refId": "B", "expr": "area21_zap_receipt_seconds{target=\"$target\"}", "legendFormat": "receipt ({{variant}})" }
+      ],
+      "fieldConfig": { "defaults": { "unit": "s" } }
+    },
+    {
       "id": 9,
       "type": "table",
       "title": "Lightning, Zaps, NWC & SimLN Contracts",

@@ -126,6 +126,9 @@ func contractChecks(env lab.Env, opts Options) []contractCheck {
 	if env.Profile.HasRelay() {
 		checks = append(checks, relayChecks(client, env, opts)...)
 	}
+	if env.Profile.HasZap() {
+		checks = append(checks, zapCheck(client, env, &minHeight))
+	}
 	return checks
 }
 

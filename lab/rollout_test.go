@@ -158,6 +158,11 @@ func TestManager_InstallRelease_Timeout(t *testing.T) {
 			expectedError: errors.New("the lab itself failed: lnd never started, its image may still be downloading: timed out"),
 		},
 		{
+			name:          "container restarted and now cannot pull its image - should blame the component",
+			pods:          `{"items":[{"status":{"containerStatuses":[{"restartCount":1,"state":{"waiting":{"reason":"ErrImagePull"}}}]}}]}`,
+			expectedError: errors.New("timed out"),
+		},
+		{
 			name:          "first of two init containers never finishes - should blame the component",
 			pods:          `{"items":[{"status":{"initContainerStatuses":[{"state":{"running":{"startedAt":"2026-12-23T11:57:00Z"}}},{"state":{"waiting":{"reason":"PodInitializing"}}}],"containerStatuses":[{"state":{"waiting":{"reason":"PodInitializing"}}}]}}]}`,
 			expectedError: errors.New("timed out"),
