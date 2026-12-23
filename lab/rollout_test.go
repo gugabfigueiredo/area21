@@ -22,6 +22,7 @@ func TestManager_InstallRelease(t *testing.T) {
 		pods          string
 		laterPods     string
 		logs          string
+		helmTimesOut  time.Duration
 		expectedAfter time.Duration
 		expectedError error
 	}{
@@ -31,6 +32,31 @@ func TestManager_InstallRelease(t *testing.T) {
 			pods:          `{"items":[{"metadata":{"name":"lnd-1"},"status":{"containerStatuses":[{"name":"lnd","restartCount":2,"state":{"waiting":{"reason":"CrashLoopBackOff"}}}]}}]}`,
 			logs:          "starting\neither bitcoin.active or litecoin.active must be set\n\n",
 			expectedError: errors.New("lnd keeps crashing: either bitcoin.active or litecoin.active must be set"),
+		},
+		{
+			name:          "command does not exist - should report why it never ran",
+			expectedAfter: 3 * time.Second,
+			pods:          `{"items":[{"metadata":{"name":"lnd-1"},"status":{"containerStatuses":[{"name":"lnd","restartCount":2,"state":{"waiting":{"reason":"CrashLoopBackOff"}},"lastState":{"terminated":{"message":"exec: \"--verbose\": executable file not found in $PATH"}}}]}}]}`,
+			expectedError: errors.New(`lnd keeps crashing: exec: "--verbose": executable file not found in $PATH`),
+		},
+		{
+			name:          "image has no command - should say so after the grace period",
+			expectedAfter: 33 * time.Second,
+			pods:          `{"items":[{"metadata":{"name":"lnd-1"},"status":{"containerStatuses":[{"name":"lnd","state":{"waiting":{"reason":"CreateContainerError","message":"no command specified"}}}]}}]}`,
+			expectedError: errors.New("lnd cannot be started: no command specified"),
+		},
+		{
+			name:          "container cannot be created for another reason - should keep waiting for helm",
+			pods:          `{"items":[{"metadata":{"name":"lnd-1"},"status":{"containerStatuses":[{"name":"lnd","state":{"waiting":{"reason":"CreateContainerError","message":"context deadline exceeded"}}}]}}]}`,
+			helmTimesOut:  3 * time.Minute,
+			expectedAfter: 3 * time.Minute,
+			expectedError: errors.New("timed out"),
+		},
+		{
+			name:          "imported image is gone from the node - should blame the lab",
+			expectedAfter: 33 * time.Second,
+			pods:          `{"items":[{"metadata":{"name":"lnd-1"},"status":{"containerStatuses":[{"name":"lnd","state":{"waiting":{"reason":"ErrImageNeverPull","message":"Container image is not present with pull policy of Never"}}}]}}]}`,
+			expectedError: errors.New("the lab itself failed: the lnd image is gone from its node"),
 		},
 		{
 			name:          "image tag does not exist - should blame the image after the grace period",
@@ -72,7 +98,7 @@ func TestManager_InstallRelease(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				start := time.Now()
-				runner := &rolloutRunnerStub{pods: tc.pods, laterPods: tc.laterPods, logs: tc.logs}
+				runner := &rolloutRunnerStub{pods: tc.pods, laterPods: tc.laterPods, logs: tc.logs, timesOut: tc.helmTimesOut}
 				err := NewManager(runner, Options{}).installRelease(context.Background(), "/tmp/kc.yaml", "a21-demo", "lnd", []string{"upgrade"})
 				if tc.expectedError != nil {
 					require.EqualError(t, err, tc.expectedError.Error())
@@ -429,6 +455,7 @@ type rolloutRunnerStub struct {
 	laterPods string
 	logs      string
 	helmErr   error
+	timesOut  time.Duration
 	reads     int
 }
 
@@ -438,6 +465,9 @@ func (r *rolloutRunnerStub) Run(ctx context.Context, name string, args ...string
 		return nil, r.helmErr
 	case name == "helm" && r.pods == "":
 		return nil, nil
+	case name == "helm" && r.timesOut > 0:
+		time.Sleep(r.timesOut)
+		return nil, errors.New("timed out")
 	case name == "helm":
 		<-ctx.Done()
 		return nil, errors.New("signal: killed")

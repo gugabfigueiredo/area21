@@ -31,7 +31,7 @@ var errUsage = errors.New("usage")
 
 var partsUsage = "comma-separated parts instead of a profile, such as bitcoind,strfry (" + strings.Join(lab.PartNames(), ", ") + ", or your own as in --relay)"
 
-const relayUsage = "nostr relay: strfry, nostr-rs-relay, khatru, or your own as image:<image>, build:<folder> or a part file such as ./my-relay.yaml"
+const relayUsage = "nostr relay: strfry, nostr-rs-relay, khatru, or your own as image:<image>, build:<folder>, local:<port> (already running here) or a part file such as ./my-relay.yaml"
 
 const usage = `usage: a21 <command> [flags]
 
@@ -452,6 +452,25 @@ func runUp(ctx context.Context, args []string, stdout, stderr io.Writer, d deps)
 		fmt.Fprintf(stdout, "wallet=%s wallet_budget_sat=%d\n", env.Wallet, lab.WalletBudgetSat)
 		fmt.Fprintf(stdout, "wallet_payer_uri=%s\nwallet_reader_uri=%s\n", env.Credentials.WalletPayerURI, env.Credentials.WalletReaderURI)
 	}
+	return holdLocal(ctx, mgr, &env, stderr)
+}
+
+func holdLocal(ctx context.Context, mgr *lab.Manager, env *lab.Env, stderr io.Writer) error {
+	for _, part := range env.Parts.Outside() {
+		if part.Local == "" {
+			continue
+		}
+		fmt.Fprintf(stderr, "a21: the lab reaches %s at %s through this command; Ctrl-C takes the lab down\n", part.Name, part.Local)
+		<-ctx.Done()
+		_ = env.Close()
+		cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
+		defer cancel()
+		if err := mgr.Down(cleanCtx, env.Namespace, lab.DownOptions{}); err != nil {
+			return fmt.Errorf("cleanup %s: %w", env.Namespace, err)
+		}
+		fmt.Fprintf(stderr, "a21: deleted %s\n", env.Namespace)
+		return nil
+	}
 	return nil
 }
 
@@ -499,6 +518,10 @@ func chooseParts(fs *flag.FlagSet, profileRaw, relayRaw, walletRaw, partsRaw str
 
 func announceOutside(stderr io.Writer, parts lab.Parts) {
 	for _, part := range parts.Outside() {
+		if part.Local != "" {
+			fmt.Fprintf(stderr, "a21: connecting the lab to %s at %s; the first time, building the bridge can take a minute\n", part.Name, part.Local)
+			continue
+		}
 		fmt.Fprintf(stderr, "a21: preparing %s from %s; a first build or pull can take minutes\n", part.Name, part.Source())
 	}
 }
@@ -579,7 +602,7 @@ func runImageBuild(ctx context.Context, build imageBuild, args []string, stdout,
 		return fmt.Errorf("build %s image %s: %w", build.command, img, err)
 	}
 	if !*skipImport {
-		if _, err := runner.Run(ctx, "k3d", "image", "import", img, "-c", *clusterName); err != nil {
+		if err := lab.NewManager(runner, lab.Options{}).ImportImage(ctx, *clusterName, img); err != nil {
 			return fmt.Errorf("import %s image %s into k3d-%s: %w", build.command, img, *clusterName, err)
 		}
 		fmt.Fprintf(stdout, "image=%s cluster=%s\n", img, *clusterName)
@@ -598,11 +621,11 @@ func runVerify(ctx context.Context, args []string, stdout, stderr io.Writer, d d
 	relayRaw := fs.String("relay", "strfry", relayUsage)
 	walletRaw := fs.String("wallet", "", "wallet service for profile nwc (default alby-hub)")
 	partsRaw := fs.String("parts", "", partsUsage)
-	requireAuth := fs.Bool("require-auth", false, "verify NIP-42 AUTH enforcement on khatru relay")
+	requireAuth := fs.Bool("require-auth", false, "verify that the relay demands a NIP-42 login: khatru, or your own relay when its settings demand it")
 	checkIngress := fs.Bool("check-ingress", true, "verify local k3d Traefik ingress routing on 127.0.0.1:21080")
 	keepOnFailure := fs.Bool("keep-on-failure", false, "keep namespace when a contract check fails")
 	pushgatewayURL := fs.String("pushgateway", "", "explicit Pushgateway URL for publishing contract metrics")
-	metricsTarget := fs.String("target", "", "metrics target label (defaults to baseline, or override:<k=v> when images differ from the pinned manifest)")
+	metricsTarget := fs.String("target", "", "metrics target label (defaults to baseline, to override:<k=v> when images differ from the pinned manifest, or to the name of your own part)")
 	noMetrics := fs.Bool("no-metrics", false, "skip publishing contract metrics to Pushgateway")
 	file := fs.String("file", "", "path to versions.yaml (defaults to embedded manifest)")
 	overrides := overrideMap{}
@@ -695,13 +718,33 @@ func runVerify(ctx context.Context, args []string, stdout, stderr io.Writer, d d
 	}
 
 	results := verify.RunAll(ctx, env, verifyOpts)
+	passed := verify.AllPassed(results)
+	var unjudged []verify.Result
+	if !passed {
+		outages, refused := env.LocalProblems()
+		if refused != nil {
+			fmt.Fprintf(stderr, "a21: %s did not accept every connection: %v\n", env.Relay, refused)
+		}
+		results, unjudged = splitUnjudged(results, outages)
+	}
 	_ = env.Close()
 
 	printVerifyResults(stdout, results)
-	verifyErr := publish(results)
+	var verifyErr error
+	if len(results) > 0 {
+		verifyErr = publish(results)
+	}
+	for _, r := range unjudged {
+		fmt.Fprintf(stderr, "a21: not judged and not published: %s %s failed while the lab had lost its connection to %s: %v\n", r.Seam, r.Check, env.Relay, r.Err)
+	}
+	if len(unjudged) > 0 {
+		verifyErr = errors.Join(fmt.Errorf("%w: the connection between the lab and %s was lost during %d checks", lab.ErrLabFault, env.Relay, len(unjudged)), verifyErr)
+	}
 
-	if !verify.AllPassed(results) {
+	if len(results) > 0 && !verify.AllPassed(results) {
 		verifyErr = errors.Join(errors.New("contract verification failed"), verifyErr)
+	}
+	if !passed {
 		diagCtx, diagCancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		if diag, diagErr := mgr.Diagnostics(diagCtx, env.Namespace); diagErr == nil {
 			fmt.Fprintln(stderr, diag)
@@ -719,6 +762,18 @@ func runVerify(ctx context.Context, args []string, stdout, stderr io.Writer, d d
 		return errors.Join(verifyErr, fmt.Errorf("cleanup %s: %w", env.Namespace, err))
 	}
 	return verifyErr
+}
+
+func splitUnjudged(results []verify.Result, outages []lab.Outage) (judged, unjudged []verify.Result) {
+	for _, r := range results {
+		during := slices.ContainsFunc(outages, func(o lab.Outage) bool { return o.Overlaps(r.StartedAt, r.StartedAt.Add(r.Duration)) })
+		if !r.Passed && during {
+			unjudged = append(unjudged, r)
+		} else {
+			judged = append(judged, r)
+		}
+	}
+	return judged, unjudged
 }
 
 func publishVerifyResults(ctx context.Context, stdout, stderr io.Writer, cfg verify.PushConfig, explicit bool, target string, results []verify.Result) error {

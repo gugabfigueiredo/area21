@@ -148,6 +148,15 @@ func (p Parts) Outside() []OutsidePart {
 	return out
 }
 
+func (p Parts) local() *OutsidePart {
+	for _, part := range p {
+		if part.Outside != nil && part.Outside.Local != "" {
+			return part.Outside
+		}
+	}
+	return nil
+}
+
 // Components lists the names of the parts.
 func (p Parts) Components() []string {
 	var out []string

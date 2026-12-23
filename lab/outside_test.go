@@ -3,6 +3,7 @@ package lab
 import (
 	"context"
 	"errors"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -51,8 +52,19 @@ func TestParseOutsidePart(t *testing.T) {
 				Args: []string{"--verbose"}, Env: map[string]string{"LEVEL": "debug", "SIZE": "3"}, Data: "/data",
 			},
 		},
-		{name: "empty image - should refuse", input: "image:", expectedError: "invalid part image:: give either an image or a folder to build"},
-		{name: "empty folder - should refuse", input: "build:", expectedError: "invalid part build:: give either an image or a folder to build"},
+		{name: "port on this machine - should reach it on loopback", input: "local:7000", expectedOutput: OutsidePart{Name: "local-relay", Role: RoleRelay, Local: "127.0.0.1:7000"}},
+		{name: "address on this machine - should keep it", input: "local:localhost:7000", expectedOutput: OutsidePart{Name: "local-relay", Role: RoleRelay, Local: "localhost:7000"}},
+		{name: "local part in a file - should read it", input: "l.yaml", file: "name: mine\nrole: relay\nlocal: \"7000\"\nhealth: /up\nmetrics: /m\n", expectedOutput: OutsidePart{Name: "mine", Role: RoleRelay, Local: "127.0.0.1:7000", Health: "/up", Metrics: "/m"}},
+		{name: "local without a port - should refuse", input: "local:localhost", expectedError: `invalid part local:localhost: local "localhost" is not a port or host:port`},
+		{name: "local with a url - should refuse", input: "local:ws://localhost:1", expectedError: `invalid part local:ws://localhost:1: local "ws://localhost:1" is not a port or host:port`},
+		{name: "local port out of range - should refuse", input: "local:70000", expectedError: `invalid part local:70000: local "70000" is not a port or host:port`},
+		{name: "local port zero - should refuse", input: "local:0", expectedError: `invalid part local:0: local "0" is not a port or host:port`},
+		{name: "local port with a sign - should refuse", input: "local:+7000", expectedError: `invalid part local:+7000: local "+7000" is not a port or host:port`},
+		{name: "empty local - should refuse", input: "local:", expectedError: "invalid part local:: give one of image, build (a folder) or local (a port on this machine)"},
+		{name: "local next to an image - should refuse", input: "p.yaml", file: "name: a\nrole: relay\nimage: x\nlocal: \"1\"\n", expectedError: "invalid part p.yaml: give one of image, build (a folder) or local (a port on this machine)"},
+		{name: "local with settings for a container - should refuse", input: "p.yaml", file: "name: a\nrole: relay\nlocal: \"1\"\nenv: {A: b}\n", expectedError: "invalid part p.yaml: a program on this machine is already running, so port, args, env and data cannot be set for it"},
+		{name: "empty image - should refuse", input: "image:", expectedError: "invalid part image:: give one of image, build (a folder) or local (a port on this machine)"},
+		{name: "empty folder - should refuse", input: "build:", expectedError: "invalid part build:: give one of image, build (a folder) or local (a port on this machine)"},
 		{name: "image that looks like a flag - should refuse", input: "image:--help", expectedError: `invalid part image:--help: "--help" is not an image`},
 		{name: "folder that does not exist - should refuse", input: "build:nope", expectedError: "invalid part: folder to build: stat " + dir + "/nope: no such file or directory"},
 		{name: "folder that is a file - should refuse", input: "build:plain", expectedError: "invalid part: " + dir + "/plain is not a folder"},
@@ -60,7 +72,7 @@ func TestParseOutsidePart(t *testing.T) {
 		{name: "misspelled field - should name it", input: "p.yaml", file: "name: a\nrole: relay\nimage: x\nprot: 1\n", expectedError: "invalid part p.yaml: yaml: unmarshal errors:\n  line 4: field prot not found in type lab.OutsidePart"},
 		{name: "two parts in one file - should refuse", input: "p.yaml", file: "name: a\nrole: relay\nimage: x\n---\nname: b\n", expectedError: "invalid part p.yaml: a part file describes one part"},
 		{name: "another role - should refuse", input: "p.yaml", file: "name: a\nrole: wallet\nimage: x\n", expectedError: `invalid part p.yaml: role "wallet" cannot be filled by your own part yet (valid: relay)`},
-		{name: "image and folder - should refuse", input: "p.yaml", file: "name: a\nrole: relay\nimage: x\nbuild: .\n", expectedError: "invalid part p.yaml: give either an image or a folder to build"},
+		{name: "image and folder - should refuse", input: "p.yaml", file: "name: a\nrole: relay\nimage: x\nbuild: .\n", expectedError: "invalid part p.yaml: give one of image, build (a folder) or local (a port on this machine)"},
 		{name: "no name - should refuse", input: "p.yaml", file: "role: relay\nimage: x\n", expectedError: `invalid part p.yaml: name "" must be lowercase letters, digits and dashes, at most 40; set it in a part file`},
 		{name: "name of a shipped part - should refuse", input: "p.yaml", file: "name: cln\nrole: relay\nimage: x\n", expectedError: `invalid part p.yaml: name "cln" is taken by area21`},
 		{name: "name of the scorecard baseline - should refuse", input: "p.yaml", file: "name: baseline\nrole: relay\nimage: x\n", expectedError: `invalid part p.yaml: name "baseline" is taken by area21`},
@@ -185,24 +197,29 @@ func TestManager_PrepareOutsideParts(t *testing.T) {
 		{
 			name: "import never reaches one node - should blame the lab", part: withPort, expectedFault: true,
 			replies:       map[string][]scriptedReply{inspect: {{out: image}}, list: {{out: twoNodes}}, onN0: {{out: there}}},
-			expectedError: "prepare my-relay: the lab itself failed: " + relayImageRef + " was imported 3 times but is not on n1",
+			expectedError: "prepare my-relay: the lab itself failed: " + relayImageRef + " was imported 3 times but its nodes do not all have it: n1",
 		},
 		{
 			name: "node lists other images - should not count them", part: withPort, expectedFault: true,
 			replies:       map[string][]scriptedReply{inspect: {{out: image}}, list: {{out: twoNodes}}, onN0: {{out: there}}, onN1: {{out: "docker.io/a21-part/other:1\n"}}},
-			expectedError: "prepare my-relay: the lab itself failed: " + relayImageRef + " was imported 3 times but is not on n1",
+			expectedError: "prepare my-relay: the lab itself failed: " + relayImageRef + " was imported 3 times but its nodes do not all have it: n1",
 		},
 		{
 			name: "import fails - should blame the lab", part: withPort, expectedFault: true,
 			replies:       map[string][]scriptedReply{inspect: {{out: image}}, list: {{out: twoNodes}}, load: {{err: refused}}},
 			expectedError: "prepare my-relay: the lab itself failed: import " + relayImageRef + ": refused",
 		},
+		{
+			name: "import fails once - should try again", part: withPort, expectedPort: 9,
+			replies:       map[string][]scriptedReply{inspect: {{out: image}}, list: {{out: twoNodes}}, load: {{err: refused}, {}}, onN0: {{}, {out: there}}, onN1: {{out: there}}},
+			expectedCalls: []string{inspect, inspect, tag, list, onN0, onN1, load, load, onN0, onN1},
+		},
 		{name: "image nowhere - should say so", part: fromImage, replies: map[string][]scriptedReply{inspect: {{err: refused}}, pull: {{err: refused}}}, expectedError: "prepare my-relay: image is not on this machine and cannot be pulled: refused"},
 		{name: "folder does not build - should say so", part: fromFolder, replies: map[string][]scriptedReply{build: {{err: refused}}}, expectedError: "prepare my-relay: build image: refused"},
 		{name: "pulled image cannot be inspected - should say so", part: fromImage, replies: map[string][]scriptedReply{inspect: {{}, {err: refused}}}, expectedError: "prepare my-relay: inspect image: refused"},
 		{name: "docker answers with something else - should say so", part: fromImage, replies: map[string][]scriptedReply{inspect: {{out: "what"}}}, expectedError: "prepare my-relay: decode image me/my-relay:1: invalid character 'w' looking for beginning of value"},
 		{name: "docker lists no image - should say so", part: fromImage, replies: map[string][]scriptedReply{inspect: {{out: "[]"}}}, expectedError: "prepare my-relay: docker knows 0 images as me/my-relay:1"},
-		{name: "image without an id - should say so", part: withPort, replies: map[string][]scriptedReply{inspect: {{out: `[{"Id":"sha256:abc"}]`}}}, expectedError: `prepare my-relay: docker gave no usable id for image:me/my-relay:1: "sha256:abc"`},
+		{name: "image without an id - should say so", part: withPort, replies: map[string][]scriptedReply{inspect: {{out: `[{"Id":"sha256:abc"}]`}}}, expectedError: `prepare my-relay: docker gave no usable image id: "sha256:abc"`},
 		{name: "image with two ports - should ask for one", part: fromImage, replies: map[string][]scriptedReply{inspect: {{out: twoPorts}}}, expectedError: "prepare my-relay: invalid part: the image exposes 2 ports, so set port in a part file"},
 		{name: "image without a port - should ask for one", part: fromImage, replies: map[string][]scriptedReply{inspect: {{out: noPort}}}, expectedError: "prepare my-relay: invalid part: the image exposes 0 ports, so set port in a part file"},
 		{name: "image cannot be tagged - should say so", part: withPort, replies: map[string][]scriptedReply{inspect: {{out: image}}, tag: {{err: refused}}}, expectedError: "prepare my-relay: tag image: refused"},
@@ -239,13 +256,13 @@ func TestManager_PrepareOutsideParts(t *testing.T) {
 	}
 }
 
-func TestManager_ImportImage_AtOnce(t *testing.T) {
+func TestManager_ImportMissing_AtOnce(t *testing.T) {
 	useTempCache(t)
 	runner := &importRunner{present: map[string]bool{}}
 	var wg sync.WaitGroup
 	for _, image := range []string{"a21-part/a:1", "a21-part/b:1", "a21-part/c:1"} {
 		wg.Go(func() {
-			assert.NoError(t, NewManager(runner, Options{}).importImage(context.Background(), "area21", image))
+			assert.NoError(t, NewManager(runner, Options{}).importMissing(context.Background(), "area21", image))
 		})
 	}
 	wg.Wait()
@@ -253,7 +270,70 @@ func TestManager_ImportImage_AtOnce(t *testing.T) {
 	assert.Equal(t, 1, runner.mostAtOnce)
 }
 
-func TestManager_ImportImage_Interrupted(t *testing.T) {
+func TestManager_ImportImage(t *testing.T) {
+	const (
+		ref      = "ghcr.io/me/relay:0.2.0"
+		inspect  = "docker image inspect --format {{.Id}} " + ref
+		list     = "k3d node list -o json"
+		load     = "k3d image import " + ref + " -c area21"
+		present  = "docker exec n0 ctr -n k8s.io images ls -q name==" + ref
+		manifest = "docker exec n0 ctr -n k8s.io images ls name==" + ref
+		config   = "docker exec n0 crictl inspecti -o go-template --template {{.status.id}} " + ref
+		node     = `[{"name":"n0","role":"server","runtimeLabels":{"k3d.cluster":"area21"}}]`
+		row      = "REF TYPE DIGEST\n" + ref + " application/x sha256:new 9.7 MiB\n"
+	)
+	found := func(more map[string][]scriptedReply) map[string][]scriptedReply {
+		replies := map[string][]scriptedReply{inspect: {{out: "sha256:new\n"}}, list: {{out: node}}, present: {{out: ref + "\n"}}}
+		maps.Copy(replies, more)
+		return replies
+	}
+	refused := errors.New("refused")
+	tt := []struct {
+		name          string
+		replies       map[string][]scriptedReply
+		expectedCalls []string
+		expectedError string
+	}{
+		{name: "node holds the same manifest - should import once", replies: found(map[string][]scriptedReply{manifest: {{out: row}}}), expectedCalls: []string{list, inspect, load, present, manifest}},
+		{name: "docker names the image by its config - should compare that", replies: found(map[string][]scriptedReply{manifest: {{out: "x"}}, config: {{out: "sha256:new\n"}}}), expectedCalls: []string{list, inspect, load, present, manifest, config}},
+		{
+			name: "node keeps an older image of the same name - should not pass it off as the new one", replies: found(map[string][]scriptedReply{manifest: {{out: "x"}}, config: {{out: "sha256:old"}}}),
+			expectedCalls: []string{list, inspect, load, present, manifest, config, load, present, manifest, config, load, present, manifest, config},
+			expectedError: "the lab itself failed: " + ref + " was imported 3 times but its nodes do not all have it: n0",
+		},
+		{name: "image was never built - should say so", replies: found(map[string][]scriptedReply{inspect: {{err: refused}}}), expectedCalls: []string{list, inspect}, expectedError: "inspect " + ref + ": refused"},
+		{name: "node cannot be asked for the manifest - should say so", replies: found(map[string][]scriptedReply{manifest: {{err: refused}}}), expectedCalls: []string{list, inspect, load, present, manifest}, expectedError: "list images of node n0: refused"},
+		{name: "node cannot be asked for the config - should say so", replies: found(map[string][]scriptedReply{config: {{err: refused}}}), expectedCalls: []string{list, inspect, load, present, manifest, config}, expectedError: "inspect " + ref + " on node n0: refused"},
+	}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			useTempCache(t)
+			runner := &scriptedRunner{replies: tc.replies}
+			err := NewManager(runner, Options{}).ImportImage(context.Background(), "area21", ref)
+			if tc.expectedError != "" {
+				require.EqualError(t, err, tc.expectedError)
+			} else {
+				require.NoError(t, err)
+			}
+			assert.Equal(t, tc.expectedCalls, runner.calls)
+		})
+	}
+}
+
+func TestNodeReference(t *testing.T) {
+	tt := []struct{ name, input, expectedOutput string }{
+		{name: "registry with a dot - should stay", input: "ghcr.io/me/relay:1", expectedOutput: "ghcr.io/me/relay:1"},
+		{name: "registry with a port - should stay", input: "registry:5000/relay:1", expectedOutput: "registry:5000/relay:1"},
+		{name: "localhost - should stay", input: "localhost/relay:1", expectedOutput: "localhost/relay:1"},
+		{name: "docker hub user - should get the registry", input: "a21-part/relay:1", expectedOutput: "docker.io/a21-part/relay:1"},
+		{name: "docker hub image - should get the registry and library", input: "relay:1", expectedOutput: "docker.io/library/relay:1"},
+	}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) { assert.Equal(t, tc.expectedOutput, nodeReference(tc.input)) })
+	}
+}
+
+func TestManager_ImportMissing_Interrupted(t *testing.T) {
 	useTempCache(t)
 	unlock, err := lockImports(context.Background(), "area21")
 	require.NoError(t, err)
@@ -261,7 +341,7 @@ func TestManager_ImportImage_Interrupted(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
 	runner := &importRunner{present: map[string]bool{}}
-	err = NewManager(runner, Options{}).importImage(ctx, "area21", "a21-part/a:1")
+	err = NewManager(runner, Options{}).importMissing(ctx, "area21", "a21-part/a:1")
 	require.EqualError(t, err, "wait for another import: context deadline exceeded")
 	assert.Zero(t, runner.imports)
 }
@@ -302,11 +382,11 @@ func TestManager_InstallRelay_NeverAnswers(t *testing.T) {
 		pods          string
 		expectedError string
 	}{
-		{name: "nothing listens on the port - should name the port", part: &mine, pods: deaf, expectedError: "helm install nostr-relay: my-relay runs, but never answered on port 9: timed out"},
-		{name: "health path never answers - should name the path too", part: &withHealth, pods: deaf, expectedError: "helm install nostr-relay: my-relay runs, but never answered on port 9 at /up: timed out"},
-		{name: "relay is ready - should not claim it never answered", part: &mine, pods: strings.Replace(deaf, `{"state"`, `{"ready":true,"state"`, 1), expectedError: "helm install nostr-relay: timed out"},
-		{name: "relay is restarting - should not claim it runs", part: &mine, pods: `{"items":[{"status":{"containerStatuses":[{"restartCount":1,"state":{"waiting":{"reason":"CrashLoopBackOff"}}}]}}]}`, expectedError: "helm install nostr-relay: timed out"},
-		{name: "relay only just started - should blame the lab", part: &mine, pods: strings.Replace(deaf, "11:57:00", "11:59:30", 1), expectedError: "helm install nostr-relay: the lab itself failed: nostr-relay had only just started: timed out"},
+		{name: "nothing listens on the port - should name the port", part: &mine, pods: deaf, expectedError: "start my-relay: my-relay runs, but never answered on port 9: timed out"},
+		{name: "health path never answers - should name the path too", part: &withHealth, pods: deaf, expectedError: "start my-relay: my-relay runs, but never answered on port 9 at /up: timed out"},
+		{name: "relay is ready - should not claim it never answered", part: &mine, pods: strings.Replace(deaf, `{"state"`, `{"ready":true,"state"`, 1), expectedError: "start my-relay: timed out"},
+		{name: "relay is restarting - should not claim it runs", part: &mine, pods: `{"items":[{"status":{"containerStatuses":[{"restartCount":1,"state":{"waiting":{"reason":"CrashLoopBackOff"}}}]}}]}`, expectedError: "start my-relay: timed out"},
+		{name: "relay only just started - should blame the lab", part: &mine, pods: strings.Replace(deaf, "11:57:00", "11:59:30", 1), expectedError: "start my-relay: the lab itself failed: nostr-relay had only just started: timed out"},
 		{name: "shipped relay - should keep its message", pods: deaf, expectedError: "helm install nostr-relay: timed out"},
 	}
 	for _, tc := range tt {
@@ -338,12 +418,22 @@ func TestNostrRelayChart_Outside(t *testing.T) {
 		output := render(t, OutsidePart{Name: "my-relay", Port: 9, Health: "/up", Metrics: "/m", Args: []string{"--a=1,2", "b c"}, Env: map[string]string{"A": `x,y={"z"} \ é`}, Data: "/data"})
 		for _, expected := range []string{
 			`prometheus.io/scrape: "true" prometheus.io/port: "9" prometheus.io/path: "/m"`,
-			"area21.dev/relay-variant: my-relay", "enableServiceLinks: false", "imagePullPolicy: Never",
-			`args: ["--a=1,2","b c"]`, "containerPort: 9", `- name: A value: "x,y={\"z\"} \\ é"`,
+			"area21.dev/relay-variant: \"my-relay\"", "enableServiceLinks: false", "imagePullPolicy: Never",
+			`args: ["--a=1,2","b c"]`, "containerPort: 9", `- name: "A" value: "x,y={\"z\"} \\ é"`,
 			`- name: data mountPath: "/data"`, `httpGet: path: "/up" port: ws`, "volumes: - name: data emptyDir: {}",
 		} {
 			assert.Contains(t, output, expected)
 		}
+	})
+	t.Run("names YAML reads as something else - should keep them text", func(t *testing.T) {
+		output := render(t, OutsidePart{Name: "123", Port: 9, Env: map[string]string{"NO": "1"}})
+		assert.Equal(t, 2, strings.Count(output, `area21.dev/relay-variant: "123"`))
+		assert.Contains(t, output, `- name: "NO" value: "1"`)
+	})
+	t.Run("program on this machine - should run the bridge and wait for its tunnel port", func(t *testing.T) {
+		output := render(t, OutsidePart{Name: "mine", Local: "127.0.0.1:9", Health: "/up"})
+		assert.Contains(t, output, "ports: - name: ws containerPort: 7777 - name: tunnel containerPort: 7070")
+		assert.Contains(t, output, "readinessProbe: tcpSocket: port: tunnel")
 	})
 	t.Run("only a port - should wait for the port and add nothing else", func(t *testing.T) {
 		output := render(t, OutsidePart{Name: "my-relay", Port: 9})
@@ -380,6 +470,20 @@ func TestManager_StartPortForwards(t *testing.T) {
 	everything.ZapHTTP = "http://127.0.0.1:8080"
 	withRelay := bitcoind
 	withRelay.NostrRelayWS, withRelay.NostrRelayHTTP = "ws://127.0.0.1:7777", "http://127.0.0.1:7777"
+
+	t.Run("relay on this machine - should tell the tunnel when the checks lose their port-forward", func(t *testing.T) {
+		env := Env{Parts: mustParts("bitcoind", "khatru"), link: &localLink{tunnel: &tunnel{cancel: func() {}, forward: &forwarderStub{}}}}
+		require.NoError(t, NewManager(&scriptedRunner{}, Options{}).startPortForwards(context.Background(), "/tmp/kc.yaml", "a21-demo", &env))
+		ended := env.link.tunnel.checks
+		assert.True(t, env.forwarder.procs[len(env.forwarder.procs)-1].done == ended, "the tunnel follows another port-forward")
+		select {
+		case <-ended:
+			t.Fatal("ended too early")
+		default:
+		}
+		require.NoError(t, env.Close())
+		<-ended
+	})
 
 	tt := []struct {
 		name           string

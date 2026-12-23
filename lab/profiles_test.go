@@ -80,7 +80,7 @@ func TestParseRelayVariant(t *testing.T) {
 		{
 			name:          "unknown relay variant - should return validation error",
 			input:         "unknown",
-			expectedError: errors.New(`unknown relay variant: "unknown" (valid: strfry, nostr-rs-relay, khatru, image:<image>, build:<folder> or a part file such as ./my-relay.yaml)`),
+			expectedError: errors.New(`unknown relay variant: "unknown" (valid: strfry, nostr-rs-relay, khatru, image:<image>, build:<folder>, local:<port> or a part file such as ./my-relay.yaml)`),
 		},
 	}
 

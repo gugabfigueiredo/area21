@@ -5,7 +5,9 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -14,8 +16,12 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/gugabfigueiredo/area21/internal/bridge"
 	"github.com/gugabfigueiredo/area21/lab"
 	"github.com/gugabfigueiredo/area21/verify"
 	"github.com/stretchr/testify/assert"
@@ -148,23 +154,41 @@ func TestRun(t *testing.T) {
 			},
 		},
 		{
-			name:           "relay build - should build Dockerfile.relay and import into k3d",
-			args:           []string{"relay", "build", "--dir", "/tmp/repo", "--cluster", "area21"},
-			runner:         &labRunnerStub{},
+			name: "relay build - should build Dockerfile.relay and import into k3d",
+			args: []string{"relay", "build", "--dir", "/tmp/repo", "--cluster", "area21"},
+			runner: &labRunnerStub{outputs: map[string][]byte{
+				"k3d node list -o json": []byte(oneNode),
+				"docker image inspect --format {{.Id}} ghcr.io/gugabfigueiredo/area21-relay:0.2.0":           []byte("sha256:new"),
+				"docker exec n0 ctr -n k8s.io images ls -q name==ghcr.io/gugabfigueiredo/area21-relay:0.2.0": []byte("ghcr.io/gugabfigueiredo/area21-relay:0.2.0"),
+				"docker exec n0 ctr -n k8s.io images ls name==ghcr.io/gugabfigueiredo/area21-relay:0.2.0":    []byte("ghcr.io/gugabfigueiredo/area21-relay:0.2.0 application/x sha256:new 9 MiB"),
+			}},
 			expectedOutput: "image=ghcr.io/gugabfigueiredo/area21-relay:0.2.0 cluster=area21\n",
 			expectedRunCalled: []string{
 				"docker build -f /tmp/repo/Dockerfile.relay -t ghcr.io/gugabfigueiredo/area21-relay:0.2.0 /tmp/repo",
+				"k3d node list -o json",
+				"docker image inspect --format {{.Id}} ghcr.io/gugabfigueiredo/area21-relay:0.2.0",
 				"k3d image import ghcr.io/gugabfigueiredo/area21-relay:0.2.0 -c area21",
+				"docker exec n0 ctr -n k8s.io images ls -q name==ghcr.io/gugabfigueiredo/area21-relay:0.2.0",
+				"docker exec n0 ctr -n k8s.io images ls name==ghcr.io/gugabfigueiredo/area21-relay:0.2.0",
 			},
 		},
 		{
-			name:           "zap build - should build Dockerfile.zap and import into k3d",
-			args:           []string{"zap", "build", "--dir", "/tmp/repo", "--cluster", "area21"},
-			runner:         &labRunnerStub{},
+			name: "zap build - should build Dockerfile.zap and import into k3d",
+			args: []string{"zap", "build", "--dir", "/tmp/repo", "--cluster", "area21"},
+			runner: &labRunnerStub{outputs: map[string][]byte{
+				"k3d node list -o json": []byte(oneNode),
+				"docker image inspect --format {{.Id}} ghcr.io/gugabfigueiredo/area21-zap:0.2.0":           []byte("sha256:new"),
+				"docker exec n0 ctr -n k8s.io images ls -q name==ghcr.io/gugabfigueiredo/area21-zap:0.2.0": []byte("ghcr.io/gugabfigueiredo/area21-zap:0.2.0"),
+				"docker exec n0 ctr -n k8s.io images ls name==ghcr.io/gugabfigueiredo/area21-zap:0.2.0":    []byte("ghcr.io/gugabfigueiredo/area21-zap:0.2.0 application/x sha256:new 9 MiB"),
+			}},
 			expectedOutput: "image=ghcr.io/gugabfigueiredo/area21-zap:0.2.0 cluster=area21\n",
 			expectedRunCalled: []string{
 				"docker build -f /tmp/repo/Dockerfile.zap -t ghcr.io/gugabfigueiredo/area21-zap:0.2.0 /tmp/repo",
+				"k3d node list -o json",
+				"docker image inspect --format {{.Id}} ghcr.io/gugabfigueiredo/area21-zap:0.2.0",
 				"k3d image import ghcr.io/gugabfigueiredo/area21-zap:0.2.0 -c area21",
+				"docker exec n0 ctr -n k8s.io images ls -q name==ghcr.io/gugabfigueiredo/area21-zap:0.2.0",
+				"docker exec n0 ctr -n k8s.io images ls name==ghcr.io/gugabfigueiredo/area21-zap:0.2.0",
 			},
 		},
 		{
@@ -566,7 +590,7 @@ func TestRunUp_OutsideRelay(t *testing.T) {
 	require.NoError(t, os.WriteFile(kc, []byte("current-context: k3d-area21\n"), 0o600))
 	var stderr bytes.Buffer
 	err := run(context.Background(), []string{"up", "--kubeconfig", kc, "--parts", "image:me/my-relay:1"}, io.Discard, &stderr, deps{labRun: &outsideRelayStub{}})
-	require.ErrorContains(t, err, "helm install nostr-relay: crashed")
+	require.ErrorContains(t, err, "start my-relay: crashed")
 	assert.Equal(t, "a21: preparing my-relay from image:me/my-relay:1; a first build or pull can take minutes\n", stderr.String())
 }
 
@@ -629,7 +653,7 @@ func TestRunVerify_OutsideRelayFails(t *testing.T) {
 	var stderr bytes.Buffer
 	err := run(context.Background(), []string{"verify", "--profile", "nostr", "--relay", "image:me/my-relay:1", "--check-ingress=false", "--kubeconfig", kc, "--pushgateway", srv.URL},
 		io.Discard, &stderr, deps{labRun: &outsideRelayStub{}, newID: func() (string, error) { return "demo1", nil }})
-	require.ErrorContains(t, err, "helm install nostr-relay: crashed")
+	require.ErrorContains(t, err, "start my-relay: crashed")
 	assert.Contains(t, stderr.String(), "a21: preparing my-relay from image:me/my-relay:1; a first build or pull can take minutes\n")
 	assert.Equal(t, []string{
 		"my-relay nip11-info my-relay my-relay=a21-part/my-relay:0123456789abcdef",
@@ -638,6 +662,100 @@ func TestRunVerify_OutsideRelayFails(t *testing.T) {
 
 	err = run(context.Background(), []string{"verify", "--profile", "nostr", "--relay", "image:me/my-relay:1", "--target", "baseline", "--kubeconfig", kc}, io.Discard, io.Discard, deps{labRun: &outsideRelayStub{}})
 	require.EqualError(t, err, "usage: --target baseline is only for the parts and versions area21 pins; this run is my-relay")
+}
+
+func TestRunVerify_LocalRelay(t *testing.T) {
+	tt := []struct {
+		name           string
+		bridgeLives    bool
+		stopsAfterUp   bool
+		expectedError  string
+		expectedStderr string
+		expectedPushes int
+	}{
+		{
+			name: "relay stops during the checks - should publish the failure and say it refused", bridgeLives: true, stopsAfterUp: true,
+			expectedError: "contract verification failed", expectedStderr: "a21: local-relay did not accept every connection: dial tcp ", expectedPushes: 2,
+		},
+		{
+			name:          "connection to the lab is lost during the checks - should not judge the relay",
+			expectedError: "the lab itself failed: the connection between the lab and local-relay was lost during 2 checks", expectedStderr: "a21: not judged and not published: nostr-relay nip11-info failed while the lab had lost its connection to local-relay: ",
+		},
+	}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			relay := listen(t)
+			clients, tunnels := &droppable{Listener: listen(t)}, &droppable{Listener: listen(t)}
+			go func() { _ = bridge.Serve(clients, tunnels) }()
+			kc := fakeKubectl(t, clients, tunnels)
+
+			var pushes atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodPut {
+					pushes.Add(1)
+				}
+			}))
+			defer srv.Close()
+
+			go func() {
+				conn, err := relay.Accept()
+				if err != nil {
+					return
+				}
+				_ = conn.Close()
+				if tc.stopsAfterUp {
+					_ = relay.Close()
+				}
+			}()
+			runner := &localRelayStub{}
+			if !tc.bridgeLives {
+				runner.afterInstall = func() {
+					time.AfterFunc(300*time.Millisecond, func() { tunnels.drop(); clients.drop() })
+				}
+			}
+			var stderr bytes.Buffer
+			err := run(context.Background(), []string{"verify", "--profile", "nostr", "--relay", "local:" + relay.Addr().String(), "--check-ingress=false", "--kubeconfig", kc, "--pushgateway", srv.URL},
+				io.Discard, &stderr, deps{labRun: runner, newID: func() (string, error) { return "demo1", nil }})
+			require.ErrorContains(t, err, tc.expectedError)
+			assert.Equal(t, tc.stopsAfterUp, strings.Contains(err.Error(), "contract verification failed"))
+			assert.Contains(t, stderr.String(), tc.expectedStderr)
+			assert.Equal(t, tc.expectedPushes, int(pushes.Load()))
+		})
+	}
+}
+
+func TestSplitUnjudged(t *testing.T) {
+	at := func(second int) time.Time { return time.Date(2026, 12, 23, 12, 0, second, 0, time.UTC) }
+	early := verify.Result{Check: "early", StartedAt: at(1), Duration: time.Second}
+	during := verify.Result{Check: "during", StartedAt: at(9), Duration: 5 * time.Second}
+	passed := verify.Result{Check: "passed", Passed: true, StartedAt: at(10), Duration: time.Second}
+	late := verify.Result{Check: "late", StartedAt: at(30), Duration: time.Second}
+
+	judged, unjudged := splitUnjudged([]verify.Result{early, during, passed, late}, []lab.Outage{{From: at(10), To: at(20)}})
+	assert.Equal(t, []verify.Result{early, passed, late}, judged)
+	assert.Equal(t, []verify.Result{during}, unjudged)
+}
+
+func TestRunUp_LocalRelay(t *testing.T) {
+	relay := listen(t)
+	clients, tunnels := listen(t), listen(t)
+	go func() { _ = bridge.Serve(clients, tunnels) }()
+	kc := fakeKubectl(t, clients, tunnels)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	runner := &localRelayStub{}
+	stderr := &watchedBuffer{until: "Ctrl-C takes the lab down", then: func() {
+		time.AfterFunc(100*time.Millisecond, func() {
+			assert.False(t, runner.deleted.Load())
+			cancel()
+		})
+	}}
+	start := time.Now()
+	err := run(ctx, []string{"up", "--profile", "nostr", "--relay", "local:" + relay.Addr().String(), "--run-id", "demo1", "--kubeconfig", kc}, io.Discard, stderr, deps{labRun: runner})
+	require.NoError(t, err)
+	assert.True(t, runner.deleted.Load())
+	assert.GreaterOrEqual(t, time.Since(start), 100*time.Millisecond)
+	assert.Contains(t, stderr.String(), "a21: deleted a21-demo1\n")
 }
 
 func TestRunObsUp_Target(t *testing.T) {
@@ -872,6 +990,8 @@ func (r *failingHelmStub) RunInput(context.Context, []byte, string, ...string) (
 	return nil, nil
 }
 
+const oneNode = `[{"name":"n0","role":"server","runtimeLabels":{"k3d.cluster":"area21"}}]`
+
 type outsideRelayStub struct{ lab.Runner }
 
 func (outsideRelayStub) Run(_ context.Context, name string, args ...string) ([]byte, error) {
@@ -882,7 +1002,7 @@ func (outsideRelayStub) Run(_ context.Context, name string, args ...string) ([]b
 	case strings.HasPrefix(call, "docker image inspect"):
 		return []byte(`[{"Id":"sha256:0123456789abcdef0123","Config":{"ExposedPorts":{"7000/tcp":{}}}}]`), nil
 	case strings.HasPrefix(call, "k3d node list"):
-		return []byte(`[{"name":"n0","role":"server","runtimeLabels":{"k3d.cluster":"area21"}}]`), nil
+		return []byte(oneNode), nil
 	case strings.HasPrefix(call, "docker exec n0"):
 		return []byte("docker.io/a21-part/my-relay:0123456789abcdef\n"), nil
 	}
@@ -891,4 +1011,88 @@ func (outsideRelayStub) Run(_ context.Context, name string, args ...string) ([]b
 
 func (outsideRelayStub) RunInput(context.Context, []byte, string, ...string) ([]byte, error) {
 	return nil, nil
+}
+
+type localRelayStub struct {
+	outsideRelayStub
+	afterInstall func()
+	deleted      atomic.Bool
+}
+
+func (r *localRelayStub) Run(ctx context.Context, name string, args ...string) ([]byte, error) {
+	call := name + " " + strings.Join(args, " ")
+	switch {
+	case name == "helm":
+		if r.afterInstall != nil {
+			r.afterInstall()
+		}
+		return nil, nil
+	case name == "env":
+		return []byte("sha256:0123456789abcdef0123"), nil
+	case strings.HasPrefix(call, "docker exec n0"):
+		return []byte("docker.io/area21/bridge:0123456789abcdef"), nil
+	case name == "kubectl" && strings.Contains(call, " get namespace "):
+		return []byte(`{"metadata":{"name":"a21-demo1","labels":{"app.kubernetes.io/managed-by":"area21","area21.dev/ephemeral":"true"}}}`), nil
+	case name == "kubectl" && strings.Contains(call, " delete namespace "):
+		r.deleted.Store(true)
+	}
+	return r.outsideRelayStub.Run(ctx, name, args...)
+}
+
+type droppable struct {
+	net.Listener
+	mu    sync.Mutex
+	conns []net.Conn
+}
+
+func (d *droppable) Accept() (net.Conn, error) {
+	conn, err := d.Listener.Accept()
+	if err == nil {
+		d.mu.Lock()
+		d.conns = append(d.conns, conn)
+		d.mu.Unlock()
+	}
+	return conn, err
+}
+
+func (d *droppable) drop() {
+	_ = d.Close()
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for _, conn := range d.conns {
+		_ = conn.Close()
+	}
+}
+
+type watchedBuffer struct {
+	bytes.Buffer
+	until string
+	then  func()
+}
+
+func (b *watchedBuffer) Write(p []byte) (int, error) {
+	n, err := b.Buffer.Write(p)
+	if strings.Contains(string(p), b.until) {
+		b.then()
+	}
+	return n, err
+}
+
+func listen(t *testing.T) net.Listener {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = l.Close() })
+	return l
+}
+
+func fakeKubectl(t *testing.T, clients, tunnels net.Listener) string {
+	dir := t.TempDir()
+	port := func(l net.Listener) int { return l.Addr().(*net.TCPAddr).Port }
+	script := fmt.Sprintf("#!/bin/sh\nfor last; do :; done\nport=%d\n[ \"$last\" = 0:%d ] && port=%d\necho \"Forwarding from 127.0.0.1:$port -> 1\"\nexec sleep 60\n", port(clients), bridge.TunnelPort, port(tunnels))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "kubectl"), []byte(script), 0o700))
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	kc := filepath.Join(dir, "area21.yaml")
+	require.NoError(t, os.WriteFile(kc, []byte("current-context: k3d-area21\n"), 0o600))
+	return kc
 }

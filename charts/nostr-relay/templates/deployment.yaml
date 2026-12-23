@@ -5,7 +5,7 @@ metadata:
   labels:
     app.kubernetes.io/name: nostr-relay
     app.kubernetes.io/managed-by: area21
-    area21.dev/relay-variant: {{ .Values.variant }}
+    area21.dev/relay-variant: {{ .Values.variant | quote }}
 spec:
   replicas: 1
   selector:
@@ -27,7 +27,7 @@ spec:
       labels:
         app.kubernetes.io/name: nostr-relay
         app.kubernetes.io/managed-by: area21
-        area21.dev/relay-variant: {{ .Values.variant }}
+        area21.dev/relay-variant: {{ .Values.variant | quote }}
     spec:
       {{- if eq .Values.variant "nostr-rs-relay" }}
       securityContext:
@@ -49,10 +49,14 @@ spec:
           ports:
             - name: ws
               containerPort: {{ .Values.outside.port }}
+            {{- with .Values.outside.tunnel }}
+            - name: tunnel
+              containerPort: {{ . }}
+            {{- end }}
           {{- with .Values.outside.env }}
           env:
             {{- range $name, $value := . }}
-            - name: {{ $name }}
+            - name: {{ $name | quote }}
               value: {{ toJson $value }}
             {{- end }}
           {{- end }}
@@ -68,7 +72,7 @@ spec:
               port: ws
             {{- else }}
             tcpSocket:
-              port: ws
+              port: {{ if .Values.outside.tunnel }}tunnel{{ else }}ws{{ end }}
             {{- end }}
             initialDelaySeconds: 1
             periodSeconds: 2

@@ -49,6 +49,7 @@ type Result struct {
 	Variant   string
 	Images    string
 	Passed    bool
+	StartedAt time.Time
 	Duration  time.Duration
 	Detail    string
 	Err       error
@@ -202,6 +203,7 @@ func runCheck(ctx context.Context, c contractCheck) Result {
 		Check:     c.name,
 		Variant:   c.variant,
 		Passed:    err == nil,
+		StartedAt: start,
 		Duration:  time.Since(start),
 		Detail:    detail,
 		Err:       err,

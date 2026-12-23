@@ -2,12 +2,14 @@ package lab
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"maps"
+	"net"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -15,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/gugabfigueiredo/area21/internal/bridge"
 	"github.com/gugabfigueiredo/area21/versions"
 	"gopkg.in/yaml.v3"
 )
@@ -22,10 +25,12 @@ import (
 const (
 	imagePrefix      = "image:"
 	buildPrefix      = "build:"
+	localPrefix      = "local:"
 	outsideImageRepo = "a21-part/"
+	bridgeImageRepo  = "area21/bridge"
 	outsideTagLength = 16
 	importAttempts   = 3
-	referenceForms   = "image:<image>, build:<folder> or a part file such as ./my-relay.yaml"
+	referenceForms   = "image:<image>, build:<folder>, local:<port> or a part file such as ./my-relay.yaml"
 )
 
 // ErrInvalidPart reports a part of the user's own that is described wrongly.
@@ -39,16 +44,22 @@ type OutsidePart struct {
 	Role    Role              `yaml:"role"`
 	Image   string            `yaml:"image"`
 	Build   string            `yaml:"build"`
+	Local   string            `yaml:"local"`
 	Port    int               `yaml:"port"`
 	Health  string            `yaml:"health"`
 	Metrics string            `yaml:"metrics"`
 	Args    []string          `yaml:"args"`
 	Env     map[string]string `yaml:"env"`
 	Data    string            `yaml:"data"`
+
+	bridge versions.Component
 }
 
 // Source says where the part comes from, in the form --relay takes.
 func (o OutsidePart) Source() string {
+	if o.Local != "" {
+		return localPrefix + o.Local
+	}
 	if o.Build != "" {
 		return buildPrefix + o.Build
 	}
@@ -56,7 +67,7 @@ func (o OutsidePart) Source() string {
 }
 
 func isOutsideReference(raw string) bool {
-	return strings.HasPrefix(raw, imagePrefix) || strings.HasPrefix(raw, buildPrefix) ||
+	return strings.HasPrefix(raw, imagePrefix) || strings.HasPrefix(raw, buildPrefix) || strings.HasPrefix(raw, localPrefix) ||
 		strings.HasSuffix(raw, ".yaml") || strings.HasSuffix(raw, ".yml")
 }
 
@@ -74,9 +85,17 @@ func parseOutsidePart(raw string) (OutsidePart, error) {
 			}
 			part.Name = defaultPartName(filepath.Base(part.Build))
 		}
+	case strings.HasPrefix(raw, localPrefix):
+		part.Local = strings.TrimPrefix(raw, localPrefix)
+		part.Name = "local-relay"
 	default:
 		if part, err = readPartFile(raw); err != nil {
 			return OutsidePart{}, err
+		}
+	}
+	if part.Local != "" {
+		if part.Local, err = localAddress(part.Local); err != nil {
+			return OutsidePart{}, fmt.Errorf("%w %s: %w", ErrInvalidPart, raw, err)
 		}
 	}
 	if err := part.validate(); err != nil {
@@ -131,12 +150,38 @@ func resolveFolder(folder, base string) (string, error) {
 	return abs, nil
 }
 
+func localAddress(raw string) (string, error) {
+	host, port := "", raw
+	if strings.Contains(raw, ":") {
+		var err error
+		if host, port, err = net.SplitHostPort(raw); err != nil {
+			return "", fmt.Errorf("local %q is not a port or host:port", raw)
+		}
+	}
+	if n, err := strconv.ParseUint(port, 10, 16); err != nil || n == 0 {
+		return "", fmt.Errorf("local %q is not a port or host:port", raw)
+	}
+	return net.JoinHostPort(cmp.Or(host, "127.0.0.1"), port), nil
+}
+
+func (o OutsidePart) sources() int {
+	var n int
+	for _, source := range []string{o.Image, o.Build, o.Local} {
+		if source != "" {
+			n++
+		}
+	}
+	return n
+}
+
 func (o OutsidePart) validate() error {
 	switch {
 	case o.Role != RoleRelay:
 		return fmt.Errorf("role %q cannot be filled by your own part yet (valid: %s)", o.Role, RoleRelay)
-	case (o.Image == "") == (o.Build == ""):
-		return errors.New("give either an image or a folder to build")
+	case o.sources() != 1:
+		return errors.New("give one of image, build (a folder) or local (a port on this machine)")
+	case o.Local != "" && (o.Port != 0 || len(o.Args) > 0 || len(o.Env) > 0 || o.Data != ""):
+		return errors.New("a program on this machine is already running, so port, args, env and data cannot be set for it")
 	case strings.HasPrefix(o.Image, "-") || strings.ContainsAny(o.Image, " \t\n"):
 		return fmt.Errorf("%q is not an image", o.Image)
 	case !runIDPattern.MatchString(o.Name):
@@ -218,6 +263,9 @@ func (m *Manager) prepareOutsideParts(ctx context.Context, kc string, opts UpOpt
 }
 
 func (m *Manager) prepareOutsidePart(ctx context.Context, cluster string, part OutsidePart) (OutsidePart, versions.Component, error) {
+	if part.Local != "" {
+		return m.prepareLocalPart(ctx, cluster, part)
+	}
 	image, err := m.outsideImage(ctx, part)
 	if err != nil {
 		return OutsidePart{}, versions.Component{}, err
@@ -227,19 +275,53 @@ func (m *Manager) prepareOutsidePart(ctx context.Context, cluster string, part O
 			return OutsidePart{}, versions.Component{}, err
 		}
 	}
-	_, digest, _ := strings.Cut(image.ID, ":")
-	if len(digest) < outsideTagLength {
-		return OutsidePart{}, versions.Component{}, fmt.Errorf("docker gave no usable id for %s: %q", part.Source(), image.ID)
-	}
-	// WHY: the tag names the exact content, so a node can never run an older build of the same name.
-	component := versions.Component{Repository: outsideImageRepo + part.Name, Tag: digest[:outsideTagLength]}
-	if _, err := m.runner.Run(ctx, "docker", "tag", image.ID, component.Image()); err != nil {
-		return OutsidePart{}, versions.Component{}, fmt.Errorf("tag image: %w", err)
-	}
-	if err := m.importImage(ctx, cluster, component.Image()); err != nil {
+	component, err := m.loadImage(ctx, cluster, outsideImageRepo+part.Name, image.ID)
+	if err != nil {
 		return OutsidePart{}, versions.Component{}, err
 	}
 	return part, component, nil
+}
+
+func (m *Manager) prepareLocalPart(ctx context.Context, cluster string, part OutsidePart) (OutsidePart, versions.Component, error) {
+	if err := checkProgram(ctx, part); err != nil {
+		return OutsidePart{}, versions.Component{}, err
+	}
+	dir, err := os.MkdirTemp("", "area21-bridge-*")
+	if err != nil {
+		return OutsidePart{}, versions.Component{}, fmt.Errorf("create bridge folder: %w", err)
+	}
+	defer os.RemoveAll(dir)
+	if err := bridge.WriteSource(dir); err != nil {
+		return OutsidePart{}, versions.Component{}, err
+	}
+	image, err := m.outsideImage(ctx, OutsidePart{Build: dir})
+	if err != nil {
+		return OutsidePart{}, versions.Component{}, fmt.Errorf("%w: bridge: %w", ErrLabFault, err)
+	}
+	if part.bridge, err = m.loadImage(ctx, cluster, bridgeImageRepo, image.ID); err != nil {
+		return OutsidePart{}, versions.Component{}, err
+	}
+	host, port, err := net.SplitHostPort(part.Local)
+	if err != nil {
+		return OutsidePart{}, versions.Component{}, err
+	}
+	return part, versions.Component{Repository: host, Tag: port}, nil
+}
+
+func (m *Manager) loadImage(ctx context.Context, cluster, repository, id string) (versions.Component, error) {
+	_, digest, _ := strings.Cut(id, ":")
+	if len(digest) < outsideTagLength {
+		return versions.Component{}, fmt.Errorf("docker gave no usable image id: %q", id)
+	}
+	// WHY: the tag names the exact content, so a node can never run an older build of the same name.
+	component := versions.Component{Repository: repository, Tag: digest[:outsideTagLength]}
+	if _, err := m.runner.Run(ctx, "docker", "tag", id, component.Image()); err != nil {
+		return versions.Component{}, fmt.Errorf("tag image: %w", err)
+	}
+	if err := m.importMissing(ctx, cluster, component.Image()); err != nil {
+		return versions.Component{}, err
+	}
+	return component, nil
 }
 
 func (m *Manager) outsideImage(ctx context.Context, part OutsidePart) (dockerImage, error) {
@@ -287,31 +369,54 @@ func (i dockerImage) onlyPort() (int, error) {
 	return port, nil
 }
 
-func (m *Manager) importImage(ctx context.Context, cluster, image string) error {
+func (m *Manager) importMissing(ctx context.Context, cluster, image string) error {
 	nodes, err := m.clusterNodes(ctx, cluster)
 	if err != nil {
 		return err
 	}
-	lacking, err := m.nodesLacking(ctx, nodes, image)
+	lacking, err := m.nodesLacking(ctx, nodes, image, "")
 	if err != nil || len(lacking) == 0 {
 		return err
 	}
+	return m.importTo(ctx, cluster, nodes, image, "")
+}
 
+// ImportImage loads a local Docker image into every node of a k3d cluster, replacing one of the same name.
+func (m *Manager) ImportImage(ctx context.Context, cluster, image string) error {
+	nodes, err := m.clusterNodes(ctx, cluster)
+	if err != nil {
+		return err
+	}
+	out, err := m.runner.Run(ctx, "docker", "image", "inspect", "--format", "{{.Id}}", image)
+	if err != nil {
+		return fmt.Errorf("inspect %s: %w", image, err)
+	}
+	return m.importTo(ctx, cluster, nodes, image, strings.TrimSpace(string(out)))
+}
+
+func (m *Manager) importTo(ctx context.Context, cluster string, nodes []string, image, id string) error {
 	// WHY: two k3d imports at once fail, or both report success and leave a node without the image, so they take turns and every node is asked.
 	unlock, err := lockImports(ctx, cluster)
 	if err != nil {
 		return err
 	}
 	defer unlock()
+	var failure error
 	for range importAttempts {
 		if _, err := m.runner.Run(ctx, "k3d", "image", "import", image, "-c", cluster); err != nil {
-			return fmt.Errorf("%w: import %s: %w", ErrLabFault, image, err)
+			if ctx.Err() != nil {
+				return fmt.Errorf("import %s: %w", image, err)
+			}
+			failure = fmt.Errorf("%w: import %s: %w", ErrLabFault, image, err)
+			continue
 		}
-		if lacking, err = m.nodesLacking(ctx, nodes, image); err != nil || len(lacking) == 0 {
+		lacking, err := m.nodesLacking(ctx, nodes, image, id)
+		if err != nil || len(lacking) == 0 {
 			return err
 		}
+		failure = fmt.Errorf("%w: %s was imported %d times but its nodes do not all have it: %s", ErrLabFault, image, importAttempts, strings.Join(lacking, ", "))
 	}
-	return fmt.Errorf("%w: %s was imported %d times but is not on %s", ErrLabFault, image, importAttempts, strings.Join(lacking, ", "))
+	return failure
 }
 
 func (m *Manager) clusterNodes(ctx context.Context, cluster string) ([]string, error) {
@@ -339,8 +444,8 @@ func (m *Manager) clusterNodes(ctx context.Context, cluster string) ([]string, e
 	return nodes, nil
 }
 
-func (m *Manager) nodesLacking(ctx context.Context, nodes []string, image string) ([]string, error) {
-	ref := "docker.io/" + image
+func (m *Manager) nodesLacking(ctx context.Context, nodes []string, image, id string) ([]string, error) {
+	ref := nodeReference(image)
 	var lacking []string
 	for _, node := range nodes {
 		out, err := m.runner.Run(ctx, "docker", "exec", node, "ctr", "-n", "k8s.io", "images", "ls", "-q", "name=="+ref)
@@ -349,9 +454,48 @@ func (m *Manager) nodesLacking(ctx context.Context, nodes []string, image string
 		}
 		if strings.TrimSpace(string(out)) != ref {
 			lacking = append(lacking, node)
+			continue
+		}
+		if id == "" {
+			continue
+		}
+		same, err := m.nodeHolds(ctx, node, ref, id)
+		if err != nil {
+			return nil, err
+		}
+		if !same {
+			lacking = append(lacking, node)
 		}
 	}
 	return lacking, nil
+}
+
+// WHY: docker's id is the manifest digest with the containerd image store and the config digest without it https://docs.docker.com/engine/storage/containerd/
+func (m *Manager) nodeHolds(ctx context.Context, node, ref, id string) (bool, error) {
+	manifest, err := m.runner.Run(ctx, "docker", "exec", node, "ctr", "-n", "k8s.io", "images", "ls", "name=="+ref)
+	if err != nil {
+		return false, fmt.Errorf("list images of node %s: %w", node, err)
+	}
+	if slices.Contains(strings.Fields(string(manifest)), id) {
+		return true, nil
+	}
+	config, err := m.runner.Run(ctx, "docker", "exec", node, "crictl", "inspecti", "-o", "go-template", "--template", "{{.status.id}}", ref)
+	if err != nil {
+		return false, fmt.Errorf("inspect %s on node %s: %w", ref, node, err)
+	}
+	return strings.TrimSpace(string(config)) == id, nil
+}
+
+// WHY: nodes store the full name, and docker leaves its own registry out of it https://pkg.go.dev/github.com/distribution/reference#ParseNormalizedNamed
+func nodeReference(image string) string {
+	host, _, hasPath := strings.Cut(image, "/")
+	switch {
+	case !hasPath:
+		return "docker.io/library/" + image
+	case strings.ContainsAny(host, ".:") || host == "localhost":
+		return image
+	}
+	return "docker.io/" + image
 }
 
 func (o OutsidePart) readiness() string {
@@ -362,6 +506,9 @@ func (o OutsidePart) readiness() string {
 }
 
 func (o OutsidePart) chartValues() ([]byte, error) {
+	if o.Local != "" {
+		return json.Marshal(map[string]any{"name": o.Name, "port": bridge.ClientPort, "metrics": o.Metrics, "tunnel": bridge.TunnelPort})
+	}
 	return json.Marshal(map[string]any{
 		"name": o.Name, "port": o.Port, "health": o.Health, "metrics": o.Metrics, "args": o.Args, "env": o.Env, "data": o.Data,
 	})

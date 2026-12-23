@@ -15,7 +15,7 @@ strfry:
 khatru:
   requireAuth: false
 
-# A relay area21 does not ship: name, port, health, metrics, args, env, data.
+# A relay area21 does not ship: name, port, health, metrics, args, env, data, tunnel.
 outside: {}
 
 ingress:

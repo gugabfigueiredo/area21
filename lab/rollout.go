@@ -1,6 +1,7 @@
 package lab
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -15,6 +16,10 @@ const (
 	imagePullGrace      = 30 * time.Second
 	minCrashRestarts    = 2
 	minStartupTime      = time.Minute
+
+	crashLoop    = "CrashLoopBackOff"
+	cannotCreate = "CreateContainerError"
+	noCommand    = "no command specified"
 )
 
 var (
@@ -30,6 +35,7 @@ type podFailure struct {
 	container string
 	reason    string
 	message   string
+	exit      string
 }
 
 func (f podFailure) isImagePull() bool { return slices.Contains(imagePullFailures, f.reason) }
@@ -69,7 +75,7 @@ func (m *Manager) installRelease(ctx context.Context, kc, ns, release string, he
 }
 
 func (m *Manager) watchRollout(ctx context.Context, done <-chan struct{}, kc, ns, release string) error {
-	var pullFailingSince time.Time
+	var failingSince time.Time
 	var refused bool
 	for {
 		select {
@@ -81,18 +87,24 @@ func (m *Manager) watchRollout(ctx context.Context, done <-chan struct{}, kc, ns
 		}
 		failure, found := m.findPodFailure(ctx, kc, ns, release)
 		if !found {
-			pullFailingSince = time.Time{}
+			failingSince = time.Time{}
 			continue
 		}
-		if !failure.isImagePull() {
-			return fmt.Errorf("%s keeps crashing: %s", release, m.lastLogLine(ctx, kc, ns, failure))
+		if failure.reason == crashLoop {
+			return fmt.Errorf("%s keeps crashing: %s", release, m.crashReason(ctx, kc, ns, failure))
 		}
-		if pullFailingSince.IsZero() {
-			pullFailingSince = time.Now()
+		if failingSince.IsZero() {
+			failingSince = time.Now()
 		}
 		// WHY: the kubelet alternates between the registry's own error and a back-off message without it.
 		refused = refused || failure.isImageRefused()
-		if time.Since(pullFailingSince) >= imagePullGrace {
+		if time.Since(failingSince) >= imagePullGrace {
+			if failure.reason == cannotCreate {
+				return fmt.Errorf("%s cannot be started: %s", release, failure.message)
+			}
+			if failure.reason == "ErrImageNeverPull" {
+				return fmt.Errorf("%w: the %s image is gone from its node", ErrLabFault, release)
+			}
 			if !refused {
 				return fmt.Errorf("%w: the registry for the %s image is unavailable (%s)", ErrLabFault, release, failure.reason)
 			}
@@ -108,8 +120,8 @@ func (m *Manager) findPodFailure(ctx context.Context, kc, ns, release string) (p
 	}
 	for _, pod := range pods {
 		for _, c := range slices.Concat(pod.Status.Init, pod.Status.Main) {
-			f := podFailure{pod: pod.Metadata.Name, container: c.Name, reason: c.State.Waiting.Reason, message: c.State.Waiting.Message}
-			if f.isImagePull() || (f.reason == "CrashLoopBackOff" && c.RestartCount >= minCrashRestarts) {
+			f := podFailure{pod: pod.Metadata.Name, container: c.Name, reason: c.State.Waiting.Reason, message: c.State.Waiting.Message, exit: c.LastState.Terminated.Message}
+			if f.isImagePull() || (f.reason == cannotCreate && strings.Contains(f.message, noCommand)) || (f.reason == crashLoop && c.RestartCount >= minCrashRestarts) {
 				return f, true
 			}
 		}
@@ -190,6 +202,11 @@ type containerStatus struct {
 			StartedAt time.Time `json:"startedAt"`
 		} `json:"running"`
 	} `json:"state"`
+	LastState struct {
+		Terminated struct {
+			Message string `json:"message"`
+		} `json:"terminated"`
+	} `json:"lastState"`
 }
 
 type releasePod struct {
@@ -227,10 +244,10 @@ func (p releasePod) currentContainers() []containerStatus {
 	return p.Status.Main
 }
 
-func (m *Manager) lastLogLine(ctx context.Context, kc, ns string, f podFailure) string {
+func (m *Manager) crashReason(ctx context.Context, kc, ns string, f podFailure) string {
 	out, err := m.runner.Run(ctx, "kubectl", m.kubectlArgs(kc, "logs", "-n", ns, f.pod, "-c", f.container, "--previous", "--tail=20")...)
 	if err != nil {
-		return "its log could not be read"
+		return cmp.Or(strings.TrimSpace(f.exit), "its log could not be read")
 	}
 	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
 	for _, line := range slices.Backward(lines) {
@@ -238,5 +255,5 @@ func (m *Manager) lastLogLine(ctx context.Context, kc, ns string, f podFailure) 
 			return line
 		}
 	}
-	return "it logged nothing"
+	return cmp.Or(strings.TrimSpace(f.exit), "it logged nothing")
 }

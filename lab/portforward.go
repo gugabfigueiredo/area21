@@ -35,6 +35,7 @@ type pfProc struct {
 	cmd    *exec.Cmd
 	cancel context.CancelFunc
 	done   chan struct{}
+	port   int
 }
 
 // NewPortForwarder constructs a PortForwarder bound to an isolated kubeconfig and namespace.
@@ -89,7 +90,7 @@ func (p *PortForwarder) Forward(ctx context.Context, svc string, remotePort int)
 
 	select {
 	case port := <-portCh:
-		proc := &pfProc{cmd: cmd, cancel: cancel, done: done}
+		proc := &pfProc{cmd: cmd, cancel: cancel, done: done, port: port}
 		p.mu.Lock()
 		if p.closed {
 			p.mu.Unlock()
@@ -115,6 +116,17 @@ func (p *PortForwarder) Forward(ctx context.Context, svc string, remotePort int)
 		<-done
 		return 0, fmt.Errorf("port-forward %s:%d timed out: %w", svc, remotePort, waitCtx.Err())
 	}
+}
+
+func (p *PortForwarder) ended(port int) <-chan struct{} {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, proc := range p.procs {
+		if proc.port == port {
+			return proc.done
+		}
+	}
+	return nil
 }
 
 // Close stops all active port-forward subprocesses and waits for them to exit.

@@ -12,3 +12,8 @@ spec:
     - name: ws
       port: {{ .Values.servicePort }}
       targetPort: ws
+    {{- with .Values.outside.tunnel }}
+    - name: tunnel
+      port: {{ . }}
+      targetPort: tunnel
+    {{- end }}

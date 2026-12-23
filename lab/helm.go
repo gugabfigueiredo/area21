@@ -241,6 +241,10 @@ func (m *Manager) installRelay(ctx context.Context, kc, ns, runID, chartRoot str
 	if !ok {
 		return fmt.Errorf("install nostr-relay: component %q missing from manifest", compKey)
 	}
+	local := opts.Parts.local()
+	if local != nil {
+		comp = local.bridge
+	}
 	args := m.helmArgs(kc, ns, "nostr-relay", filepath.Join(chartRoot, "charts", "nostr-relay"),
 		"--set-string", "variant="+string(opts.Relay),
 		"--set-string", "runID="+runID,
@@ -257,15 +261,24 @@ func (m *Manager) installRelay(ctx context.Context, kc, ns, runID, chartRoot str
 		args = append(args, "--set-string", "image.pullPolicy=Never", "--set-json", "outside="+string(values))
 	}
 	err := m.installRelease(ctx, kc, ns, "nostr-relay", args)
-	for _, part := range opts.Parts.Outside() {
-		if err != nil && !errors.Is(err, ErrLabFault) && m.runsUnready(ctx, kc, ns, "nostr-relay") {
-			err = fmt.Errorf("%s runs, but never answered on %s: %w", part.Name, part.readiness(), err)
+	if local != nil {
+		if err == nil {
+			opts.link.tunnel, err = openTunnel(ctx, local.Local, func() forwarder { return m.forwarder(kc, ns) })
+		}
+		if err != nil && !errors.Is(err, ErrLabFault) && ctx.Err() == nil {
+			err = fmt.Errorf("%w: bridge to %s: %w", ErrLabFault, local.Local, err)
 		}
 	}
-	if err != nil {
-		return fmt.Errorf("helm install nostr-relay: %w", err)
+	if err == nil {
+		return nil
 	}
-	return nil
+	for _, part := range opts.Parts.Outside() {
+		if !errors.Is(err, ErrLabFault) && m.runsUnready(ctx, kc, ns, "nostr-relay") {
+			err = fmt.Errorf("%s runs, but never answered on %s: %w", part.Name, part.readiness(), err)
+		}
+		return fmt.Errorf("start %s: %w", part.Name, err)
+	}
+	return fmt.Errorf("helm install nostr-relay: %w", err)
 }
 
 func (m *Manager) helmArgs(kc, ns, release, chartPath string, extra ...string) []string {

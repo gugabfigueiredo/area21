@@ -63,6 +63,8 @@ type UpOptions struct {
 	PortForward   bool
 	Manifest      versions.Manifest
 	ChartsFS      fs.FS
+
+	link *localLink
 }
 
 // DownOptions configures teardown guards for a namespace deletion.
@@ -118,11 +120,16 @@ type Env struct {
 	Persistent  bool
 
 	forwarder *PortForwarder
+	link      *localLink
 }
 
-// Close terminates any active local port-forwards associated with the environment.
+// Close ends the local port-forwards and the connection to a program on this machine.
 func (e *Env) Close() error {
-	if e == nil || e.forwarder == nil {
+	if e == nil {
+		return nil
+	}
+	e.link.close()
+	if e.forwarder == nil {
 		return nil
 	}
 	return e.forwarder.Close()
@@ -138,9 +145,10 @@ type NamespaceInfo struct {
 
 // Manager creates, inspects, deploys into, and deletes area21 Kubernetes namespaces.
 type Manager struct {
-	runner Runner
-	opts   Options
-	reach  func(ctx context.Context, kc, ns, svc string, port int) (baseURL string, done func(), err error)
+	runner    Runner
+	opts      Options
+	reach     func(ctx context.Context, kc, ns, svc string, port int) (baseURL string, done func(), err error)
+	forwarder func(kc, ns string) forwarder
 }
 
 // NewManager constructs a Manager with default exec runner, UTC clock, and random ID generator.
@@ -156,6 +164,7 @@ func NewManager(runner Runner, opts Options) *Manager {
 	}
 	m := &Manager{runner: runner, opts: opts}
 	m.reach = m.forwardHTTP
+	m.forwarder = func(kc, ns string) forwarder { return NewPortForwarder(kc, m.opts.Context, ns) }
 	return m
 }
 
@@ -183,6 +192,9 @@ func (m *Manager) Up(ctx context.Context, opts UpOptions) (Env, error) {
 		return Env{}, fmt.Errorf("%w: %q is reserved for the observability stack", ErrInvalidRunID, runID)
 	}
 
+	if local := opts.Parts.local(); local != nil && opts.Persistent {
+		return Env{}, fmt.Errorf("%w: %s runs on this machine, so its lab cannot be persistent", ErrInvalidPart, local.Name)
+	}
 	if opts, err = m.prepareOutsideParts(ctx, kc, opts); err != nil {
 		return Env{}, err
 	}
@@ -196,8 +208,12 @@ func (m *Manager) Up(ctx context.Context, opts UpOptions) (Env, error) {
 		return Env{}, fmt.Errorf("create namespace %s: %w", ns, err)
 	}
 
+	if opts.Parts.local() != nil {
+		opts.link = &localLink{}
+	}
 	creds, err := m.deployParts(ctx, kc, ns, runID, opts)
 	if err != nil {
+		opts.link.close()
 		var deployErr *DeployError
 		if errors.As(err, &deployErr) {
 			deployErr.Manifest = opts.Manifest
@@ -218,6 +234,7 @@ func (m *Manager) Up(ctx context.Context, opts UpOptions) (Env, error) {
 		Credentials: creds,
 		CreatedAt:   m.opts.Now(),
 		Persistent:  opts.Persistent,
+		link:        opts.link,
 	}
 	if opts.Parts.Has(RoleRelay) {
 		env.Endpoints.NostrRelayIngress = fmt.Sprintf("ws://relay-%s.localhost:21080", runID)
@@ -397,6 +414,9 @@ func (m *Manager) startPortForwards(ctx context.Context, kc, ns string, env *Env
 		relayPort, err := pf.Forward(ctx, "nostr-relay", 7777)
 		if err != nil {
 			return err
+		}
+		if env.link != nil && env.link.tunnel != nil {
+			env.link.tunnel.checks = pf.ended(relayPort)
 		}
 		env.Endpoints.NostrRelayWS = fmt.Sprintf("ws://127.0.0.1:%d", relayPort)
 		env.Endpoints.NostrRelayHTTP = fmt.Sprintf("http://127.0.0.1:%d", relayPort)
