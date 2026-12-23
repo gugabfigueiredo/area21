@@ -1,0 +1,167 @@
+{
+  "uid": "area21-bitcoind",
+  "title": "area21 — Bitcoin Core (L1 Provable Metrics)",
+  "description": "Provable functional verification of Bitcoin Core regtest: RPC mining, -txindex=1 sync, descriptor wallet balance, mempool, and cryptographic ZMQ rawblock header verification.",
+  "tags": ["area21", "bitcoin"],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "5s",
+  "editable": true,
+  "time": { "from": "now-30m", "to": "now" },
+  "links": [
+    { "title": "Roadmap & Scorecard", "url": "/d/area21-roadmap", "type": "link", "icon": "dashboard", "keepTime": true, "includeVars": true },
+    { "title": "Bitcoin Core", "url": "/d/area21-bitcoind", "type": "link", "icon": "bolt", "keepTime": true, "includeVars": true },
+    { "title": "Lightning (CLN / LND)", "url": "/d/area21-lightning", "type": "link", "icon": "bolt", "keepTime": true, "includeVars": true },
+    { "title": "Nostr Relays", "url": "/d/area21-nostr", "type": "link", "icon": "cloud", "keepTime": true, "includeVars": true }
+  ],
+  "templating": {
+    "list": [
+      {
+        "name": "target",
+        "label": "Target",
+        "type": "query",
+        "datasource": { "type": "prometheus", "uid": "prometheus" },
+        "query": "label_values(area21_contract_status, target)",
+        "refresh": 2,
+        "sort": 1,
+        "multi": false,
+        "includeAll": false,
+        "current": { "selected": true, "text": "baseline", "value": "baseline" }
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Verified Block Height",
+      "gridPos": { "h": 4, "w": 4, "x": 0, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [{ "refId": "A", "expr": "area21_bitcoind_block_height{target=\"$target\"}", "instant": true }],
+      "options": { "colorMode": "value", "graphMode": "area", "reduceOptions": { "calcs": ["lastNotNull"] } },
+      "fieldConfig": { "defaults": { "decimals": 0 } }
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "-txindex=1 Synced",
+      "gridPos": { "h": 4, "w": 4, "x": 4, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [{ "refId": "A", "expr": "area21_bitcoind_txindex_synced{target=\"$target\"}", "instant": true }],
+      "options": { "colorMode": "background", "graphMode": "none", "reduceOptions": { "calcs": ["lastNotNull"] } },
+      "fieldConfig": {
+        "defaults": {
+          "mappings": [{ "type": "value", "options": { "0": { "text": "NOT SYNCED", "color": "red", "index": 0 }, "1": { "text": "SYNCED", "color": "green", "index": 1 } } }]
+        }
+      }
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "ZMQ rawblock Hash Proof",
+      "gridPos": { "h": 4, "w": 4, "x": 8, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [{ "refId": "A", "expr": "area21_bitcoind_zmq_verified{target=\"$target\"}", "instant": true }],
+      "options": { "colorMode": "background", "graphMode": "none", "reduceOptions": { "calcs": ["lastNotNull"] } },
+      "fieldConfig": {
+        "defaults": {
+          "mappings": [{ "type": "value", "options": { "0": { "text": "UNVERIFIED", "color": "red", "index": 0 }, "1": { "text": "VERIFIED", "color": "green", "index": 1 } } }]
+        }
+      }
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "Wallet Balance",
+      "gridPos": { "h": 4, "w": 4, "x": 12, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [{ "refId": "A", "expr": "area21_bitcoind_wallet_balance_btc{target=\"$target\"}", "instant": true }],
+      "options": { "colorMode": "value", "graphMode": "none", "reduceOptions": { "calcs": ["lastNotNull"] } },
+      "fieldConfig": { "defaults": { "unit": "BTC", "decimals": 2 } }
+    },
+    {
+      "id": 5,
+      "type": "stat",
+      "title": "ZMQ Delivery Latency",
+      "gridPos": { "h": 4, "w": 4, "x": 16, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [{ "refId": "A", "expr": "area21_bitcoind_zmq_block_delivery_seconds{target=\"$target\"}", "instant": true }],
+      "options": { "colorMode": "value", "graphMode": "area", "reduceOptions": { "calcs": ["lastNotNull"] } },
+      "fieldConfig": { "defaults": { "unit": "s", "decimals": 3 } }
+    },
+    {
+      "id": 6,
+      "type": "stat",
+      "title": "Mempool Transactions",
+      "gridPos": { "h": 4, "w": 4, "x": 20, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [{ "refId": "A", "expr": "area21_bitcoind_mempool_tx_count{target=\"$target\"}", "instant": true }],
+      "options": { "colorMode": "value", "graphMode": "none", "reduceOptions": { "calcs": ["lastNotNull"] } },
+      "fieldConfig": { "defaults": { "decimals": 0 } }
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "Block Mining & ZMQ rawblock Delivery Latency (s)",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 4 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        { "refId": "A", "expr": "area21_bitcoind_mine_latency_seconds{target=\"$target\"}", "legendFormat": "RPC generatetoaddress" },
+        { "refId": "B", "expr": "area21_bitcoind_zmq_block_delivery_seconds{target=\"$target\"}", "legendFormat": "ZMQ rawblock delivery" }
+      ],
+      "fieldConfig": { "defaults": { "unit": "s" } }
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "Verified Block Height & ZMQ rawblock Payload (bytes)",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 4 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        { "refId": "A", "expr": "area21_bitcoind_block_height{target=\"$target\"}", "legendFormat": "block height" },
+        { "refId": "B", "expr": "area21_bitcoind_zmq_block_bytes{target=\"$target\"}", "legendFormat": "rawblock bytes" }
+      ]
+    },
+    {
+      "id": 9,
+      "type": "table",
+      "title": "Bitcoin L1, Indexer & Reorg Contracts",
+      "gridPos": { "h": 8, "w": 24, "x": 0, "y": 12 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        { "refId": "A", "expr": "area21_contract_status{target=\"$target\", seam=~\"bitcoind|indexer|signet|chaos\"}", "instant": true, "format": "table" },
+        { "refId": "B", "expr": "area21_contract_duration_seconds{target=\"$target\", seam=~\"bitcoind|indexer|signet|chaos\"}", "instant": true, "format": "table" }
+      ],
+      "transformations": [
+        { "id": "merge", "options": {} },
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": { "Time": true, "__name__": true, "instance": true, "job": true, "exported_job": true, "target": true },
+            "renameByName": { "milestone": "Milestone", "seam": "Seam", "check": "Check", "variant": "Variant", "Value #A": "Status", "Value #B": "Duration (s)" }
+          }
+        },
+        {
+          "id": "sortBy",
+          "options": { "sort": [{ "field": "Milestone", "desc": false }, { "field": "Seam", "desc": false }, { "field": "Check", "desc": false }] }
+        }
+      ],
+      "fieldConfig": {
+        "overrides": [
+          {
+            "matcher": { "id": "byName", "options": "Status" },
+            "properties": [
+              { "id": "custom.cellOptions", "value": { "type": "color-background" } },
+              {
+                "id": "mappings",
+                "value": [{ "type": "value", "options": { "-1": { "text": "PLANNED", "color": "semi-dark-blue", "index": 0 }, "0": { "text": "FAIL", "color": "red", "index": 1 }, "1": { "text": "PASS", "color": "green", "index": 2 } } }]
+              }
+            ]
+          },
+          { "matcher": { "id": "byName", "options": "Duration (s)" }, "properties": [{ "id": "unit", "value": "s" }, { "id": "decimals", "value": 3 }] }
+        ]
+      }
+    }
+  ]
+}

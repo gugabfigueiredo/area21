@@ -3,7 +3,11 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -140,6 +144,30 @@ func TestRun(t *testing.T) {
 			expectedError: errors.New(`namespace is not managed by area21: "kube-system" must match a21-<run-id>`),
 		},
 		{
+			name:           "obs status when not installed - should report installed=false",
+			args:           []string{"obs", "status", "--kubeconfig", area21KC},
+			runner:         &labRunnerStub{},
+			expectedOutput: "namespace=a21-observability installed=false\n",
+			expectedRunCalled: []string{
+				"kubectl --kubeconfig " + area21KC + " get namespace a21-observability -o json --ignore-not-found=true",
+			},
+		},
+		{
+			name: "obs down - should uninstall helm release before deleting namespace",
+			args: []string{"obs", "down", "--kubeconfig", area21KC},
+			runner: &labRunnerStub{
+				outputs: map[string][]byte{
+					"kubectl --kubeconfig " + area21KC + " get namespace a21-observability -o json --ignore-not-found=true": []byte(`{"metadata":{"name":"a21-observability","labels":{"app.kubernetes.io/managed-by":"area21","area21.dev/ephemeral":"false"}}}`),
+				},
+			},
+			expectedOutput: "deleted a21-observability\n",
+			expectedRunCalled: []string{
+				"helm uninstall observability --kubeconfig " + area21KC + " --namespace a21-observability --ignore-not-found",
+				"kubectl --kubeconfig " + area21KC + " get namespace a21-observability -o json --ignore-not-found=true",
+				"kubectl --kubeconfig " + area21KC + " delete namespace a21-observability --ignore-not-found=true --wait=true",
+			},
+		},
+		{
 			name: "down with valid managed namespace - should inspect and delete using isolated kubeconfig",
 			args: []string{"down", "--kubeconfig", area21KC, "a21-demo1"},
 			runner: &labRunnerStub{
@@ -219,4 +247,102 @@ func (r *labRunnerStub) RunInput(ctx context.Context, stdin []byte, name string,
 	key := name + " " + strings.Join(args, " ")
 	r.RunCalledWith = append(r.RunCalledWith, key)
 	return r.outputs[key], nil
+}
+
+func TestRunVerify_DeployFailure(t *testing.T) {
+	tmp := t.TempDir()
+	kc := filepath.Join(tmp, "area21.yaml")
+	raw, err := os.ReadFile("../../versions.yaml")
+	require.NoError(t, err)
+	edited := filepath.Join(tmp, "versions.yaml")
+	require.NoError(t, os.WriteFile(edited, bytes.Replace(raw, []byte(`tag: "1.0.4"`), []byte(`tag: "1.0.5"`), 1), 0o600))
+
+	tt := []struct {
+		name           string
+		args           []string
+		cancelled      bool
+		expectedTarget string
+		expectedChecks []string
+	}{
+		{
+			name:           "overridden relay never becomes ready - should publish FAIL for every contract of the run",
+			args:           []string{"--override", "strfry=1.0.5"},
+			expectedTarget: "override:strfry=1.0.5",
+			expectedChecks: []string{"nip11-info 0", "nip01-roundtrip 0", "traefik-relay-route 0"},
+		},
+		{
+			name:           "manifest file with another relay version - should not publish under baseline",
+			args:           []string{"--file", edited},
+			expectedTarget: "override:strfry=1.0.5",
+			expectedChecks: []string{"nip11-info 0", "nip01-roundtrip 0", "traefik-relay-route 0"},
+		},
+		{
+			name:      "run interrupted by the user - should publish nothing",
+			cancelled: true,
+		},
+	}
+
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+
+			var target string
+			var checks []string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodPut {
+					return
+				}
+				labels := strings.Split(r.URL.Path, "/")
+				for i, l := range labels {
+					switch l {
+					case "target@base64":
+						target = decodeLabel(t, labels[i+1])
+					case "check@base64":
+						body, _ := io.ReadAll(r.Body)
+						_, status, _ := strings.Cut(string(body), "\narea21_contract_status ")
+						checks = append(checks, decodeLabel(t, labels[i+1])+" "+strings.SplitN(status, "\n", 2)[0])
+					}
+				}
+			}))
+			defer srv.Close()
+
+			runner := &failingHelmStub{onHelm: func() {
+				if tc.cancelled {
+					cancel()
+				}
+			}}
+			args := append([]string{"verify", "--profile", "nostr", "--check-ingress", "--kubeconfig", kc, "--pushgateway", srv.URL}, tc.args...)
+			var stdout, stderr bytes.Buffer
+			err := run(ctx, args, &stdout, &stderr, deps{labRun: runner, newID: func() (string, error) { return "demo1", nil }})
+
+			require.ErrorContains(t, err, "helm install nostr-relay: context deadline exceeded")
+			assert.Equal(t, tc.expectedTarget, target)
+			assert.Equal(t, tc.expectedChecks, checks)
+		})
+	}
+}
+
+func decodeLabel(t *testing.T, raw string) string {
+	t.Helper()
+	v, err := base64.RawURLEncoding.DecodeString(raw)
+	require.NoError(t, err)
+	return string(v)
+}
+
+type failingHelmStub struct {
+	lab.Runner
+	onHelm func()
+}
+
+func (r *failingHelmStub) Run(_ context.Context, name string, _ ...string) ([]byte, error) {
+	if name == "helm" {
+		r.onHelm()
+		return nil, errors.New("context deadline exceeded")
+	}
+	return nil, nil
+}
+
+func (r *failingHelmStub) RunInput(context.Context, []byte, string, ...string) ([]byte, error) {
+	return nil, nil
 }

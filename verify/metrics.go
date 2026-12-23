@@ -1,0 +1,443 @@
+package verify
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/gugabfigueiredo/area21/versions"
+)
+
+const (
+	StatusPlanned = -1
+	StatusFail    = 0
+	StatusPass    = 1
+
+	pushJobName          = "area21_contracts"
+	componentPushJobName = "area21_components"
+	defaultMetricsTarget = "baseline"
+	maxPushResponseBytes = 64 << 10
+)
+
+// MetricSample records a single provable component metric emitted by a verification check.
+type MetricSample struct {
+	Component string
+	Variant   string
+	Name      string
+	Help      string
+	Labels    map[string]string
+	Value     float64
+}
+
+// PushConfig configures pushing contract status metrics to a Prometheus Pushgateway.
+type PushConfig struct {
+	BaseURL    string
+	HostHeader string
+	HTTPClient *http.Client
+	Now        func() time.Time
+}
+
+type contractKey struct {
+	Target    string
+	Milestone string
+	Seam      string
+	Check     string
+	Variant   string
+}
+
+// TargetLabel formats overrides into a stable Prometheus target label ("baseline" or "override:k=v,...").
+func TargetLabel(overrides map[string]string) string {
+	if len(overrides) == 0 {
+		return defaultMetricsTarget
+	}
+	keys := make([]string, 0, len(overrides))
+	for k := range overrides {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	parts := make([]string, 0, len(keys))
+	for _, k := range keys {
+		parts = append(parts, k+"="+overrides[k])
+	}
+	return "override:" + strings.Join(parts, ",")
+}
+
+// TargetFor labels a run by how the images in m differ from the pinned ones in base.
+func TargetFor(base, m versions.Manifest) string {
+	changed := make(map[string]string)
+	for name, c := range m.Components {
+		pinned := base.Components[name]
+		if c.Image() == pinned.Image() {
+			continue
+		}
+		changed[name] = c.Image()
+		if c.Repository == pinned.Repository && c.Digest == pinned.Digest {
+			changed[name] = c.Tag
+		}
+	}
+	return TargetLabel(changed)
+}
+
+// PushgatewayReady reports whether the configured Pushgateway responds HTTP 200 on /-/ready.
+func PushgatewayReady(ctx context.Context, cfg PushConfig) bool {
+	if strings.TrimSpace(cfg.BaseURL) == "" {
+		return false
+	}
+	client := cfg.client(2 * time.Second)
+	url := strings.TrimRight(cfg.BaseURL, "/") + "/-/ready"
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return false
+	}
+	if cfg.HostHeader != "" {
+		req.Host = cfg.HostHeader
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxPushResponseBytes))
+	return resp.StatusCode/100 == 2
+}
+
+// SeedCatalog pushes PLANNED (-1) status metrics for catalog contracts not yet present in Pushgateway.
+func SeedCatalog(ctx context.Context, cfg PushConfig, target string, reset bool) (int, error) {
+	if strings.TrimSpace(cfg.BaseURL) == "" {
+		return 0, fmt.Errorf("pushgateway url is required")
+	}
+	if strings.TrimSpace(target) == "" {
+		target = defaultMetricsTarget
+	}
+
+	var existing map[contractKey]struct{}
+	if !reset {
+		var err error
+		existing, err = listExistingContracts(ctx, cfg)
+		if err != nil {
+			return 0, err
+		}
+	}
+
+	seeded := 0
+	for _, c := range Catalog() {
+		key := contractKey{Target: target, Milestone: c.Milestone, Seam: c.Seam, Check: c.Check, Variant: c.Variant}
+		if _, ok := existing[key]; ok {
+			continue
+		}
+		if err := pushContractMetric(ctx, cfg, key, StatusPlanned, 0, 0); err != nil {
+			return seeded, err
+		}
+		seeded++
+	}
+	return seeded, nil
+}
+
+// PublishResults pushes PASS/FAIL metrics for each Result to Pushgateway under target.
+func PublishResults(ctx context.Context, cfg PushConfig, target string, results []Result) error {
+	if strings.TrimSpace(cfg.BaseURL) == "" {
+		return fmt.Errorf("pushgateway url is required")
+	}
+	if strings.TrimSpace(target) == "" {
+		target = defaultMetricsTarget
+	}
+	nowFn := cfg.Now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	ts := nowFn().UTC().Unix()
+
+	for _, r := range results {
+		ms := r.Milestone
+		if ms == "" {
+			ms = MilestoneFor(r.Seam, r.Check)
+		}
+		status := StatusFail
+		if r.Passed {
+			status = StatusPass
+		}
+		key := contractKey{
+			Target:    target,
+			Milestone: ms,
+			Seam:      r.Seam,
+			Check:     r.Check,
+			Variant:   r.Variant,
+		}
+		if err := pushContractMetric(ctx, cfg, key, status, r.Duration.Seconds(), ts); err != nil {
+			return err
+		}
+	}
+	return publishComponentSamples(ctx, cfg, target, results)
+}
+
+type componentGroupKey struct {
+	Component string
+	Variant   string
+}
+
+func publishComponentSamples(ctx context.Context, cfg PushConfig, target string, results []Result) error {
+	grouped := make(map[componentGroupKey][]MetricSample)
+	var keys []componentGroupKey
+	for _, r := range results {
+		for _, s := range r.Metrics {
+			if s.Component == "" || s.Name == "" {
+				continue
+			}
+			variant := s.Variant
+			if variant == "" {
+				variant = "default"
+			}
+			gk := componentGroupKey{Component: s.Component, Variant: variant}
+			if _, exists := grouped[gk]; !exists {
+				keys = append(keys, gk)
+			}
+			grouped[gk] = append(grouped[gk], s)
+		}
+		// WHY: Pushgateway keeps a group until it is replaced, so a failed check must not leave the last good values up.
+		if gk, ok := componentGroupOf(r); ok && !r.Passed {
+			if _, exists := grouped[gk]; !exists {
+				keys = append(keys, gk)
+				grouped[gk] = nil
+			}
+		}
+	}
+	slices.SortFunc(keys, func(a, b componentGroupKey) int {
+		if a.Component != b.Component {
+			return strings.Compare(a.Component, b.Component)
+		}
+		return strings.Compare(a.Variant, b.Variant)
+	})
+	for _, gk := range keys {
+		if err := pushComponentGroup(ctx, cfg, target, gk, grouped[gk]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func componentGroupOf(r Result) (componentGroupKey, bool) {
+	switch r.Seam {
+	case "bitcoind":
+		return componentGroupKey{Component: "bitcoind", Variant: "regtest"}, true
+	case "bitcoind<->cln", "cln<->cln":
+		return componentGroupKey{Component: "lightning", Variant: "cln"}, true
+	case "nostr-relay", "ingress":
+		return componentGroupKey{Component: "nostr-relay", Variant: r.Variant}, true
+	default:
+		return componentGroupKey{}, false
+	}
+}
+
+func pushComponentGroup(ctx context.Context, cfg PushConfig, target string, gk componentGroupKey, samples []MetricSample) error {
+	url := fmt.Sprintf(
+		"%s/metrics/job/%s/target@base64/%s/component@base64/%s/variant@base64/%s",
+		strings.TrimRight(cfg.BaseURL, "/"),
+		componentPushJobName,
+		encodePushLabel(target),
+		encodePushLabel(gk.Component),
+		encodePushLabel(gk.Variant),
+	)
+
+	var body strings.Builder
+	byName := make(map[string][]MetricSample)
+	var names []string
+	for _, s := range samples {
+		if _, ok := byName[s.Name]; !ok {
+			names = append(names, s.Name)
+		}
+		byName[s.Name] = append(byName[s.Name], s)
+	}
+	slices.Sort(names)
+	for _, name := range names {
+		series := byName[name]
+		help := series[0].Help
+		if help == "" {
+			help = "area21 component verification metric."
+		}
+		// WHY: Pushgateway rejects duplicate (metric, labelset) lines in one payload; keep latest value.
+		dedup := make(map[string]MetricSample, len(series))
+		var labelKeys []string
+		for _, s := range series {
+			lk := formatPromLabels(s.Labels)
+			if _, ok := dedup[lk]; !ok {
+				labelKeys = append(labelKeys, lk)
+			}
+			dedup[lk] = s
+		}
+		slices.Sort(labelKeys)
+		fmt.Fprintf(&body, "# HELP %s %s\n# TYPE %s gauge\n", name, help, name)
+		for _, lk := range labelKeys {
+			fmt.Fprintf(&body, "%s%s %.6f\n", name, lk, dedup[lk].Value)
+		}
+	}
+
+	method := http.MethodPut
+	if len(samples) == 0 {
+		method = http.MethodDelete
+	}
+	req, err := http.NewRequestWithContext(ctx, method, url, strings.NewReader(body.String()))
+	if err != nil {
+		return fmt.Errorf("build component push request: %w", err)
+	}
+	req.Header.Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+	if cfg.HostHeader != "" {
+		req.Host = cfg.HostHeader
+	}
+	resp, err := cfg.client(10 * time.Second).Do(req)
+	if err != nil {
+		return fmt.Errorf("push component metrics %s/%s: %w", gk.Component, gk.Variant, err)
+	}
+	defer resp.Body.Close()
+
+	respBody, err := io.ReadAll(io.LimitReader(resp.Body, maxPushResponseBytes))
+	if err != nil {
+		return fmt.Errorf("read component push response: %w", err)
+	}
+	if resp.StatusCode/100 != 2 {
+		return fmt.Errorf("push component metrics %s/%s status %d: %s", gk.Component, gk.Variant, resp.StatusCode, bytes.TrimSpace(respBody))
+	}
+	return nil
+}
+
+func formatPromLabels(labels map[string]string) string {
+	if len(labels) == 0 {
+		return ""
+	}
+	keys := make([]string, 0, len(labels))
+	for k := range labels {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	parts := make([]string, 0, len(keys))
+	for _, k := range keys {
+		escaped := strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`).Replace(labels[k])
+		parts = append(parts, fmt.Sprintf(`%s="%s"`, k, escaped))
+	}
+	return "{" + strings.Join(parts, ",") + "}"
+}
+
+func (c PushConfig) client(defaultTimeout time.Duration) *http.Client {
+	if c.HTTPClient != nil {
+		return c.HTTPClient
+	}
+	return &http.Client{Timeout: defaultTimeout}
+}
+
+func pushContractMetric(ctx context.Context, cfg PushConfig, key contractKey, status int, durationSec float64, timestampSec int64) error {
+	url := fmt.Sprintf(
+		"%s/metrics/job/%s/target@base64/%s/milestone@base64/%s/seam@base64/%s/check@base64/%s",
+		strings.TrimRight(cfg.BaseURL, "/"),
+		pushJobName,
+		encodePushLabel(key.Target),
+		encodePushLabel(key.Milestone),
+		encodePushLabel(key.Seam),
+		encodePushLabel(key.Check),
+	)
+	if key.Variant != "" {
+		url += "/variant@base64/" + encodePushLabel(key.Variant)
+	}
+	body := fmt.Sprintf(
+		"# HELP area21_contract_status Latest contract verification status (1=pass, 0=fail, -1=planned).\n"+
+			"# TYPE area21_contract_status gauge\n"+
+			"area21_contract_status %d\n"+
+			"# HELP area21_contract_duration_seconds Duration of the latest contract verification check in seconds.\n"+
+			"# TYPE area21_contract_duration_seconds gauge\n"+
+			"area21_contract_duration_seconds %.6f\n"+
+			"# HELP area21_contract_last_run_timestamp_seconds Unix timestamp of the latest contract verification run.\n"+
+			"# TYPE area21_contract_last_run_timestamp_seconds gauge\n"+
+			"area21_contract_last_run_timestamp_seconds %d\n",
+		status,
+		durationSec,
+		timestampSec,
+	)
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, url, strings.NewReader(body))
+	if err != nil {
+		return fmt.Errorf("build pushgateway request: %w", err)
+	}
+	req.Header.Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+	if cfg.HostHeader != "" {
+		req.Host = cfg.HostHeader
+	}
+
+	resp, err := cfg.client(10 * time.Second).Do(req)
+	if err != nil {
+		return fmt.Errorf("push metric %s/%s: %w", key.Seam, key.Check, err)
+	}
+	defer resp.Body.Close()
+
+	respBody, err := io.ReadAll(io.LimitReader(resp.Body, maxPushResponseBytes))
+	if err != nil {
+		return fmt.Errorf("read pushgateway response: %w", err)
+	}
+	if resp.StatusCode/100 != 2 {
+		return fmt.Errorf("push metric %s/%s status %d: %s", key.Seam, key.Check, resp.StatusCode, bytes.TrimSpace(respBody))
+	}
+	return nil
+}
+
+func listExistingContracts(ctx context.Context, cfg PushConfig) (map[contractKey]struct{}, error) {
+	url := strings.TrimRight(cfg.BaseURL, "/") + "/api/v1/metrics"
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, fmt.Errorf("build pushgateway list request: %w", err)
+	}
+	if cfg.HostHeader != "" {
+		req.Host = cfg.HostHeader
+	}
+	resp, err := cfg.client(10 * time.Second).Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("list pushgateway metrics: %w", err)
+	}
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		return nil, fmt.Errorf("read pushgateway metrics: %w", err)
+	}
+	if resp.StatusCode/100 != 2 {
+		return nil, fmt.Errorf("list pushgateway metrics status %d: %s", resp.StatusCode, bytes.TrimSpace(body))
+	}
+
+	var payload struct {
+		Status string `json:"status"`
+		Data   []struct {
+			Labels map[string]string `json:"labels"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return nil, fmt.Errorf("decode pushgateway metrics: %w", err)
+	}
+
+	out := make(map[contractKey]struct{}, len(payload.Data))
+	for _, group := range payload.Data {
+		if group.Labels["job"] != pushJobName {
+			continue
+		}
+		key := contractKey{
+			Target:    group.Labels["target"],
+			Milestone: group.Labels["milestone"],
+			Seam:      group.Labels["seam"],
+			Check:     group.Labels["check"],
+			Variant:   group.Labels["variant"],
+		}
+		if key.Seam != "" && key.Check != "" {
+			out[key] = struct{}{}
+		}
+	}
+	return out, nil
+}
+
+func encodePushLabel(v string) string {
+	if v == "" {
+		return "="
+	}
+	return base64.RawURLEncoding.EncodeToString([]byte(v))
+}

@@ -1,0 +1,30 @@
+prometheus:
+  image:
+    repository: prom/prometheus
+    tag: "v3.2.1"
+    digest: ""
+    pullPolicy: IfNotPresent
+  retention: "7d"
+  ingress:
+    enabled: true
+    host: "prometheus.localhost"
+
+pushgateway:
+  image:
+    repository: prom/pushgateway
+    tag: "v1.11.0"
+    digest: ""
+    pullPolicy: IfNotPresent
+  ingress:
+    enabled: true
+    host: "pushgateway.localhost"
+
+grafana:
+  image:
+    repository: grafana/grafana
+    tag: "11.5.2"
+    digest: ""
+    pullPolicy: IfNotPresent
+  ingress:
+    enabled: true
+    host: "grafana.localhost"

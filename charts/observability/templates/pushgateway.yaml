@@ -1,0 +1,81 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: pushgateway
+  labels:
+    app.kubernetes.io/name: pushgateway
+    app.kubernetes.io/managed-by: area21
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: pushgateway
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: pushgateway
+        app.kubernetes.io/managed-by: area21
+    spec:
+      securityContext:
+        runAsUser: 65534
+        runAsGroup: 65534
+        fsGroup: 65534
+      containers:
+        - name: pushgateway
+          image: "{{ .Values.pushgateway.image.repository }}:{{ .Values.pushgateway.image.tag }}{{ if .Values.pushgateway.image.digest }}@{{ .Values.pushgateway.image.digest }}{{ end }}"
+          imagePullPolicy: {{ .Values.pushgateway.image.pullPolicy }}
+          args:
+            - "--persistence.file=/data/pushgateway.db"
+            - "--persistence.interval=30s"
+          ports:
+            - name: http
+              containerPort: 9091
+          volumeMounts:
+            - name: data
+              mountPath: /data
+          readinessProbe:
+            httpGet:
+              path: /-/ready
+              port: http
+            initialDelaySeconds: 1
+            periodSeconds: 2
+      volumes:
+        - name: data
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: pushgateway
+  labels:
+    app.kubernetes.io/name: pushgateway
+    app.kubernetes.io/managed-by: area21
+spec:
+  selector:
+    app.kubernetes.io/name: pushgateway
+  ports:
+    - name: http
+      port: 9091
+      targetPort: http
+{{- if .Values.pushgateway.ingress.enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: pushgateway
+  labels:
+    app.kubernetes.io/name: pushgateway
+    app.kubernetes.io/managed-by: area21
+spec:
+  rules:
+    - host: {{ .Values.pushgateway.ingress.host | quote }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: pushgateway
+                port:
+                  number: 9091
+{{- end }}

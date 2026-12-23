@@ -47,6 +47,14 @@ a21 verify --profile nostr --relay nostr-rs-relay
 # Build and import the programmable NIP-42 relay locally, then verify NIP-42 AUTH
 a21 relay build
 a21 verify --profile nostr --relay khatru --require-auth
+
+# Cluster-wide Prometheus + Pushgateway + Grafana OSS roadmap scorecard
+a21 obs up
+a21 obs status
+a21 obs seed
+a21 obs verify
+a21 obs down
+# Open http://grafana.localhost:21080 and http://prometheus.localhost:21080
 ```
 
 Inside `area21/`, `.mise.toml` automatically scopes `KUBECONFIG` to `~/.config/area21/kubeconfig.yaml`. Outside `area21/`:

@@ -126,6 +126,18 @@ func TestRelayServer_NIP42AuthRequired(t *testing.T) {
 	defer healthResp.Body.Close()
 	body, _ := io.ReadAll(healthResp.Body)
 	assert.Equal(t, "ok\n", string(body))
+
+	metricsResp, err := http.Get(srv.URL + "/metrics")
+	require.NoError(t, err)
+	defer metricsResp.Body.Close()
+	metricsBody, _ := io.ReadAll(metricsResp.Body)
+	metricsText := string(metricsBody)
+	assert.Contains(t, metricsText, "area21_relay_connections_active 1\n")
+	assert.Contains(t, metricsText, "area21_relay_stored_events 1\n")
+	assert.Contains(t, metricsText, "area21_relay_events_total{outcome=\"accepted\"} 1\n")
+	assert.Contains(t, metricsText, "area21_relay_events_total{outcome=\"rejected\"} 2\n")
+	assert.Contains(t, metricsText, "area21_relay_auth_total{outcome=\"challenge\"} 1\n")
+	assert.Contains(t, metricsText, "area21_relay_auth_total{outcome=\"success\"} 1\n")
 }
 
 func queryEvents(t *testing.T, conn *websocket.Conn, subID string, f nostr.Filter) []nostr.Event {

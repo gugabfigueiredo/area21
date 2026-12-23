@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -37,17 +38,19 @@ commands:
   down        delete an area21-managed Kubernetes namespace
   status      list active area21-managed Kubernetes namespaces
   verify      run cross-seam contract checks in an ephemeral namespace (supports --override)
+  obs         manage cluster-wide Prometheus + Grafana observability stack (up, down, status, seed, verify)
   relay       build and import the programmable a21-relay image into local k3d (build)
   mine        mine regtest blocks in an active area21 namespace
   fund        send regtest BTC from bitcoind to an address in a namespace
   logs        dump pod status, Kubernetes events, and recent logs for a namespace`
 
 type deps struct {
-	lookup  doctor.Lookup
-	docRun  doctor.Runner
-	docStat doctor.Stat
-	labRun  lab.Runner
-	newID   func() (string, error)
+	lookup     doctor.Lookup
+	docRun     doctor.Runner
+	docStat    doctor.Stat
+	labRun     lab.Runner
+	httpClient *http.Client
+	newID      func() (string, error)
 }
 
 func main() {
@@ -90,6 +93,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, d deps) e
 		return runStatus(ctx, args[1:], stdout, stderr, d)
 	case "verify":
 		return runVerify(ctx, args[1:], stdout, stderr, d)
+	case "obs":
+		return runObs(ctx, args[1:], stdout, stderr, d)
 	case "relay":
 		return runRelay(ctx, args[1:], stdout, stderr, d)
 	case "mine":
@@ -481,6 +486,9 @@ func runVerify(ctx context.Context, args []string, stdout, stderr io.Writer, d d
 	requireAuth := fs.Bool("require-auth", false, "verify NIP-42 AUTH enforcement on khatru relay")
 	checkIngress := fs.Bool("check-ingress", true, "verify local k3d Traefik ingress routing on 127.0.0.1:21080")
 	keepOnFailure := fs.Bool("keep-on-failure", false, "keep namespace when a contract check fails")
+	pushgatewayURL := fs.String("pushgateway", "", "explicit Pushgateway URL for publishing contract metrics")
+	metricsTarget := fs.String("target", "", "metrics target label (defaults to baseline, or override:<k=v> when images differ from the pinned manifest)")
+	noMetrics := fs.Bool("no-metrics", false, "skip publishing contract metrics to Pushgateway")
 	file := fs.String("file", "", "path to versions.yaml (defaults to embedded manifest)")
 	overrides := overrideMap{}
 	fs.Var(&overrides, "override", "override a component tag (component=tag), repeatable")
@@ -518,6 +526,23 @@ func runVerify(ctx context.Context, args []string, stdout, stderr io.Writer, d d
 		}
 	}
 
+	target := strings.TrimSpace(*metricsTarget)
+	if target == "" {
+		pinned, err := area21.DefaultManifest()
+		if err != nil {
+			return err
+		}
+		target = verify.TargetFor(pinned, m)
+	}
+	publish := func(results []verify.Result) {
+		if *noMetrics {
+			return
+		}
+		pushCfg, explicit := resolvePushConfig(kc, *pushgatewayURL, d.httpClient)
+		publishVerifyResults(ctx, stdout, stderr, pushCfg, explicit, target, results)
+	}
+	verifyOpts := verify.Options{RequireAuth: *requireAuth, CheckIngress: doIngress}
+
 	mgr := lab.NewManager(d.labRun, lab.Options{
 		Kubeconfig: kc,
 		Context:    *kubeCtx,
@@ -532,25 +557,19 @@ func runVerify(ctx context.Context, args []string, stdout, stderr io.Writer, d d
 		Manifest:      m,
 		ChartsFS:      area21.ChartsFS(),
 	})
+	if errors.Is(err, lab.ErrInvalidRelayOption) {
+		return err
+	}
 	if err != nil {
+		publish(verify.FailAll(lab.Env{Profile: profile, Relay: relay}, verifyOpts, err))
 		return err
 	}
 
-	results := verify.RunAll(ctx, env, verify.Options{
-		RequireAuth:  *requireAuth,
-		CheckIngress: doIngress,
-	})
+	results := verify.RunAll(ctx, env, verifyOpts)
 	_ = env.Close()
 
-	for _, r := range results {
-		status := "PASS"
-		detail := r.Detail
-		if !r.Passed {
-			status = "FAIL"
-			detail = r.Err.Error()
-		}
-		fmt.Fprintf(stdout, "[%-4s] %-16s %-20s (%s) %s\n", status, r.Seam, r.Check, r.Duration.Round(time.Millisecond), detail)
-	}
+	printVerifyResults(stdout, results)
+	publish(results)
 
 	passed := verify.AllPassed(results)
 	var verifyErr error
@@ -573,6 +592,22 @@ func runVerify(ctx context.Context, args []string, stdout, stderr io.Writer, d d
 		return errors.Join(verifyErr, fmt.Errorf("cleanup %s: %w", env.Namespace, err))
 	}
 	return verifyErr
+}
+
+func publishVerifyResults(ctx context.Context, stdout, stderr io.Writer, cfg verify.PushConfig, explicit bool, target string, results []verify.Result) {
+	if ctx.Err() != nil {
+		fmt.Fprintln(stderr, "a21: run interrupted; scorecard not updated")
+		return
+	}
+	if cfg.BaseURL == "" || (!explicit && !verify.PushgatewayReady(ctx, cfg)) {
+		fmt.Fprintln(stderr, "a21: pushgateway not reachable; scorecard not updated (start it with `a21 obs up`, or pass --no-metrics)")
+		return
+	}
+	if err := verify.PublishResults(ctx, cfg, target, results); err != nil {
+		fmt.Fprintf(stderr, "a21: warning: failed to publish verify metrics: %v\n", err)
+		return
+	}
+	fmt.Fprintf(stdout, "metrics=pushed target=%s count=%d\n", target, len(results))
 }
 
 func runMine(ctx context.Context, args []string, stdout, stderr io.Writer, d deps) error {

@@ -14,10 +14,6 @@ components:
     repository: elementsproject/lightningd
     tag: "v24.11.1"
     milestone: M1
-  lnd:
-    repository: lightninglabs/lnd
-    tag: "v0.18.5-beta"
-    milestone: M2
   strfry:
     repository: dockurr/strfry
     tag: "1.0.4"
@@ -30,15 +26,31 @@ components:
     repository: ghcr.io/gugabfigueiredo/area21-relay
     tag: "0.1.0"
     milestone: M1
+  prometheus:
+    repository: prom/prometheus
+    tag: "v3.2.1"
+    milestone: M2
+  pushgateway:
+    repository: prom/pushgateway
+    tag: "v1.11.0"
+    milestone: M2
+  grafana:
+    repository: grafana/grafana
+    tag: "11.5.2"
+    milestone: M2
+  lnd:
+    repository: lightninglabs/lnd
+    tag: "v0.18.5-beta"
+    milestone: M3
   mailpit:
     repository: axllent/mailpit
     tag: "v1.22.3"
-    milestone: M3
+    milestone: M4
   toxiproxy:
     repository: ghcr.io/shopify/toxiproxy
     tag: "2.11.0"
-    milestone: M5
+    milestone: M6
   k6-nostr:
     repository: ghcr.io/gugabfigueiredo/area21-k6-nostr
     tag: "0.1.0"
-    milestone: M6
+    milestone: M7

@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -43,6 +44,14 @@ type relayServer struct {
 	events []nostr.Event
 	seen   map[string]struct{}
 	conns  map[*clientConn]struct{}
+
+	activeConns     atomic.Int64
+	eventsAccepted  atomic.Int64
+	eventsDuplicate atomic.Int64
+	eventsRejected  atomic.Int64
+	authChallenges  atomic.Int64
+	authSuccess     atomic.Int64
+	authFailed      atomic.Int64
 }
 
 type clientConn struct {
@@ -131,8 +140,43 @@ func (s *relayServer) handler() http.Handler {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ok\n"))
 	})
+	mux.HandleFunc("/metrics", s.handleMetrics)
 	mux.HandleFunc("/", s.handleRoot)
 	return mux
+}
+
+func (s *relayServer) handleMetrics(w http.ResponseWriter, _ *http.Request) {
+	s.mu.RLock()
+	stored := len(s.events)
+	s.mu.RUnlock()
+
+	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+	fmt.Fprintf(w,
+		"# HELP area21_relay_connections_active Active WebSocket client connections.\n"+
+			"# TYPE area21_relay_connections_active gauge\n"+
+			"area21_relay_connections_active %d\n"+
+			"# HELP area21_relay_stored_events Number of distinct events stored in memory.\n"+
+			"# TYPE area21_relay_stored_events gauge\n"+
+			"area21_relay_stored_events %d\n"+
+			"# HELP area21_relay_events_total Total NIP-01 EVENT frames processed by outcome.\n"+
+			"# TYPE area21_relay_events_total counter\n"+
+			"area21_relay_events_total{outcome=\"accepted\"} %d\n"+
+			"area21_relay_events_total{outcome=\"duplicate\"} %d\n"+
+			"area21_relay_events_total{outcome=\"rejected\"} %d\n"+
+			"# HELP area21_relay_auth_total Total NIP-42 AUTH operations by outcome.\n"+
+			"# TYPE area21_relay_auth_total counter\n"+
+			"area21_relay_auth_total{outcome=\"challenge\"} %d\n"+
+			"area21_relay_auth_total{outcome=\"success\"} %d\n"+
+			"area21_relay_auth_total{outcome=\"failed\"} %d\n",
+		s.activeConns.Load(),
+		stored,
+		s.eventsAccepted.Load(),
+		s.eventsDuplicate.Load(),
+		s.eventsRejected.Load(),
+		s.authChallenges.Load(),
+		s.authSuccess.Load(),
+		s.authFailed.Load(),
+	)
 }
 
 func (s *relayServer) handleRoot(w http.ResponseWriter, r *http.Request) {
@@ -169,7 +213,9 @@ func (s *relayServer) handleWS(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	s.conns[c] = struct{}{}
 	s.mu.Unlock()
+	s.activeConns.Add(1)
 	defer func() {
+		s.activeConns.Add(-1)
 		s.mu.Lock()
 		delete(s.conns, c)
 		s.mu.Unlock()
@@ -177,6 +223,7 @@ func (s *relayServer) handleWS(w http.ResponseWriter, r *http.Request) {
 	}()
 
 	if s.cfg.RequireAuth {
+		s.authChallenges.Add(1)
 		_ = c.send([]any{"AUTH", c.challenge})
 	}
 
@@ -216,47 +263,57 @@ func (s *relayServer) handleMessage(c *clientConn, raw []byte) {
 func (s *relayServer) handleAuth(c *clientConn, raw json.RawMessage) {
 	var ev nostr.Event
 	if err := json.Unmarshal(raw, &ev); err != nil {
+		s.authFailed.Add(1)
 		_ = c.send([]any{"OK", "", false, "invalid: malformed auth event"})
 		return
 	}
 	ok, err := ev.CheckSignature()
 	if err != nil || !ok || ev.Kind != nostr.KindClientAuthentication {
+		s.authFailed.Add(1)
 		_ = c.send([]any{"OK", ev.ID, false, "invalid: bad auth signature or kind"})
 		return
 	}
 	if tag := ev.Tags.GetFirst([]string{"challenge"}); tag == nil || tag.Value() != c.challenge {
+		s.authFailed.Add(1)
 		_ = c.send([]any{"OK", ev.ID, false, "restricted: challenge mismatch"})
 		return
 	}
 	if tag := ev.Tags.GetFirst([]string{"relay"}); tag == nil || strings.TrimSpace(tag.Value()) == "" {
+		s.authFailed.Add(1)
 		_ = c.send([]any{"OK", ev.ID, false, "invalid: missing relay tag"})
 		return
 	}
 	diff := s.now().Sub(ev.CreatedAt.Time())
 	if diff < -authClockSkew || diff > authClockSkew {
+		s.authFailed.Add(1)
 		_ = c.send([]any{"OK", ev.ID, false, "invalid: auth timestamp outside allowed window"})
 		return
 	}
 	c.authed = ev.PubKey
+	s.authSuccess.Add(1)
 	_ = c.send([]any{"OK", ev.ID, true, ""})
 }
 
 func (s *relayServer) handleEvent(c *clientConn, raw json.RawMessage) {
 	var ev nostr.Event
 	if err := json.Unmarshal(raw, &ev); err != nil {
+		s.eventsRejected.Add(1)
 		_ = c.send([]any{"OK", "", false, "invalid: malformed event"})
 		return
 	}
 	if ev.Kind == nostr.KindClientAuthentication {
+		s.eventsRejected.Add(1)
 		_ = c.send([]any{"OK", ev.ID, false, "invalid: kind 22242 cannot be published as EVENT"})
 		return
 	}
 	if s.cfg.RequireAuth && c.authed == "" {
+		s.eventsRejected.Add(1)
 		_ = c.send([]any{"OK", ev.ID, false, "auth-required: NIP-42 authentication required"})
 		return
 	}
 	ok, err := ev.CheckSignature()
 	if err != nil || !ok {
+		s.eventsRejected.Add(1)
 		_ = c.send([]any{"OK", ev.ID, false, "invalid: bad event signature"})
 		return
 	}
@@ -278,9 +335,11 @@ func (s *relayServer) handleEvent(c *clientConn, raw json.RawMessage) {
 	s.mu.Unlock()
 
 	if duplicate {
+		s.eventsDuplicate.Add(1)
 		_ = c.send([]any{"OK", ev.ID, true, "duplicate: already have this event"})
 		return
 	}
+	s.eventsAccepted.Add(1)
 	_ = c.send([]any{"OK", ev.ID, true, ""})
 	for _, t := range targets {
 		_ = t.peer.send([]any{"EVENT", t.subID, ev})

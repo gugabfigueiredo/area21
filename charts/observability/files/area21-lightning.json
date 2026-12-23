@@ -1,0 +1,165 @@
+{
+  "uid": "area21-lightning",
+  "title": "area21 — Lightning (CLN / LND Provable Metrics)",
+  "description": "Provable functional verification of Lightning nodes: bitcoind sync lag, active channels, local/remote liquidity, invoice creation, BOLT11 settlement latency, and post-payment balance delta proof.",
+  "tags": ["area21", "lightning", "cln", "lnd"],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "5s",
+  "editable": true,
+  "time": { "from": "now-30m", "to": "now" },
+  "links": [
+    { "title": "Roadmap & Scorecard", "url": "/d/area21-roadmap", "type": "link", "icon": "dashboard", "keepTime": true, "includeVars": true },
+    { "title": "Bitcoin Core", "url": "/d/area21-bitcoind", "type": "link", "icon": "bolt", "keepTime": true, "includeVars": true },
+    { "title": "Lightning (CLN / LND)", "url": "/d/area21-lightning", "type": "link", "icon": "bolt", "keepTime": true, "includeVars": true },
+    { "title": "Nostr Relays", "url": "/d/area21-nostr", "type": "link", "icon": "cloud", "keepTime": true, "includeVars": true }
+  ],
+  "templating": {
+    "list": [
+      {
+        "name": "target",
+        "label": "Target",
+        "type": "query",
+        "datasource": { "type": "prometheus", "uid": "prometheus" },
+        "query": "label_values(area21_contract_status, target)",
+        "refresh": 2,
+        "sort": 1,
+        "multi": false,
+        "includeAll": false,
+        "current": { "selected": true, "text": "baseline", "value": "baseline" }
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Active Channels",
+      "gridPos": { "h": 4, "w": 4, "x": 0, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [{ "refId": "A", "expr": "sum(area21_ln_channels_active{target=\"$target\"})", "instant": true }],
+      "options": { "colorMode": "background", "graphMode": "none", "reduceOptions": { "calcs": ["lastNotNull"] } },
+      "fieldConfig": { "defaults": { "decimals": 0, "thresholds": { "mode": "absolute", "steps": [{ "color": "red", "value": null }, { "color": "green", "value": 1 }] } } }
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Max Sync Lag (blocks)",
+      "gridPos": { "h": 4, "w": 4, "x": 4, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [{ "refId": "A", "expr": "max(area21_ln_sync_lag_blocks{target=\"$target\"})", "instant": true }],
+      "options": { "colorMode": "background", "graphMode": "none", "reduceOptions": { "calcs": ["lastNotNull"] } },
+      "fieldConfig": { "defaults": { "decimals": 0, "thresholds": { "mode": "absolute", "steps": [{ "color": "green", "value": null }, { "color": "red", "value": 1 }] } } }
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Balance Delta Proof",
+      "gridPos": { "h": 4, "w": 4, "x": 8, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [{ "refId": "A", "expr": "min(area21_ln_balance_delta_verified{target=\"$target\"})", "instant": true }],
+      "options": { "colorMode": "background", "graphMode": "none", "reduceOptions": { "calcs": ["lastNotNull"] } },
+      "fieldConfig": {
+        "defaults": {
+          "mappings": [{ "type": "value", "options": { "0": { "text": "MISMATCH", "color": "red", "index": 0 }, "1": { "text": "VERIFIED", "color": "green", "index": 1 } } }]
+        }
+      }
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "Channel Capacity (sats)",
+      "gridPos": { "h": 4, "w": 4, "x": 12, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [{ "refId": "A", "expr": "area21_ln_channel_capacity_sats{target=\"$target\"}", "instant": true }],
+      "options": { "colorMode": "value", "graphMode": "none", "reduceOptions": { "calcs": ["lastNotNull"] } },
+      "fieldConfig": { "defaults": { "decimals": 0 } }
+    },
+    {
+      "id": 5,
+      "type": "stat",
+      "title": "BOLT11 Settle Latency",
+      "gridPos": { "h": 4, "w": 4, "x": 16, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [{ "refId": "A", "expr": "area21_ln_payment_settle_seconds{target=\"$target\"}", "instant": true }],
+      "options": { "colorMode": "value", "graphMode": "area", "reduceOptions": { "calcs": ["lastNotNull"] } },
+      "fieldConfig": { "defaults": { "unit": "s", "decimals": 3 } }
+    },
+    {
+      "id": 6,
+      "type": "stat",
+      "title": "Settled Payment (msat)",
+      "gridPos": { "h": 4, "w": 4, "x": 20, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [{ "refId": "A", "expr": "area21_ln_payment_settled_msat{target=\"$target\"}", "instant": true }],
+      "options": { "colorMode": "value", "graphMode": "none", "reduceOptions": { "calcs": ["lastNotNull"] } },
+      "fieldConfig": { "defaults": { "decimals": 0 } }
+    },
+    {
+      "id": 7,
+      "type": "bargauge",
+      "title": "Channel Liquidity Distribution (sats)",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 4 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        { "refId": "A", "expr": "area21_ln_channel_local_balance_sats{target=\"$target\"}", "legendFormat": "{{node}} local (sats)", "instant": true },
+        { "refId": "B", "expr": "area21_ln_channel_remote_balance_sats{target=\"$target\"}", "legendFormat": "{{node}} remote (sats)", "instant": true }
+      ],
+      "options": { "orientation": "horizontal", "displayMode": "gradient", "reduceOptions": { "calcs": ["lastNotNull"] } },
+      "fieldConfig": { "defaults": { "decimals": 0 } }
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "Invoice Creation & BOLT11 Settlement Latency (s)",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 4 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        { "refId": "A", "expr": "area21_ln_invoice_create_seconds{target=\"$target\"}", "legendFormat": "invoice ({{node}})" },
+        { "refId": "B", "expr": "area21_ln_payment_settle_seconds{target=\"$target\"}", "legendFormat": "pay ({{sender}} -> {{receiver}})" }
+      ],
+      "fieldConfig": { "defaults": { "unit": "s" } }
+    },
+    {
+      "id": 9,
+      "type": "table",
+      "title": "Lightning, Zaps, NWC & SimLN Contracts",
+      "gridPos": { "h": 8, "w": 24, "x": 0, "y": 12 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        { "refId": "A", "expr": "area21_contract_status{target=\"$target\", seam=~\"bitcoind<->cln|cln<->cln|lnd|cln<->lnd|lnurl<->nostr|nwc|load\"}", "instant": true, "format": "table" },
+        { "refId": "B", "expr": "area21_contract_duration_seconds{target=\"$target\", seam=~\"bitcoind<->cln|cln<->cln|lnd|cln<->lnd|lnurl<->nostr|nwc|load\"}", "instant": true, "format": "table" }
+      ],
+      "transformations": [
+        { "id": "merge", "options": {} },
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": { "Time": true, "__name__": true, "instance": true, "job": true, "exported_job": true, "target": true },
+            "renameByName": { "milestone": "Milestone", "seam": "Seam", "check": "Check", "variant": "Variant", "Value #A": "Status", "Value #B": "Duration (s)" }
+          }
+        },
+        {
+          "id": "sortBy",
+          "options": { "sort": [{ "field": "Milestone", "desc": false }, { "field": "Seam", "desc": false }, { "field": "Check", "desc": false }] }
+        }
+      ],
+      "fieldConfig": {
+        "overrides": [
+          {
+            "matcher": { "id": "byName", "options": "Status" },
+            "properties": [
+              { "id": "custom.cellOptions", "value": { "type": "color-background" } },
+              {
+                "id": "mappings",
+                "value": [{ "type": "value", "options": { "-1": { "text": "PLANNED", "color": "semi-dark-blue", "index": 0 }, "0": { "text": "FAIL", "color": "red", "index": 1 }, "1": { "text": "PASS", "color": "green", "index": 2 } } }]
+              }
+            ]
+          },
+          { "matcher": { "id": "byName", "options": "Duration (s)" }, "properties": [{ "id": "unit", "value": "s" }, { "id": "decimals", "value": 3 }] }
+        ]
+      }
+    }
+  ]
+}

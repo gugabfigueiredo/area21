@@ -1,0 +1,6 @@
+apiVersion: v2
+name: observability
+description: area21 cluster-wide Prometheus, Pushgateway, and Grafana OSS observability stack
+type: application
+version: 0.1.0
+appVersion: "11.5.2"
