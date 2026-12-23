@@ -83,9 +83,13 @@ func (m *Manager) ObservabilityUp(ctx context.Context, opts ObservabilityOptions
 }
 
 // ObservabilityDown uninstalls the observability Helm release (including RBAC) and deletes its namespace.
-func (m *Manager) ObservabilityDown(ctx context.Context) error {
+func (m *Manager) ObservabilityDown(ctx context.Context, opts DownOptions) error {
 	kc, err := ValidateKubeconfig(m.opts.Kubeconfig)
 	if err != nil {
+		return err
+	}
+
+	if _, err := m.verifyDeletable(ctx, kc, ObservabilityNamespace, opts.Force); err != nil {
 		return err
 	}
 
@@ -102,7 +106,7 @@ func (m *Manager) ObservabilityDown(ctx context.Context) error {
 	if _, err := m.runner.Run(ctx, "helm", helmArgs...); err != nil {
 		return fmt.Errorf("helm uninstall observability: %w", err)
 	}
-	return m.Down(ctx, ObservabilityNamespace, DownOptions{Force: true})
+	return m.deleteNamespace(ctx, kc, ObservabilityNamespace, opts.Force)
 }
 
 // ObservabilityStatus checks whether the area21-managed observability namespace is installed.
@@ -119,6 +123,66 @@ func (m *Manager) ObservabilityStatus(ctx context.Context) (ObservabilityInfo, e
 		return ObservabilityInfo{}, err
 	}
 	return defaultObservabilityInfo(true), nil
+}
+
+// ObservabilityImages reads which images the observability deployments currently run.
+func (m *Manager) ObservabilityImages(ctx context.Context) (versions.Manifest, error) {
+	kc, err := ValidateKubeconfig(m.opts.Kubeconfig)
+	if err != nil {
+		return versions.Manifest{}, err
+	}
+	out, err := m.runner.Run(ctx, "kubectl", m.kubectlArgs(kc, "get", "deployments", "-n", ObservabilityNamespace, "-o", "json")...)
+	if err != nil {
+		return versions.Manifest{}, fmt.Errorf("read observability images: %w", err)
+	}
+	var list struct {
+		Items []struct {
+			Metadata struct {
+				Name string `json:"name"`
+			} `json:"metadata"`
+			Spec struct {
+				Template struct {
+					Spec struct {
+						Containers []struct {
+							Name  string `json:"name"`
+							Image string `json:"image"`
+						} `json:"containers"`
+					} `json:"spec"`
+				} `json:"template"`
+			} `json:"spec"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(out, &list); err != nil {
+		return versions.Manifest{}, fmt.Errorf("decode observability images: %w", err)
+	}
+	deployed := make(map[string]versions.Component)
+	for _, d := range list.Items {
+		for _, c := range d.Spec.Template.Spec.Containers {
+			if c.Name == d.Metadata.Name {
+				deployed[c.Name] = parseImage(c.Image)
+			}
+		}
+	}
+	for _, name := range ObservabilityComponents() {
+		if _, ok := deployed[name]; !ok {
+			return versions.Manifest{}, fmt.Errorf("read observability images: %s is not deployed in %s", name, ObservabilityNamespace)
+		}
+	}
+	return versions.Manifest{Components: deployed}, nil
+}
+
+// ObservabilityComponents lists the manifest components of the observability stack.
+func ObservabilityComponents() []string {
+	return []string{"prometheus", "pushgateway", "grafana"}
+}
+
+func parseImage(image string) versions.Component {
+	name, digest, _ := strings.Cut(image, "@")
+	repo, tag := name, ""
+	if i := strings.LastIndex(name, ":"); i > strings.LastIndex(name, "/") {
+		repo, tag = name[:i], name[i+1:]
+	}
+	return versions.Component{Repository: repo, Tag: tag, Digest: digest}
 }
 
 func (m *Manager) ensureObservabilityNamespace(ctx context.Context, kc string) error {

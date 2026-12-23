@@ -52,7 +52,7 @@
       "gridPos": { "h": 4, "w": 6, "x": 0, "y": 0 },
       "datasource": { "type": "prometheus", "uid": "prometheus" },
       "targets": [
-        { "refId": "A", "expr": "count(area21_contract_status{target=\"$target\", milestone=~\"$milestone\"} == 1) or vector(0)", "instant": true }
+        { "refId": "A", "expr": "count(area21_contract_status{target=\"$target\", milestone=~\"$milestone\"} == 1) or 0 * count(area21_contract_status{target=\"$target\", milestone=~\"$milestone\"})", "instant": true }
       ],
       "options": { "colorMode": "background", "graphMode": "none", "reduceOptions": { "calcs": ["lastNotNull"] } },
       "fieldConfig": {
@@ -69,7 +69,7 @@
       "gridPos": { "h": 4, "w": 6, "x": 6, "y": 0 },
       "datasource": { "type": "prometheus", "uid": "prometheus" },
       "targets": [
-        { "refId": "A", "expr": "count(area21_contract_status{target=\"$target\", milestone=~\"$milestone\"} == 0) or vector(0)", "instant": true }
+        { "refId": "A", "expr": "count(area21_contract_status{target=\"$target\", milestone=~\"$milestone\"} == 0) or 0 * count(area21_contract_status{target=\"$target\", milestone=~\"$milestone\"})", "instant": true }
       ],
       "options": { "colorMode": "background", "graphMode": "none", "reduceOptions": { "calcs": ["lastNotNull"] } },
       "fieldConfig": {
@@ -86,7 +86,7 @@
       "gridPos": { "h": 4, "w": 6, "x": 12, "y": 0 },
       "datasource": { "type": "prometheus", "uid": "prometheus" },
       "targets": [
-        { "refId": "A", "expr": "count(area21_contract_status{target=\"$target\", milestone=~\"$milestone\"} == -1) or vector(0)", "instant": true }
+        { "refId": "A", "expr": "count(area21_contract_status{target=\"$target\", milestone=~\"$milestone\"} == -1) or 0 * count(area21_contract_status{target=\"$target\", milestone=~\"$milestone\"})", "instant": true }
       ],
       "options": { "colorMode": "background", "graphMode": "none", "reduceOptions": { "calcs": ["lastNotNull"] } },
       "fieldConfig": {
@@ -103,7 +103,7 @@
       "gridPos": { "h": 4, "w": 6, "x": 18, "y": 0 },
       "datasource": { "type": "prometheus", "uid": "prometheus" },
       "targets": [
-        { "refId": "A", "expr": "100 * ((count(area21_contract_status{target=\"$target\", milestone=~\"$milestone\"} == 1) or vector(0)) / clamp_min(count(area21_contract_status{target=\"$target\", milestone=~\"$milestone\"}), 1))", "instant": true }
+        { "refId": "A", "expr": "100 * (count(area21_contract_status{target=\"$target\", milestone=~\"$milestone\"} == 1) or 0 * count(area21_contract_status{target=\"$target\", milestone=~\"$milestone\"})) / count(area21_contract_status{target=\"baseline\", milestone=~\"$milestone\"})", "instant": true }
       ],
       "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "showThresholdMarkers": true },
       "fieldConfig": {
@@ -125,7 +125,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sort_by_label(100 * ((count by (milestone) (area21_contract_status{target=\"$target\"} == 1) or (0 * count by (milestone) (area21_contract_status{target=\"$target\"}))) / count by (milestone) (area21_contract_status{target=\"$target\"})), \"milestone\")",
+          "expr": "sort_by_label(100 * ((count by (milestone) (area21_contract_status{target=\"$target\"} == 1) or (0 * count by (milestone) (area21_contract_status{target=\"$target\"}))) / count by (milestone) (area21_contract_status{target=\"baseline\"})), \"milestone\")",
           "legendFormat": "{{milestone}}",
           "instant": true
         }

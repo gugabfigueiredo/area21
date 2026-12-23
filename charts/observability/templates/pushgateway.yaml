@@ -7,6 +7,8 @@ metadata:
     app.kubernetes.io/managed-by: area21
 spec:
   replicas: 1
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       app.kubernetes.io/name: pushgateway
@@ -41,7 +43,21 @@ spec:
             periodSeconds: 2
       volumes:
         - name: data
-          emptyDir: {}
+          persistentVolumeClaim:
+            claimName: pushgateway-data
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: pushgateway-data
+  labels:
+    app.kubernetes.io/name: pushgateway
+    app.kubernetes.io/managed-by: area21
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      storage: 100Mi
 ---
 apiVersion: v1
 kind: Service

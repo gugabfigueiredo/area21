@@ -215,10 +215,14 @@ func TestRunAll_BitcoindRejectsUnprovenSeams(t *testing.T) {
 	block[79], block[127] = 0x99, 0x77
 	blockHash, err := blockHeaderHashHex(block)
 	require.NoError(t, err)
+	synced := map[string]any{"txindex": map[string]any{"synced": true}}
 
 	tt := []struct {
 		name              string
 		txindex           map[string]any
+		chain             string
+		stuck             bool
+		block             []byte
 		rawTx             []byte
 		expectedRPCError  string
 		expectedZMQError  string
@@ -236,6 +240,35 @@ func TestRunAll_BitcoindRejectsUnprovenSeams(t *testing.T) {
 			txindex:          map[string]any{"txindex": map[string]any{"synced": true}},
 			expectedZMQError: "handshake: read greeting: EOF",
 		},
+		{
+			name:              "node is not on regtest - should fail rpc-and-mine",
+			txindex:           synced,
+			chain:             "main",
+			rawTx:             block[81:],
+			expectedRPCError:  `expected regtest chain, got "main"`,
+			expectedZMQPassed: true,
+		},
+		{
+			name:              "mining does not advance the tip - should fail rpc-and-mine",
+			txindex:           synced,
+			stuck:             true,
+			rawTx:             block[81:],
+			expectedRPCError:  "height did not advance: before=101 after=101",
+			expectedZMQPassed: true,
+		},
+		{
+			name:             "rawblock is not the mined block - should fail zmq-endpoints",
+			txindex:          synced,
+			block:            make([]byte, 128),
+			rawTx:            block[81:],
+			expectedZMQError: "receive zmq rawblock for " + blockHash[:12] + ": EOF",
+		},
+		{
+			name:             "rawtx is not in the mined block - should fail zmq-endpoints",
+			txindex:          synced,
+			rawTx:            []byte("another transaction"),
+			expectedZMQError: "receive zmq rawtx of the mined block: EOF",
+		},
 	}
 
 	for _, tc := range tt {
@@ -248,7 +281,11 @@ func TestRunAll_BitcoindRejectsUnprovenSeams(t *testing.T) {
 			defer txLn.Close()
 
 			blockMined, txMined := make(chan struct{}, 2), make(chan struct{}, 2)
-			go serveMockZMQPub(blockLn, "rawblock", block, blockMined)
+			published := block
+			if tc.block != nil {
+				published = tc.block
+			}
+			go serveMockZMQPub(blockLn, "rawblock", published, blockMined)
 			if tc.rawTx != nil {
 				go serveMockZMQPub(txLn, "rawtx", tc.rawTx, txMined)
 			} else {
@@ -265,11 +302,17 @@ func TestRunAll_BitcoindRejectsUnprovenSeams(t *testing.T) {
 				var result any
 				switch req.Method {
 				case "getblockchaininfo":
-					result = map[string]any{"chain": "regtest", "blocks": height.Load(), "warnings": ""}
+					chain := "regtest"
+					if tc.chain != "" {
+						chain = tc.chain
+					}
+					result = map[string]any{"chain": chain, "blocks": height.Load(), "warnings": ""}
 				case "getnewaddress":
 					result = "bcrt1qtest"
 				case "generatetoaddress":
-					height.Add(1)
+					if !tc.stuck {
+						height.Add(1)
+					}
 					blockMined <- struct{}{}
 					txMined <- struct{}{}
 					result = []string{blockHash}

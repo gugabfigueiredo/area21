@@ -38,7 +38,7 @@
       "title": "Relay Variants Verified",
       "gridPos": { "h": 4, "w": 4, "x": 0, "y": 0 },
       "datasource": { "type": "prometheus", "uid": "prometheus" },
-      "targets": [{ "refId": "A", "expr": "count(area21_nostr_nip11_supported_nips_count{target=\"$target\"}) or vector(0)", "instant": true }],
+      "targets": [{ "refId": "A", "expr": "count(min by (variant) (area21_contract_status{target=\"$target\", seam=\"nostr-relay\"} >= 0) == 1) or 0 * count(area21_contract_status{target=\"$target\", seam=\"nostr-relay\"})", "instant": true }],
       "options": { "colorMode": "background", "graphMode": "none", "reduceOptions": { "calcs": ["lastNotNull"] } },
       "fieldConfig": { "defaults": { "decimals": 0, "thresholds": { "mode": "absolute", "steps": [{ "color": "blue", "value": null }, { "color": "green", "value": 1 }] } } }
     },
@@ -48,11 +48,11 @@
       "title": "Forged Sig Defense",
       "gridPos": { "h": 4, "w": 4, "x": 4, "y": 0 },
       "datasource": { "type": "prometheus", "uid": "prometheus" },
-      "targets": [{ "refId": "A", "expr": "min(area21_nostr_bad_sig_rejected{target=\"$target\"})", "instant": true }],
+      "targets": [{ "refId": "A", "expr": "min(area21_contract_status{target=\"$target\", seam=\"nostr-relay\", check=~\"nip01-roundtrip|nip42-auth\"} >= 0)", "instant": true }],
       "options": { "colorMode": "background", "graphMode": "none", "reduceOptions": { "calcs": ["lastNotNull"] } },
       "fieldConfig": {
         "defaults": {
-          "mappings": [{ "type": "value", "options": { "0": { "text": "VULNERABLE", "color": "red", "index": 0 }, "1": { "text": "ALL REJECTED", "color": "green", "index": 1 } } }]
+          "mappings": [{ "type": "value", "options": { "0": { "text": "NOT PROVEN", "color": "red", "index": 0 }, "1": { "text": "ALL REJECTED", "color": "green", "index": 1 } } }]
         }
       }
     },
@@ -62,11 +62,11 @@
       "title": "NIP-42 Unauth Gate",
       "gridPos": { "h": 4, "w": 4, "x": 8, "y": 0 },
       "datasource": { "type": "prometheus", "uid": "prometheus" },
-      "targets": [{ "refId": "A", "expr": "max(area21_nostr_nip42_unauth_rejected{target=\"$target\"})", "instant": true }],
+      "targets": [{ "refId": "A", "expr": "min(area21_contract_status{target=\"$target\", seam=\"nostr-relay\", check=\"nip42-auth\"} >= 0)", "instant": true }],
       "options": { "colorMode": "background", "graphMode": "none", "reduceOptions": { "calcs": ["lastNotNull"] } },
       "fieldConfig": {
         "defaults": {
-          "mappings": [{ "type": "value", "options": { "0": { "text": "BYPASSED", "color": "red", "index": 0 }, "1": { "text": "ENFORCED", "color": "green", "index": 1 } } }]
+          "mappings": [{ "type": "value", "options": { "0": { "text": "NOT PROVEN", "color": "red", "index": 0 }, "1": { "text": "ENFORCED", "color": "green", "index": 1 } } }]
         }
       }
     },

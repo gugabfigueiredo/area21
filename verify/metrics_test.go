@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gugabfigueiredo/area21/versions"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -52,6 +53,10 @@ func TestSeedCatalogAndPublishResults(t *testing.T) {
 		pushed []pushedEntry
 	)
 
+	pinned := versions.Manifest{Components: map[string]versions.Component{
+		"bitcoind": {Repository: "bitcoin/bitcoin", Tag: "28.1"},
+		"cln":      {Repository: "elementsproject/lightningd", Tag: "v24.11.1"},
+	}}
 	existingResp := map[string]any{
 		"status": "success",
 		"data": []map[string]any{
@@ -63,6 +68,8 @@ func TestSeedCatalogAndPublishResults(t *testing.T) {
 					"seam":      "bitcoind",
 					"check":     "rpc-and-mine",
 				},
+				"area21_contract_status": map[string]any{"metrics": []map[string]any{{"value": "1"}}},
+				"area21_contract_images": map[string]any{"metrics": []map[string]any{{"labels": map[string]string{"images": "bitcoind=bitcoin/bitcoin:28.1"}, "value": "1"}}},
 			},
 		},
 	}
@@ -98,7 +105,7 @@ func TestSeedCatalogAndPublishResults(t *testing.T) {
 
 	assert.True(t, PushgatewayReady(context.Background(), cfg))
 
-	seeded, err := SeedCatalog(context.Background(), cfg, "baseline", false)
+	seeded, err := SeedCatalog(context.Background(), cfg, pinned, "baseline", false)
 	require.NoError(t, err)
 	assert.Equal(t, len(Catalog())-1, seeded)
 
@@ -107,6 +114,7 @@ func TestSeedCatalogAndPublishResults(t *testing.T) {
 		{
 			Seam:     "bitcoind<->cln",
 			Check:    "sync-and-channel",
+			Images:   "cln=x:1",
 			Passed:   true,
 			Duration: 250 * time.Millisecond,
 			Metrics: []MetricSample{
@@ -124,6 +132,7 @@ func TestSeedCatalogAndPublishResults(t *testing.T) {
 	assert.Contains(t, pushed[0].Body, "area21_contract_duration_seconds 0.250000\n")
 	assert.Contains(t, pushed[0].Body, "area21_contract_last_run_timestamp_seconds 1797933600\n")
 
+	assert.Contains(t, pushed[0].Body, `area21_contract_images{images="cln=x:1"} 1`+"\n")
 	assert.Contains(t, pushed[1].Body, "area21_contract_status 0\n")
 	assert.Contains(t, pushed[1].Body, "area21_contract_duration_seconds 1.500000\n")
 
@@ -231,6 +240,111 @@ func TestPublishResults_LeavesNoStaleGreen(t *testing.T) {
 			assert.Equal(t, tc.expectedRequests, requests)
 		})
 	}
+}
+
+func TestSeedCatalog_OutdatedResults(t *testing.T) {
+	const proven = "strfry=dockurr/strfry:1.0.4"
+	tt := []struct {
+		name             string
+		target           string
+		status           string
+		images           string
+		tag              string
+		reset            bool
+		expectedRequests []string
+	}{
+		{name: "proven with the pinned image - should keep the result", target: "baseline", status: "1", images: proven, tag: "1.0.4"},
+		{
+			name: "pin moved since the result - should return it to planned and drop its metrics", target: "baseline", status: "1", images: proven, tag: "1.0.5",
+			expectedRequests: []string{"PUT area21_contracts baseline M1 nostr-relay nip11-info strfry", "DELETE area21_components baseline nostr-relay strfry"},
+		},
+		{
+			name: "result without recorded images - should return it to planned", target: "baseline", status: "1", tag: "1.0.4",
+			expectedRequests: []string{"PUT area21_contracts baseline M1 nostr-relay nip11-info strfry", "DELETE area21_components baseline nostr-relay strfry"},
+		},
+		{name: "already planned - should leave it", target: "baseline", status: "-1", tag: "1.0.4"},
+		{name: "override target - should keep results of other images", target: "override:strfry=1.0.5", status: "1", images: "strfry=dockurr/strfry:1.0.5", tag: "1.0.4"},
+		{
+			name: "reset - should drop the metrics too", target: "baseline", status: "1", images: proven, tag: "1.0.4", reset: true,
+			expectedRequests: []string{"PUT area21_contracts baseline M1 nostr-relay nip11-info strfry", "DELETE area21_components baseline nostr-relay strfry"},
+		},
+	}
+
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			var requests []string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodGet {
+					_ = json.NewEncoder(w).Encode(map[string]any{"data": []map[string]any{{
+						"labels":                 map[string]string{"job": pushJobName, "target": tc.target, "milestone": "M1", "seam": "nostr-relay", "check": "nip11-info", "variant": "strfry"},
+						"area21_contract_status": map[string]any{"metrics": []map[string]any{{"value": tc.status}}},
+						"area21_contract_images": map[string]any{"metrics": []map[string]any{{"labels": map[string]string{"images": tc.images}}}},
+					}}})
+					return
+				}
+				if req := r.Method + " " + decodePushPath(t, r.URL.Path); strings.HasSuffix(req, "nip11-info strfry") || r.Method == http.MethodDelete {
+					requests = append(requests, req)
+				}
+			}))
+			defer srv.Close()
+
+			m := versions.Manifest{Components: map[string]versions.Component{"strfry": {Repository: "dockurr/strfry", Tag: tc.tag}}}
+			_, err := SeedCatalog(context.Background(), PushConfig{BaseURL: srv.URL, HTTPClient: srv.Client()}, m, tc.target, tc.reset)
+			require.NoError(t, err)
+			assert.Equal(t, tc.expectedRequests, requests)
+		})
+	}
+}
+
+func TestPublishResults_FailedPush(t *testing.T) {
+	results := []Result{
+		{Seam: "bitcoind", Check: "rpc-and-mine", Err: errors.New("boom")},
+		{Seam: "bitcoind", Check: "zmq-endpoints", Err: errors.New("boom")},
+		{Seam: "cln<->cln", Check: "bolt11-payment", Err: errors.New("boom")},
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	var requests []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cancel()
+		requests = append(requests, r.Method+" "+decodePushPath(t, r.URL.Path))
+		if len(requests) == 2 {
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte("disk full"))
+		}
+	}))
+	defer srv.Close()
+
+	err := PublishResults(ctx, PushConfig{BaseURL: srv.URL, HTTPClient: srv.Client()}, "baseline", results)
+	require.EqualError(t, err, "push metric bitcoind/zmq-endpoints status 500: disk full")
+	assert.Equal(t, []string{
+		"PUT area21_contracts baseline M1 bitcoind rpc-and-mine",
+		"PUT area21_contracts baseline M1 bitcoind zmq-endpoints",
+		"PUT area21_contracts baseline M1 cln<->cln bolt11-payment",
+		"DELETE area21_components baseline bitcoind regtest",
+		"DELETE area21_components baseline lightning cln",
+	}, requests)
+}
+
+func TestProbeObservability_Refusals(t *testing.T) {
+	t.Run("pushgateway target is down - should fail", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`{"data":{"activeTargets":[{"labels":{"job":"pushgateway"},"health":"down"}]}}`))
+		}))
+		defer srv.Close()
+		output, err := probePrometheusTargets(context.Background(), srv.Client(), srv.URL, "")
+		require.EqualError(t, err, "prometheus pushgateway scrape target is not up yet (activeTargets=1)")
+		assert.Empty(t, output)
+	})
+
+	t.Run("grafana serves another dashboard - should fail", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`{"dashboard":{"uid":"home"}}`))
+		}))
+		defer srv.Close()
+		output, err := probeGrafanaDashboards(context.Background(), srv.Client(), srv.URL, "")
+		require.EqualError(t, err, `unexpected dashboard uid "home" (want "area21-roadmap")`)
+		assert.Empty(t, output)
+	})
 }
 
 func decodePushPath(t *testing.T, path string) string {

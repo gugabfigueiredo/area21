@@ -13,6 +13,17 @@ import (
 	"github.com/gugabfigueiredo/area21/versions"
 )
 
+// DeployError names the component whose installation or bootstrap failed.
+type DeployError struct {
+	Component string
+	Err       error
+}
+
+func (e *DeployError) Error() string { return e.Err.Error() }
+
+// Unwrap returns the underlying failure.
+func (e *DeployError) Unwrap() error { return e.Err }
+
 func (m *Manager) deployProfile(ctx context.Context, kc, ns, runID string, opts UpOptions) (Credentials, error) {
 	if opts.Profile == "" || opts.Profile == ProfileNone {
 		return Credentials{}, nil
@@ -34,20 +45,20 @@ func (m *Manager) deployProfile(ctx context.Context, kc, ns, runID string, opts 
 
 	if opts.Profile.HasBitcoind() {
 		if err := m.installBitcoind(ctx, kc, ns, chartRoot, opts.Manifest); err != nil {
-			return Credentials{}, err
+			return Credentials{}, &DeployError{Component: "bitcoind", Err: err}
 		}
 		if err := m.bootstrapBitcoind(ctx, kc, ns); err != nil {
-			return Credentials{}, err
+			return Credentials{}, &DeployError{Component: "bitcoind", Err: err}
 		}
 	}
 
 	if opts.Profile.HasCLN() {
 		if err := m.installCLNPair(ctx, kc, ns, chartRoot, opts.Manifest); err != nil {
-			return Credentials{}, err
+			return Credentials{}, &DeployError{Component: "cln", Err: err}
 		}
 		clnCreds, err := m.bootstrapCLN(ctx, kc, ns)
 		if err != nil {
-			return Credentials{}, err
+			return Credentials{}, &DeployError{Component: "cln", Err: err}
 		}
 		creds.CLNAliceRune = clnCreds.CLNAliceRune
 		creds.CLNBobRune = clnCreds.CLNBobRune
@@ -57,7 +68,7 @@ func (m *Manager) deployProfile(ctx context.Context, kc, ns, runID string, opts 
 
 	if opts.Profile.HasRelay() {
 		if err := m.installRelay(ctx, kc, ns, runID, chartRoot, opts.Relay, opts.RequireAuth, opts.Manifest); err != nil {
-			return Credentials{}, err
+			return Credentials{}, &DeployError{Component: string(opts.Relay), Err: err}
 		}
 	}
 	return creds, nil
@@ -92,7 +103,7 @@ func (m *Manager) installBitcoind(ctx context.Context, kc, ns, chartRoot string,
 		"--set-string", "image.tag="+comp.Tag,
 		"--set-string", "image.digest="+comp.Digest,
 	)
-	if _, err := m.runner.Run(ctx, "helm", args...); err != nil {
+	if err := m.installRelease(ctx, kc, ns, "bitcoind", args); err != nil {
 		return fmt.Errorf("helm install bitcoind: %w", err)
 	}
 	return nil
@@ -115,7 +126,7 @@ func (m *Manager) installCLN(ctx context.Context, kc, ns, chartRoot, nodeName, a
 		"--set-string", "image.digest="+clnComp.Digest,
 		"--set-string", "bitcoind.image="+btcComp.Image(),
 	)
-	if _, err := m.runner.Run(ctx, "helm", args...); err != nil {
+	if err := m.installRelease(ctx, kc, ns, nodeName, args); err != nil {
 		return fmt.Errorf("helm install %s: %w", nodeName, err)
 	}
 	return nil
@@ -135,7 +146,7 @@ func (m *Manager) installRelay(ctx context.Context, kc, ns, runID, chartRoot str
 		"--set-string", "image.digest="+comp.Digest,
 		"--set", "khatru.requireAuth="+strconv.FormatBool(requireAuth),
 	)
-	if _, err := m.runner.Run(ctx, "helm", args...); err != nil {
+	if err := m.installRelease(ctx, kc, ns, "nostr-relay", args); err != nil {
 		return fmt.Errorf("helm install nostr-relay: %w", err)
 	}
 	return nil

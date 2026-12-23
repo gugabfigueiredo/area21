@@ -53,7 +53,7 @@ a21 obs up
 a21 obs status
 a21 obs seed
 a21 obs verify
-a21 obs down
+a21 obs down --force  # deletes the scorecard and its history
 # Open http://grafana.localhost:21080 and http://prometheus.localhost:21080
 ```
 

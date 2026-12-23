@@ -46,6 +46,21 @@ func ParseProfile(raw string) (Profile, error) {
 	}
 }
 
+// Components lists the manifest components the profile deploys with relay.
+func (p Profile) Components(relay RelayVariant) []string {
+	var out []string
+	if p.HasBitcoind() {
+		out = append(out, "bitcoind")
+	}
+	if p.HasCLN() {
+		out = append(out, "cln")
+	}
+	if p.HasRelay() {
+		out = append(out, string(relay))
+	}
+	return out
+}
+
 // ParseRelayVariant validates a relay variant name, defaulting empty to RelayStrfry.
 func ParseRelayVariant(raw string) (RelayVariant, error) {
 	switch strings.ToLower(strings.TrimSpace(raw)) {

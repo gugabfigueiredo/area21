@@ -22,6 +22,7 @@ const (
 	localPrometheusHost  = "prometheus.localhost"
 	localGrafanaHost     = "grafana.localhost"
 	envPushgatewayURL    = "A21_PUSHGATEWAY_URL"
+	baselineTarget       = "baseline"
 )
 
 func runObs(ctx context.Context, args []string, stdout, stderr io.Writer, d deps) error {
@@ -38,7 +39,7 @@ func runObs(ctx context.Context, args []string, stdout, stderr io.Writer, d deps
 	case "seed":
 		return runObsSeed(ctx, args[1:], stdout, stderr)
 	case "verify":
-		return runObsVerify(ctx, args[1:], stdout, stderr)
+		return runObsVerify(ctx, args[1:], stdout, stderr, d)
 	default:
 		return fmt.Errorf("%w: unknown obs subcommand %q", errUsage, args[0])
 	}
@@ -102,7 +103,11 @@ func runObsUp(ctx context.Context, args []string, stdout, stderr io.Writer, d de
 		return nil
 	}
 
-	seeded, err := verify.SeedCatalog(ctx, pushCfg, "baseline", false)
+	pinned, err := area21.DefaultManifest()
+	if err != nil {
+		return err
+	}
+	seeded, err := verify.SeedCatalog(ctx, pushCfg, pinned, baselineTarget, false)
 	if err != nil {
 		return fmt.Errorf("seed contract catalog: %w", err)
 	}
@@ -110,9 +115,13 @@ func runObsUp(ctx context.Context, args []string, stdout, stderr io.Writer, d de
 
 	promURL, promHost := resolveEndpoint(kc, *prometheusURL, localPrometheusHost)
 	grafURL, grafHost := resolveEndpoint(kc, *grafanaURL, localGrafanaHost)
-	results := verify.CheckObservability(ctx, d.httpClient, promURL, promHost, grafURL, grafHost)
+	target, err := metricsTargetFor("", m, lab.ObservabilityComponents())
+	if err != nil {
+		return err
+	}
+	results := verify.WithImages(verify.CheckObservability(ctx, d.httpClient, promURL, promHost, grafURL, grafHost), m)
 	printVerifyResults(stdout, results)
-	if err := verify.PublishResults(ctx, pushCfg, "baseline", results); err != nil {
+	if err := verify.PublishResults(ctx, pushCfg, target, results); err != nil {
 		return fmt.Errorf("publish observability checks: %w", err)
 	}
 	if !verify.AllPassed(results) {
@@ -123,6 +132,7 @@ func runObsUp(ctx context.Context, args []string, stdout, stderr io.Writer, d de
 
 func runObsDown(ctx context.Context, args []string, stdout, stderr io.Writer, d deps) error {
 	fs := flag.NewFlagSet("obs down", flag.ContinueOnError)
+	force := fs.Bool("force", false, "confirm deleting the scorecard and its whole history")
 	fs.SetOutput(stderr)
 	kubeconfig := fs.String("kubeconfig", "", "path to isolated kubeconfig")
 	kubeCtx := fs.String("context", "", "kubernetes context")
@@ -138,7 +148,7 @@ func runObsDown(ctx context.Context, args []string, stdout, stderr io.Writer, d 
 		return err
 	}
 	mgr := lab.NewManager(d.labRun, lab.Options{Kubeconfig: kc, Context: *kubeCtx})
-	if err := mgr.ObservabilityDown(ctx); err != nil {
+	if err := mgr.ObservabilityDown(ctx, lab.DownOptions{Force: *force}); err != nil {
 		return err
 	}
 	fmt.Fprintf(stdout, "deleted %s\n", lab.ObservabilityNamespace)
@@ -202,7 +212,11 @@ func runObsSeed(ctx context.Context, args []string, stdout, stderr io.Writer) er
 	if pushCfg.BaseURL == "" {
 		return errors.New("pushgateway url could not be inferred; pass --pushgateway or set A21_PUSHGATEWAY_URL")
 	}
-	seeded, err := verify.SeedCatalog(ctx, pushCfg, *target, *reset)
+	pinned, err := area21.DefaultManifest()
+	if err != nil {
+		return err
+	}
+	seeded, err := verify.SeedCatalog(ctx, pushCfg, pinned, *target, *reset)
 	if err != nil {
 		return err
 	}
@@ -210,14 +224,15 @@ func runObsSeed(ctx context.Context, args []string, stdout, stderr io.Writer) er
 	return nil
 }
 
-func runObsVerify(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+func runObsVerify(ctx context.Context, args []string, stdout, stderr io.Writer, d deps) error {
 	fs := flag.NewFlagSet("obs verify", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	kubeconfig := fs.String("kubeconfig", "", "path to isolated kubeconfig")
 	pushgatewayURL := fs.String("pushgateway", "", "explicit Pushgateway URL")
 	prometheusURL := fs.String("prometheus", "", "explicit Prometheus URL")
 	grafanaURL := fs.String("grafana", "", "explicit Grafana URL")
-	target := fs.String("target", "baseline", "metrics target label")
+	kubeCtx := fs.String("context", "", "kubernetes context")
+	requested := fs.String("target", "", "metrics target label (defaults to baseline, or override:<k=v> when the deployed images differ from the pinned manifest)")
 	noMetrics := fs.Bool("no-metrics", false, "skip pushing results to Pushgateway")
 	if err := parseFlags(fs, args); err != nil {
 		return err
@@ -235,16 +250,25 @@ func runObsVerify(ctx context.Context, args []string, stdout, stderr io.Writer) 
 	if promURL == "" || grafURL == "" {
 		return errors.New("observability urls could not be inferred; pass --prometheus and --grafana")
 	}
-	results := verify.CheckObservability(ctx, nil, promURL, promHost, grafURL, grafHost)
+	results := verify.CheckObservability(ctx, d.httpClient, promURL, promHost, grafURL, grafHost)
 	printVerifyResults(stdout, results)
 
 	if !*noMetrics {
-		pushCfg, explicit := resolvePushConfig(kc, *pushgatewayURL, nil)
+		pushCfg, explicit := resolvePushConfig(kc, *pushgatewayURL, d.httpClient)
 		if pushCfg.BaseURL != "" && (explicit || verify.PushgatewayReady(ctx, pushCfg)) {
-			if err := verify.PublishResults(ctx, pushCfg, *target, results); err != nil {
+			mgr := lab.NewManager(d.labRun, lab.Options{Kubeconfig: kc, Context: *kubeCtx})
+			deployed, err := mgr.ObservabilityImages(ctx)
+			if err != nil {
+				return err
+			}
+			target, err := metricsTargetFor(*requested, deployed, lab.ObservabilityComponents())
+			if err != nil {
+				return err
+			}
+			if err := verify.PublishResults(ctx, pushCfg, target, verify.WithImages(results, deployed)); err != nil {
 				return fmt.Errorf("publish metrics: %w", err)
 			}
-			fmt.Fprintf(stdout, "metrics=pushed target=%s count=%d\n", *target, len(results))
+			fmt.Fprintf(stdout, "metrics=pushed target=%s count=%d\n", target, len(results))
 		} else {
 			fmt.Fprintln(stderr, "a21: pushgateway not reachable; scorecard not updated")
 		}

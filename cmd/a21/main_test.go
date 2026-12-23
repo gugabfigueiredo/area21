@@ -9,11 +9,15 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/gugabfigueiredo/area21/lab"
+	"github.com/gugabfigueiredo/area21/verify"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -154,7 +158,7 @@ func TestRun(t *testing.T) {
 		},
 		{
 			name: "obs down - should uninstall helm release before deleting namespace",
-			args: []string{"obs", "down", "--kubeconfig", area21KC},
+			args: []string{"obs", "down", "--force", "--kubeconfig", area21KC},
 			runner: &labRunnerStub{
 				outputs: map[string][]byte{
 					"kubectl --kubeconfig " + area21KC + " get namespace a21-observability -o json --ignore-not-found=true": []byte(`{"metadata":{"name":"a21-observability","labels":{"app.kubernetes.io/managed-by":"area21","area21.dev/ephemeral":"false"}}}`),
@@ -162,6 +166,7 @@ func TestRun(t *testing.T) {
 			},
 			expectedOutput: "deleted a21-observability\n",
 			expectedRunCalled: []string{
+				"kubectl --kubeconfig " + area21KC + " get namespace a21-observability -o json --ignore-not-found=true",
 				"helm uninstall observability --kubeconfig " + area21KC + " --namespace a21-observability --ignore-not-found",
 				"kubectl --kubeconfig " + area21KC + " get namespace a21-observability -o json --ignore-not-found=true",
 				"kubectl --kubeconfig " + area21KC + " delete namespace a21-observability --ignore-not-found=true --wait=true",
@@ -261,6 +266,7 @@ func TestRunVerify_DeployFailure(t *testing.T) {
 		name           string
 		args           []string
 		cancelled      bool
+		helmError      error
 		expectedTarget string
 		expectedChecks []string
 	}{
@@ -278,7 +284,13 @@ func TestRunVerify_DeployFailure(t *testing.T) {
 		},
 		{
 			name:      "run interrupted by the user - should publish nothing",
+			args:      []string{"--override", "strfry=1.0.5"},
 			cancelled: true,
+		},
+		{
+			name:      "helm is not installed - should publish nothing",
+			args:      []string{"--override", "strfry=1.0.5"},
+			helmError: &exec.Error{Name: "helm", Err: exec.ErrNotFound},
 		},
 	}
 
@@ -307,7 +319,11 @@ func TestRunVerify_DeployFailure(t *testing.T) {
 			}))
 			defer srv.Close()
 
-			runner := &failingHelmStub{onHelm: func() {
+			helmErr := errors.New("context deadline exceeded")
+			if tc.helmError != nil {
+				helmErr = tc.helmError
+			}
+			runner := &failingHelmStub{err: helmErr, onHelm: func() {
 				if tc.cancelled {
 					cancel()
 				}
@@ -316,9 +332,178 @@ func TestRunVerify_DeployFailure(t *testing.T) {
 			var stdout, stderr bytes.Buffer
 			err := run(ctx, args, &stdout, &stderr, deps{labRun: runner, newID: func() (string, error) { return "demo1", nil }})
 
-			require.ErrorContains(t, err, "helm install nostr-relay: context deadline exceeded")
+			require.ErrorContains(t, err, "helm install nostr-relay: "+helmErr.Error())
 			assert.Equal(t, tc.expectedTarget, target)
 			assert.Equal(t, tc.expectedChecks, checks)
+		})
+	}
+}
+
+func TestRunVerify_CompletedRun(t *testing.T) {
+	relay := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"name":"fake","supported_nips":[1,11]}`))
+	}))
+	defer relay.Close()
+	bin := t.TempDir()
+	forward := "#!/bin/sh\necho \"Forwarding from 127.0.0.1:" + relay.URL[strings.LastIndex(relay.URL, ":")+1:] + " -> 7777\"\nexec sleep 30\n"
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "kubectl"), []byte(forward), 0o700))
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+
+	tt := []struct {
+		name           string
+		pushStatus     int
+		noMetrics      bool
+		expectedOutput []string
+		expectedError  string
+	}{
+		{
+			name:           "one contract fails - should publish each result and exit with an error",
+			pushStatus:     http.StatusAccepted,
+			expectedOutput: []string{"nip11-info 1", "nip01-roundtrip 0"},
+			expectedError:  "contract verification failed",
+		},
+		{
+			name:           "scorecard refuses the results - should say so in the error",
+			pushStatus:     http.StatusInternalServerError,
+			expectedOutput: []string{"nip11-info 1", "nip01-roundtrip 0"},
+			expectedError:  "publish verify metrics: push metric nostr-relay/nip11-info status 500: ",
+		},
+		{
+			name:          "metrics are turned off - should publish nothing",
+			noMetrics:     true,
+			expectedError: "contract verification failed",
+		},
+	}
+
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			var output []string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				labels := strings.Split(r.URL.Path, "/")
+				if i := slices.Index(labels, "check@base64"); i > 0 {
+					body, _ := io.ReadAll(r.Body)
+					_, status, _ := strings.Cut(string(body), "\narea21_contract_status ")
+					output = append(output, decodeLabel(t, labels[i+1])+" "+strings.SplitN(status, "\n", 2)[0])
+				}
+				w.WriteHeader(tc.pushStatus)
+			}))
+			defer srv.Close()
+
+			args := []string{"verify", "--profile", "nostr", "--check-ingress=false", "--override", "strfry=1.0.5",
+				"--kubeconfig", filepath.Join(t.TempDir(), "area21.yaml"), "--pushgateway", srv.URL, "--no-metrics=" + strconv.FormatBool(tc.noMetrics)}
+			var stdout, stderr bytes.Buffer
+			err := run(context.Background(), args, &stdout, &stderr, deps{labRun: &labRunnerStub{}, newID: func() (string, error) { return "demo1", nil }})
+			require.ErrorContains(t, err, tc.expectedError)
+			assert.Equal(t, tc.expectedOutput, output)
+		})
+	}
+}
+
+func TestPublishVerifyResults_OutdatedBaseline(t *testing.T) {
+	var output []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			_, _ = w.Write([]byte(`{"data":[{"labels":{"job":"area21_contracts","target":"baseline","milestone":"M1","seam":"bitcoind","check":"rpc-and-mine"},
+				"area21_contract_status":{"metrics":[{"value":"1"}]},
+				"area21_contract_images":{"metrics":[{"labels":{"images":"bitcoind=bitcoin/bitcoin:1.0"},"value":"1"}]}}]}`))
+			return
+		}
+		labels := strings.Split(r.URL.Path, "/")
+		if i := slices.Index(labels, "check@base64"); i > 0 && decodeLabel(t, labels[i+1]) == "rpc-and-mine" {
+			body, _ := io.ReadAll(r.Body)
+			_, status, _ := strings.Cut(string(body), "\narea21_contract_status ")
+			output = append(output, strings.SplitN(status, "\n", 2)[0])
+		}
+	}))
+	defer srv.Close()
+
+	results := []verify.Result{{Seam: "nostr-relay", Check: "nip11-info", Variant: "strfry", Passed: true}}
+	cfg := verify.PushConfig{BaseURL: srv.URL, HTTPClient: srv.Client()}
+	require.NoError(t, publishVerifyResults(context.Background(), io.Discard, io.Discard, cfg, true, "baseline", results))
+	assert.Equal(t, []string{"-1"}, output)
+}
+
+func TestRunVerify_MisleadingFlags(t *testing.T) {
+	tt := []struct {
+		name          string
+		args          []string
+		expectedError error
+	}{
+		{
+			name:          "baseline target with another version - should refuse",
+			args:          []string{"--override", "strfry=1.0.5", "--target", "baseline"},
+			expectedError: errors.New("usage: --target baseline is only for the pinned versions; this run is override:strfry=1.0.5"),
+		},
+		{
+			name:          "override of a component the profile does not deploy - should refuse",
+			args:          []string{"--override", "bitcoind=99.9"},
+			expectedError: errors.New("usage: --override bitcoind has no effect: profile nostr deploys only strfry"),
+		},
+	}
+
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			runner := &labRunnerStub{}
+			args := append([]string{"verify", "--profile", "nostr", "--kubeconfig", filepath.Join(t.TempDir(), "area21.yaml")}, tc.args...)
+			err := run(context.Background(), args, io.Discard, io.Discard, deps{labRun: runner})
+			require.EqualError(t, err, tc.expectedError.Error())
+			assert.Empty(t, runner.RunCalledWith)
+		})
+	}
+}
+
+func TestRunObsUp_Target(t *testing.T) {
+	stack := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/targets"):
+			_, _ = w.Write([]byte(`{"data":{"activeTargets":[{"labels":{"job":"pushgateway"},"health":"up"}]}}`))
+		case strings.HasSuffix(r.URL.Path, "/query"):
+			_, _ = w.Write([]byte(`{"data":{"result":[{"value":[1,"36"]}]}}`))
+		default:
+			_, _ = w.Write([]byte(`{"dashboard":{"uid":"` + filepath.Base(r.URL.Path) + `"}}`))
+		}
+	}))
+	defer stack.Close()
+	empty := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"dashboard":{"uid":"` + filepath.Base(r.URL.Path) + `"},"data":{"result":[]}}`))
+	}))
+	defer empty.Close()
+
+	tt := []struct {
+		name           string
+		args           []string
+		expectedOutput string
+		expectedError  error
+	}{
+		{name: "pinned versions - should publish under baseline", expectedOutput: "baseline"},
+		{name: "another grafana - should publish under its override", args: []string{"--override", "grafana=9.9.9"}, expectedOutput: "override:grafana=9.9.9"},
+		{name: "grafana serves no contract series - should fail", args: []string{"--grafana", empty.URL}, expectedOutput: "baseline", expectedError: errors.New("observability verification failed")},
+	}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			var output string
+			push := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodGet {
+					_, _ = w.Write([]byte(`{"data":[]}`))
+					return
+				}
+				body, _ := io.ReadAll(r.Body)
+				labels := strings.Split(r.URL.Path, "/")
+				if strings.Contains(string(body), "\narea21_contract_status 1\n") {
+					output = decodeLabel(t, labels[slices.Index(labels, "target@base64")+1])
+				}
+			}))
+			defer push.Close()
+
+			args := append([]string{"obs", "up", "--kubeconfig", filepath.Join(t.TempDir(), "area21.yaml"),
+				"--pushgateway", push.URL, "--prometheus", stack.URL, "--grafana", stack.URL}, tc.args...)
+			err := run(context.Background(), args, io.Discard, io.Discard, deps{labRun: &labRunnerStub{}})
+			if tc.expectedError != nil {
+				require.EqualError(t, err, tc.expectedError.Error())
+			} else {
+				require.NoError(t, err)
+			}
+			assert.Equal(t, tc.expectedOutput, output)
 		})
 	}
 }
@@ -333,12 +518,13 @@ func decodeLabel(t *testing.T, raw string) string {
 type failingHelmStub struct {
 	lab.Runner
 	onHelm func()
+	err    error
 }
 
 func (r *failingHelmStub) Run(_ context.Context, name string, _ ...string) ([]byte, error) {
 	if name == "helm" {
 		r.onHelm()
-		return nil, errors.New("context deadline exceeded")
+		return nil, r.err
 	}
 	return nil, nil
 }

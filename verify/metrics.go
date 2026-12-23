@@ -5,10 +5,12 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -24,6 +26,7 @@ const (
 	componentPushJobName = "area21_components"
 	defaultMetricsTarget = "baseline"
 	maxPushResponseBytes = 64 << 10
+	publishTimeout       = time.Minute
 )
 
 // MetricSample records a single provable component metric emitted by a verification check.
@@ -69,11 +72,11 @@ func TargetLabel(overrides map[string]string) string {
 	return "override:" + strings.Join(parts, ",")
 }
 
-// TargetFor labels a run by how the images in m differ from the pinned ones in base.
-func TargetFor(base, m versions.Manifest) string {
+// TargetFor labels a run by how the images of components in m differ from the pinned ones in base.
+func TargetFor(base, m versions.Manifest, components []string) string {
 	changed := make(map[string]string)
-	for name, c := range m.Components {
-		pinned := base.Components[name]
+	for _, name := range components {
+		c, pinned := m.Components[name], base.Components[name]
 		if c.Image() == pinned.Image() {
 			continue
 		}
@@ -108,8 +111,9 @@ func PushgatewayReady(ctx context.Context, cfg PushConfig) bool {
 	return resp.StatusCode/100 == 2
 }
 
-// SeedCatalog pushes PLANNED (-1) status metrics for catalog contracts not yet present in Pushgateway.
-func SeedCatalog(ctx context.Context, cfg PushConfig, target string, reset bool) (int, error) {
+// SeedCatalog marks as PLANNED (-1) every catalog contract that target has no current result for.
+// A baseline result counts as current only if it was proven with the images pinned in m.
+func SeedCatalog(ctx context.Context, cfg PushConfig, m versions.Manifest, target string, reset bool) (int, error) {
 	if strings.TrimSpace(cfg.BaseURL) == "" {
 		return 0, fmt.Errorf("pushgateway url is required")
 	}
@@ -117,23 +121,26 @@ func SeedCatalog(ctx context.Context, cfg PushConfig, target string, reset bool)
 		target = defaultMetricsTarget
 	}
 
-	var existing map[contractKey]struct{}
-	if !reset {
-		var err error
-		existing, err = listExistingContracts(ctx, cfg)
-		if err != nil {
-			return 0, err
-		}
+	existing, err := listExistingContracts(ctx, cfg)
+	if err != nil {
+		return 0, err
 	}
 
 	seeded := 0
 	for _, c := range Catalog() {
 		key := contractKey{Target: target, Milestone: c.Milestone, Seam: c.Seam, Check: c.Check, Variant: c.Variant}
-		if _, ok := existing[key]; ok {
+		prev, ok := existing[key]
+		current := ok && (prev.planned || target != defaultMetricsTarget || prev.images == contractImages(m, c.Seam, c.Variant))
+		if current && !reset {
 			continue
 		}
-		if err := pushContractMetric(ctx, cfg, key, StatusPlanned, 0, 0); err != nil {
+		if err := pushContractMetric(ctx, cfg, key, contractSample{status: StatusPlanned}); err != nil {
 			return seeded, err
+		}
+		if gk, hasGroup := componentGroupOf(Result{Seam: c.Seam, Variant: c.Variant}); hasGroup && ok && !prev.planned {
+			if err := pushComponentGroup(ctx, cfg, target, gk, nil); err != nil {
+				return seeded, err
+			}
 		}
 		seeded++
 	}
@@ -141,6 +148,7 @@ func SeedCatalog(ctx context.Context, cfg PushConfig, target string, reset bool)
 }
 
 // PublishResults pushes PASS/FAIL metrics for each Result to Pushgateway under target.
+// It attempts every push even after a failure or a cancelled ctx, so one run is never half published.
 func PublishResults(ctx context.Context, cfg PushConfig, target string, results []Result) error {
 	if strings.TrimSpace(cfg.BaseURL) == "" {
 		return fmt.Errorf("pushgateway url is required")
@@ -153,6 +161,10 @@ func PublishResults(ctx context.Context, cfg PushConfig, target string, results 
 		nowFn = time.Now
 	}
 	ts := nowFn().UTC().Unix()
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), publishTimeout)
+	defer cancel()
+
+	var errs []error
 
 	for _, r := range results {
 		ms := r.Milestone
@@ -170,11 +182,11 @@ func PublishResults(ctx context.Context, cfg PushConfig, target string, results 
 			Check:     r.Check,
 			Variant:   r.Variant,
 		}
-		if err := pushContractMetric(ctx, cfg, key, status, r.Duration.Seconds(), ts); err != nil {
-			return err
-		}
+		sample := contractSample{status: status, durationSec: r.Duration.Seconds(), timestampSec: ts, images: r.Images}
+		errs = append(errs, pushContractMetric(ctx, cfg, key, sample))
 	}
-	return publishComponentSamples(ctx, cfg, target, results)
+	errs = append(errs, publishComponentSamples(ctx, cfg, target, results))
+	return errors.Join(errs...)
 }
 
 type componentGroupKey struct {
@@ -214,12 +226,11 @@ func publishComponentSamples(ctx context.Context, cfg PushConfig, target string,
 		}
 		return strings.Compare(a.Variant, b.Variant)
 	})
+	var errs []error
 	for _, gk := range keys {
-		if err := pushComponentGroup(ctx, cfg, target, gk, grouped[gk]); err != nil {
-			return err
-		}
+		errs = append(errs, pushComponentGroup(ctx, cfg, target, gk, grouped[gk]))
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 func componentGroupOf(r Result) (componentGroupKey, bool) {
@@ -330,7 +341,14 @@ func (c PushConfig) client(defaultTimeout time.Duration) *http.Client {
 	return &http.Client{Timeout: defaultTimeout}
 }
 
-func pushContractMetric(ctx context.Context, cfg PushConfig, key contractKey, status int, durationSec float64, timestampSec int64) error {
+type contractSample struct {
+	status       int
+	durationSec  float64
+	timestampSec int64
+	images       string
+}
+
+func pushContractMetric(ctx context.Context, cfg PushConfig, key contractKey, s contractSample) error {
 	url := fmt.Sprintf(
 		"%s/metrics/job/%s/target@base64/%s/milestone@base64/%s/seam@base64/%s/check@base64/%s",
 		strings.TrimRight(cfg.BaseURL, "/"),
@@ -353,10 +371,15 @@ func pushContractMetric(ctx context.Context, cfg PushConfig, key contractKey, st
 			"# HELP area21_contract_last_run_timestamp_seconds Unix timestamp of the latest contract verification run.\n"+
 			"# TYPE area21_contract_last_run_timestamp_seconds gauge\n"+
 			"area21_contract_last_run_timestamp_seconds %d\n",
-		status,
-		durationSec,
-		timestampSec,
+		s.status,
+		s.durationSec,
+		s.timestampSec,
 	)
+	if s.images != "" {
+		body += "# HELP area21_contract_images Images the latest contract verification ran against.\n" +
+			"# TYPE area21_contract_images gauge\n" +
+			"area21_contract_images" + formatPromLabels(map[string]string{"images": s.images}) + " 1\n"
+	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPut, url, strings.NewReader(body))
 	if err != nil {
@@ -383,7 +406,12 @@ func pushContractMetric(ctx context.Context, cfg PushConfig, key contractKey, st
 	return nil
 }
 
-func listExistingContracts(ctx context.Context, cfg PushConfig) (map[contractKey]struct{}, error) {
+type existingContract struct {
+	planned bool
+	images  string
+}
+
+func listExistingContracts(ctx context.Context, cfg PushConfig) (map[contractKey]existingContract, error) {
 	url := strings.TrimRight(cfg.BaseURL, "/") + "/api/v1/metrics"
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
@@ -410,13 +438,15 @@ func listExistingContracts(ctx context.Context, cfg PushConfig) (map[contractKey
 		Status string `json:"status"`
 		Data   []struct {
 			Labels map[string]string `json:"labels"`
+			Status pushedMetric      `json:"area21_contract_status"`
+			Images pushedMetric      `json:"area21_contract_images"`
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(body, &payload); err != nil {
 		return nil, fmt.Errorf("decode pushgateway metrics: %w", err)
 	}
 
-	out := make(map[contractKey]struct{}, len(payload.Data))
+	out := make(map[contractKey]existingContract, len(payload.Data))
 	for _, group := range payload.Data {
 		if group.Labels["job"] != pushJobName {
 			continue
@@ -429,10 +459,24 @@ func listExistingContracts(ctx context.Context, cfg PushConfig) (map[contractKey
 			Variant:   group.Labels["variant"],
 		}
 		if key.Seam != "" && key.Check != "" {
-			out[key] = struct{}{}
+			var found existingContract
+			if len(group.Status.Metrics) > 0 {
+				found.planned = group.Status.Metrics[0].Value == strconv.Itoa(StatusPlanned)
+			}
+			if len(group.Images.Metrics) > 0 {
+				found.images = group.Images.Metrics[0].Labels["images"]
+			}
+			out[key] = found
 		}
 	}
 	return out, nil
+}
+
+type pushedMetric struct {
+	Metrics []struct {
+		Labels map[string]string `json:"labels"`
+		Value  string            `json:"value"`
+	} `json:"metrics"`
 }
 
 func encodePushLabel(v string) string {

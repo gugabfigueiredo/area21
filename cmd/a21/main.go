@@ -11,8 +11,10 @@ import (
 	"math"
 	"net/http"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -403,16 +405,16 @@ func runUp(ctx context.Context, args []string, stdout, stderr io.Writer, d deps)
 	fmt.Fprintf(stdout, "namespace=%s run_id=%s profile=%s relay=%s persistent=%t\n", env.Namespace, env.RunID, env.Profile, env.Relay, env.Persistent)
 	if env.Profile.HasBitcoind() {
 		fmt.Fprintf(stdout, "bitcoind_rpc_user=%s bitcoind_rpc_pass=%s\n", env.Credentials.BitcoindRPCUser, env.Credentials.BitcoindRPCPass)
-		fmt.Fprintf(stdout, "port_forward_bitcoind=kubectl --kubeconfig %s -n %s port-forward svc/bitcoind 18443:18443 28332:28332 28333:28333\n", env.Kubeconfig, env.Namespace)
+		fmt.Fprintf(stdout, "port_forward_bitcoind=kubectl --kubeconfig %s -n %s port-forward svc/bitcoind :18443 :28332 :28333\n", env.Kubeconfig, env.Namespace)
 	}
 	if env.Profile.HasCLN() {
 		fmt.Fprintf(stdout, "cln_alice_pubkey=%s cln_alice_rune=%s\n", env.Credentials.CLNAlicePubKey, env.Credentials.CLNAliceRune)
 		fmt.Fprintf(stdout, "cln_bob_pubkey=%s cln_bob_rune=%s\n", env.Credentials.CLNBobPubKey, env.Credentials.CLNBobRune)
-		fmt.Fprintf(stdout, "port_forward_cln=kubectl --kubeconfig %s -n %s port-forward svc/cln-alice 7171:7171\n", env.Kubeconfig, env.Namespace)
+		fmt.Fprintf(stdout, "port_forward_cln=kubectl --kubeconfig %s -n %s port-forward svc/cln-alice :7171\n", env.Kubeconfig, env.Namespace)
 	}
 	if env.Endpoints.NostrRelayIngress != "" {
 		fmt.Fprintf(stdout, "relay_ingress=%s\n", env.Endpoints.NostrRelayIngress)
-		fmt.Fprintf(stdout, "port_forward_relay=kubectl --kubeconfig %s -n %s port-forward svc/nostr-relay 7777:7777\n", env.Kubeconfig, env.Namespace)
+		fmt.Fprintf(stdout, "port_forward_relay=kubectl --kubeconfig %s -n %s port-forward svc/nostr-relay :7777\n", env.Kubeconfig, env.Namespace)
 	}
 	return nil
 }
@@ -526,20 +528,22 @@ func runVerify(ctx context.Context, args []string, stdout, stderr io.Writer, d d
 		}
 	}
 
-	target := strings.TrimSpace(*metricsTarget)
-	if target == "" {
-		pinned, err := area21.DefaultManifest()
-		if err != nil {
-			return err
+	deployed := profile.Components(relay)
+	for name := range overrides {
+		if !slices.Contains(deployed, name) {
+			return fmt.Errorf("%w: --override %s has no effect: profile %s deploys only %s", errUsage, name, profile, strings.Join(deployed, ", "))
 		}
-		target = verify.TargetFor(pinned, m)
 	}
-	publish := func(results []verify.Result) {
+	target, err := metricsTargetFor(*metricsTarget, m, deployed)
+	if err != nil {
+		return err
+	}
+	publish := func(results []verify.Result) error {
 		if *noMetrics {
-			return
+			return nil
 		}
 		pushCfg, explicit := resolvePushConfig(kc, *pushgatewayURL, d.httpClient)
-		publishVerifyResults(ctx, stdout, stderr, pushCfg, explicit, target, results)
+		return publishVerifyResults(ctx, stdout, stderr, pushCfg, explicit, target, results)
 	}
 	verifyOpts := verify.Options{RequireAuth: *requireAuth, CheckIngress: doIngress}
 
@@ -561,20 +565,25 @@ func runVerify(ctx context.Context, args []string, stdout, stderr io.Writer, d d
 		return err
 	}
 	if err != nil {
-		publish(verify.FailAll(lab.Env{Profile: profile, Relay: relay}, verifyOpts, err))
-		return err
+		var deployErr *lab.DeployError
+		if !errors.As(err, &deployErr) || errors.Is(err, exec.ErrNotFound) {
+			fmt.Fprintln(stderr, "a21: the lab itself failed, not a component; scorecard not updated")
+			return err
+		}
+		failed := verify.FailComponent(lab.Env{Profile: profile, Relay: relay, Manifest: m}, verifyOpts, deployErr.Component, deployErr.Err)
+		printVerifyResults(stdout, failed)
+		fmt.Fprintf(stderr, "a21: %s did not come up; contracts not listed above did not run\n", deployErr.Component)
+		return errors.Join(err, publish(failed))
 	}
 
 	results := verify.RunAll(ctx, env, verifyOpts)
 	_ = env.Close()
 
 	printVerifyResults(stdout, results)
-	publish(results)
+	verifyErr := publish(results)
 
-	passed := verify.AllPassed(results)
-	var verifyErr error
-	if !passed {
-		verifyErr = errors.New("contract verification failed")
+	if !verify.AllPassed(results) {
+		verifyErr = errors.Join(errors.New("contract verification failed"), verifyErr)
 		diagCtx, diagCancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		if diag, diagErr := mgr.Diagnostics(diagCtx, env.Namespace); diagErr == nil {
 			fmt.Fprintln(stderr, diag)
@@ -594,20 +603,45 @@ func runVerify(ctx context.Context, args []string, stdout, stderr io.Writer, d d
 	return verifyErr
 }
 
-func publishVerifyResults(ctx context.Context, stdout, stderr io.Writer, cfg verify.PushConfig, explicit bool, target string, results []verify.Result) {
+func publishVerifyResults(ctx context.Context, stdout, stderr io.Writer, cfg verify.PushConfig, explicit bool, target string, results []verify.Result) error {
 	if ctx.Err() != nil {
 		fmt.Fprintln(stderr, "a21: run interrupted; scorecard not updated")
-		return
+		return nil
 	}
 	if cfg.BaseURL == "" || (!explicit && !verify.PushgatewayReady(ctx, cfg)) {
 		fmt.Fprintln(stderr, "a21: pushgateway not reachable; scorecard not updated (start it with `a21 obs up`, or pass --no-metrics)")
-		return
+		return nil
+	}
+	if target == baselineTarget {
+		pinned, err := area21.DefaultManifest()
+		if err != nil {
+			return err
+		}
+		if _, err := verify.SeedCatalog(ctx, cfg, pinned, target, false); err != nil {
+			return fmt.Errorf("reset outdated contracts: %w", err)
+		}
 	}
 	if err := verify.PublishResults(ctx, cfg, target, results); err != nil {
-		fmt.Fprintf(stderr, "a21: warning: failed to publish verify metrics: %v\n", err)
-		return
+		return fmt.Errorf("publish verify metrics: %w", err)
 	}
 	fmt.Fprintf(stdout, "metrics=pushed target=%s count=%d\n", target, len(results))
+	return nil
+}
+
+func metricsTargetFor(requested string, m versions.Manifest, components []string) (string, error) {
+	pinned, err := area21.DefaultManifest()
+	if err != nil {
+		return "", err
+	}
+	actual := verify.TargetFor(pinned, m, components)
+	requested = strings.TrimSpace(requested)
+	if requested == "" {
+		return actual, nil
+	}
+	if requested == baselineTarget && actual != baselineTarget {
+		return "", fmt.Errorf("%w: --target baseline is only for the pinned versions; this run is %s", errUsage, actual)
+	}
+	return requested, nil
 }
 
 func runMine(ctx context.Context, args []string, stdout, stderr io.Writer, d deps) error {

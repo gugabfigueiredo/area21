@@ -58,11 +58,11 @@
       "title": "Balance Delta Proof",
       "gridPos": { "h": 4, "w": 4, "x": 8, "y": 0 },
       "datasource": { "type": "prometheus", "uid": "prometheus" },
-      "targets": [{ "refId": "A", "expr": "min(area21_ln_balance_delta_verified{target=\"$target\"})", "instant": true }],
+      "targets": [{ "refId": "A", "expr": "min(area21_contract_status{target=\"$target\", seam=\"cln<->cln\", check=\"bolt11-payment\"} >= 0)", "instant": true }],
       "options": { "colorMode": "background", "graphMode": "none", "reduceOptions": { "calcs": ["lastNotNull"] } },
       "fieldConfig": {
         "defaults": {
-          "mappings": [{ "type": "value", "options": { "0": { "text": "MISMATCH", "color": "red", "index": 0 }, "1": { "text": "VERIFIED", "color": "green", "index": 1 } } }]
+          "mappings": [{ "type": "value", "options": { "0": { "text": "NOT PROVEN", "color": "red", "index": 0 }, "1": { "text": "VERIFIED", "color": "green", "index": 1 } } }]
         }
       }
     },

@@ -21,7 +21,10 @@ import (
 const (
 	maxNIP11BodyBytes = 64 << 10
 	verifyPayAmount   = int64(10000)
+	payRetrySeconds   = 10
 )
+
+var errNoTip = errors.New("not proven: bitcoind gave no chain tip in this run")
 
 var expectedDashboards = []string{
 	"area21-roadmap",
@@ -43,6 +46,7 @@ type Result struct {
 	Seam      string
 	Check     string
 	Variant   string
+	Images    string
 	Passed    bool
 	Duration  time.Duration
 	Detail    string
@@ -74,14 +78,17 @@ func RunAll(ctx context.Context, env lab.Env, opts Options) []Result {
 	for _, c := range checks {
 		results = append(results, runCheck(ctx, c))
 	}
-	return results
+	return WithImages(results, env.Manifest)
 }
 
-// FailAll reports cause as the failure of every contract RunAll would have executed for env.
-func FailAll(env lab.Env, opts Options, cause error) []Result {
+// FailComponent reports cause as the failure of every contract of env that needs component.
+func FailComponent(env lab.Env, opts Options, component string, cause error) []Result {
 	checks := contractChecks(env, opts)
-	results := make([]Result, 0, len(checks))
+	var results []Result
 	for _, c := range checks {
+		if !slices.Contains(contractComponents(c.seam, c.variant), component) {
+			continue
+		}
 		results = append(results, Result{
 			Milestone: MilestoneFor(c.seam, c.name),
 			Seam:      c.seam,
@@ -90,7 +97,7 @@ func FailAll(env lab.Env, opts Options, cause error) []Result {
 			Err:       cause,
 		})
 	}
-	return results
+	return WithImages(results, env.Manifest)
 }
 
 func contractChecks(env lab.Env, opts Options) []contractCheck {
@@ -99,24 +106,34 @@ func contractChecks(env lab.Env, opts Options) []contractCheck {
 		client = &http.Client{Timeout: 15 * time.Second}
 	}
 	var checks []contractCheck
-	minHeight := 101
+	var minHeight int
 	if env.Profile.HasBitcoind() {
 		checks = append(checks, bitcoindChecks(client, env, &minHeight)...)
 	}
 	if env.Profile.HasCLN() {
 		checks = append(checks,
-			contractCheck{seam: "bitcoind<->cln", name: "sync-and-channel", run: func(ctx context.Context) (string, []MetricSample, error) {
+			contractCheck{seam: "bitcoind<->cln", name: "sync-and-channel", run: needsTip(&minHeight, func(ctx context.Context) (string, []MetricSample, error) {
 				return checkCLNSyncAndChannel(ctx, client, env, minHeight)
-			}},
-			contractCheck{seam: "cln<->cln", name: "bolt11-payment", run: func(ctx context.Context) (string, []MetricSample, error) {
+			})},
+			contractCheck{seam: "cln<->cln", name: "bolt11-payment", run: needsTip(&minHeight, func(ctx context.Context) (string, []MetricSample, error) {
 				return checkCLNPayment(ctx, client, env)
-			}},
+			})},
 		)
 	}
 	if env.Profile.HasRelay() {
 		checks = append(checks, relayChecks(client, env, opts)...)
 	}
 	return checks
+}
+
+func needsTip(minHeight *int, run func(context.Context) (string, []MetricSample, error)) func(context.Context) (string, []MetricSample, error) {
+	// WHY: Lightning nodes keep answering with their cached height after bitcoind dies.
+	return func(ctx context.Context) (string, []MetricSample, error) {
+		if *minHeight == 0 {
+			return "", nil, errNoTip
+		}
+		return run(ctx)
+	}
 }
 
 func bitcoindChecks(client *http.Client, env lab.Env, minHeight *int) []contractCheck {
@@ -652,7 +669,7 @@ func checkCLNPayment(ctx context.Context, client *http.Client, env lab.Env) (str
 		PaymentPreimage string `json:"payment_preimage"`
 	}
 	payStart := time.Now()
-	if err := clnREST(ctx, client, env.Endpoints.CLNAliceREST, env.Credentials.CLNAliceRune, "pay", map[string]any{"bolt11": inv.Bolt11}, &pay); err != nil {
+	if err := clnREST(ctx, client, env.Endpoints.CLNAliceREST, env.Credentials.CLNAliceRune, "pay", map[string]any{"bolt11": inv.Bolt11, "retry_for": payRetrySeconds}, &pay); err != nil {
 		return "", nil, fmt.Errorf("cln-alice pay: %w", err)
 	}
 	payDur := time.Since(payStart)

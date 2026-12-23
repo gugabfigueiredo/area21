@@ -180,15 +180,18 @@ func (m *Manager) bootstrapCLN(ctx context.Context, kc, ns string) (Credentials,
 }
 
 func (m *Manager) clnNewAddr(ctx context.Context, kc, ns, node string) (string, error) {
-	out, err := m.clnCLI(ctx, kc, ns, node, "newaddr")
+	out, err := m.clnCLI(ctx, kc, ns, node, "newaddr", "bech32")
 	if err != nil {
 		return "", fmt.Errorf("%s newaddr: %w", node, err)
 	}
 	var resp struct {
 		Bech32 string `json:"bech32"`
 	}
-	if err := json.Unmarshal(out, &resp); err != nil || resp.Bech32 == "" {
+	if err := json.Unmarshal(out, &resp); err != nil {
 		return "", fmt.Errorf("%s parse newaddr: %w", node, err)
+	}
+	if resp.Bech32 == "" {
+		return "", fmt.Errorf("%s newaddr returned no bech32 address", node)
 	}
 	return resp.Bech32, nil
 }
@@ -201,8 +204,11 @@ func (m *Manager) clnPubKey(ctx context.Context, kc, ns, node string) (string, e
 	var resp struct {
 		ID string `json:"id"`
 	}
-	if err := json.Unmarshal(out, &resp); err != nil || resp.ID == "" {
+	if err := json.Unmarshal(out, &resp); err != nil {
 		return "", fmt.Errorf("%s parse getinfo: %w", node, err)
+	}
+	if resp.ID == "" {
+		return "", fmt.Errorf("%s getinfo returned no id", node)
 	}
 	return resp.ID, nil
 }
@@ -219,8 +225,11 @@ func (m *Manager) clnRune(ctx context.Context, kc, ns, node string) (string, err
 	var resp struct {
 		Rune string `json:"rune"`
 	}
-	if err := json.Unmarshal(out, &resp); err != nil || resp.Rune == "" {
+	if err := json.Unmarshal(out, &resp); err != nil {
 		return "", fmt.Errorf("%s parse createrune: %w", node, err)
+	}
+	if resp.Rune == "" {
+		return "", fmt.Errorf("%s createrune returned no rune", node)
 	}
 	return resp.Rune, nil
 }

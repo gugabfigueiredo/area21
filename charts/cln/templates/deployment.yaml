@@ -62,6 +62,7 @@ spec:
             - --grpc-port={{ .Values.ports.grpc }}
             {{- if .Values.developerFlags }}
             - --developer
+            - --allow-deprecated-apis=true
             - --dev-bitcoind-poll=1
             - --dev-fast-gossip
             {{- end }}

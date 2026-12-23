@@ -30,6 +30,7 @@ var (
 	ErrUnmanagedTarget     = errors.New("namespace is not managed by area21")
 	ErrPersistentNamespace = errors.New("namespace is marked persistent; pass --force to delete")
 	ErrNamespaceNotFound   = errors.New("namespace not found")
+	ErrObservabilityTarget = errors.New("the observability stack is removed with `a21 obs down --force`")
 	ErrInvalidRelayOption  = errors.New("invalid relay option")
 	runIDPattern           = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]{0,38}[a-z0-9])?$`)
 )
@@ -217,8 +218,14 @@ func (m *Manager) Down(ctx context.Context, namespace string, opts DownOptions) 
 	if err != nil {
 		return err
 	}
+	if ns == ObservabilityNamespace {
+		return ErrObservabilityTarget
+	}
+	return m.deleteNamespace(ctx, kc, ns, opts.Force)
+}
 
-	exists, err := m.verifyDeletable(ctx, kc, ns, opts.Force)
+func (m *Manager) deleteNamespace(ctx context.Context, kc, ns string, force bool) error {
+	exists, err := m.verifyDeletable(ctx, kc, ns, force)
 	if err != nil {
 		return err
 	}

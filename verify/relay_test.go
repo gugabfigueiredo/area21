@@ -1,0 +1,197 @@
+package verify
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/gorilla/websocket"
+	"github.com/gugabfigueiredo/area21/lab"
+	"github.com/nbd-wtf/go-nostr"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func TestRunAll_RelayContracts(t *testing.T) {
+	const down = "status 503: down"
+	tt := []struct {
+		name           string
+		requireAuth    bool
+		relay          fakeRelay
+		expectedOutput map[string]string
+	}{
+		{
+			name:           "open relay that checks signatures - should pass",
+			expectedOutput: map[string]string{"nip11-info": "", "nip01-roundtrip": ""},
+		},
+		{
+			name:           "nip11 document behind an error status - should fail nip11-info",
+			relay:          fakeRelay{infoStatus: http.StatusServiceUnavailable},
+			expectedOutput: map[string]string{"nip11-info": down, "nip01-roundtrip": ""},
+		},
+		{
+			name:           "published event cannot be queried - should fail nip01-roundtrip",
+			relay:          fakeRelay{forgetful: true},
+			expectedOutput: map[string]string{"nip11-info": "", "nip01-roundtrip": "query event: received EOSE without matching event"},
+		},
+		{
+			name:           "forged signature is accepted - should fail nip01-roundtrip",
+			relay:          fakeRelay{acceptsForged: true},
+			expectedOutput: map[string]string{"nip11-info": "", "nip01-roundtrip": `relay accepted forged event signature: msg=""`},
+		},
+		{
+			name:           "auth relay that enforces nip42 - should pass nip42-auth",
+			requireAuth:    true,
+			relay:          fakeRelay{auth: true},
+			expectedOutput: map[string]string{"nip11-info": "", "nip42-auth": ""},
+		},
+		{
+			name:           "auth relay that lets anyone write - should fail nip42-auth",
+			requireAuth:    true,
+			relay:          fakeRelay{auth: true, unguarded: true},
+			expectedOutput: map[string]string{"nip11-info": "", "nip42-auth": `expected auth-required EVENT rejection, got ok=true msg="" err=<nil>`},
+		},
+	}
+
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(tc.relay)
+			defer srv.Close()
+			env := lab.Env{Profile: lab.ProfileNostr, Relay: lab.RelayKhatru, Endpoints: lab.Endpoints{
+				NostrRelayHTTP: srv.URL, NostrRelayWS: "ws" + strings.TrimPrefix(srv.URL, "http"),
+			}}
+
+			output := make(map[string]string)
+			for _, r := range RunAll(context.Background(), env, Options{RequireAuth: tc.requireAuth}) {
+				output[r.Check] = ""
+				if r.Err != nil {
+					output[r.Check] = r.Err.Error()
+				}
+				assert.Equal(t, r.Err == nil, r.Passed)
+			}
+			assert.Equal(t, tc.expectedOutput, output)
+		})
+	}
+}
+
+func TestRunAll_BitcoindDown(t *testing.T) {
+	cln := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"blockheight":125,"network":"regtest","channels":[{"state":"CHANNELD_NORMAL","peer_id":"bob"}]}`))
+	}))
+	defer cln.Close()
+	env := lab.Env{Profile: lab.ProfileCore, Endpoints: lab.Endpoints{
+		BitcoindRPC: "http://127.0.0.1:1", BitcoindZMQBlock: "tcp://127.0.0.1:1", BitcoindZMQTx: "tcp://127.0.0.1:1",
+		CLNAliceREST: cln.URL, CLNBobREST: cln.URL, NostrRelayHTTP: "http://127.0.0.1:1", NostrRelayWS: "ws://127.0.0.1:1",
+	}}
+
+	output := make(map[string]string)
+	for _, r := range RunAll(context.Background(), env, Options{}) {
+		if strings.Contains(r.Seam, "cln") {
+			output[r.Check] = r.Err.Error()
+		}
+	}
+	const notProven = "not proven: bitcoind gave no chain tip in this run"
+	assert.Equal(t, map[string]string{"sync-and-channel": notProven, "bolt11-payment": notProven}, output)
+}
+
+func TestFailComponent(t *testing.T) {
+	tt := []struct {
+		name           string
+		component      string
+		expectedOutput []string
+	}{
+		{
+			name:           "bitcoind fails - should fail everything built on it and leave the relay alone",
+			component:      "bitcoind",
+			expectedOutput: []string{"rpc-and-mine", "zmq-endpoints", "sync-and-channel", "bolt11-payment"},
+		},
+		{name: "cln fails - should leave bitcoind and the relay alone", component: "cln", expectedOutput: []string{"sync-and-channel", "bolt11-payment"}},
+		{name: "relay fails - should fail only the relay contracts", component: "strfry", expectedOutput: []string{"nip11-info", "nip01-roundtrip", "traefik-relay-route"}},
+	}
+
+	cause := errors.New("boom")
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			env := lab.Env{Profile: lab.ProfileCore, Relay: lab.RelayStrfry}
+			var output []string
+			for _, r := range FailComponent(env, Options{CheckIngress: true}, tc.component, cause) {
+				output = append(output, r.Check)
+				assert.False(t, r.Passed)
+				require.EqualError(t, r.Err, "boom")
+			}
+			assert.Equal(t, tc.expectedOutput, output)
+		})
+	}
+}
+
+type fakeRelay struct {
+	infoStatus    int
+	forgetful     bool
+	acceptsForged bool
+	auth          bool
+	unguarded     bool
+}
+
+func (f fakeRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if !websocket.IsWebSocketUpgrade(r) {
+		if f.infoStatus != 0 {
+			w.WriteHeader(f.infoStatus)
+			_, _ = w.Write([]byte("down"))
+			return
+		}
+		_, _ = w.Write([]byte(`{"name":"fake","supported_nips":[1,11,42]}`))
+		return
+	}
+	conn, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+	if err != nil {
+		return
+	}
+	defer conn.Close()
+	if f.auth {
+		_ = conn.WriteJSON([]any{"AUTH", "challenge"})
+	}
+	guarded := f.auth && !f.unguarded
+	stored := make(map[string]nostr.Event)
+	for {
+		var frame []json.RawMessage
+		if err := conn.ReadJSON(&frame); err != nil {
+			return
+		}
+		var verb, sub string
+		_ = json.Unmarshal(frame[0], &verb)
+		switch verb {
+		case "AUTH":
+			guarded = false
+			_ = conn.WriteJSON([]any{"OK", "auth", true, ""})
+		case "EVENT":
+			var ev nostr.Event
+			_ = json.Unmarshal(frame[1], &ev)
+			valid, _ := ev.CheckSignature()
+			switch {
+			case guarded:
+				_ = conn.WriteJSON([]any{"OK", ev.ID, false, "auth-required: log in"})
+			case !valid && !f.acceptsForged:
+				_ = conn.WriteJSON([]any{"OK", ev.ID, false, "invalid: bad signature"})
+			default:
+				stored[ev.ID] = ev
+				_ = conn.WriteJSON([]any{"OK", ev.ID, true, ""})
+			}
+		case "REQ":
+			_ = json.Unmarshal(frame[1], &sub)
+			if guarded {
+				_ = conn.WriteJSON([]any{"CLOSED", sub, "auth-required: log in"})
+				continue
+			}
+			var filter nostr.Filter
+			_ = json.Unmarshal(frame[2], &filter)
+			if ev, ok := stored[filter.IDs[0]]; ok && !f.forgetful {
+				_ = conn.WriteJSON([]any{"EVENT", sub, ev})
+			}
+			_ = conn.WriteJSON([]any{"EOSE", sub})
+		}
+	}
+}
