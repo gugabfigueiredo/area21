@@ -355,6 +355,13 @@ func TestRunAll_LightningContracts(t *testing.T) {
 		output = append(output, r.Seam+" "+r.Check)
 	}
 	assert.Equal(t, []string{"lnd rpc-and-sync", "cln<->lnd cross-impl-payment"}, output)
+
+	output = nil
+	for _, r := range FailComponent(env, Options{}, "cln<->lnd", errors.New("boom")) {
+		output = append(output, r.Seam+" "+r.Check)
+	}
+	assert.Equal(t, []string{"cln<->lnd cross-impl-payment"}, output)
+	assert.Equal(t, []string{"bitcoind", "lnd"}, contractComponents("lnd", ""))
 }
 
 func selfSignedCert(t *testing.T) string {

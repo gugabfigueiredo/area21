@@ -16,7 +16,7 @@ import (
 
 const probeTimeout = 20 * time.Second
 
-// DeployError names the component whose installation or bootstrap failed.
+// DeployError names the component, or the seam between two components, whose installation or bootstrap failed.
 type DeployError struct {
 	Component string
 	Err       error
@@ -73,10 +73,10 @@ func (m *Manager) deployProfile(ctx context.Context, kc, ns, runID string, opts 
 
 	if opts.Profile.HasLND() {
 		if err := m.installLND(ctx, kc, ns, chartRoot, opts.Manifest); err != nil {
-			return Credentials{}, &DeployError{Component: "lnd", Err: err}
+			return Credentials{}, m.deployFailure(ctx, kc, ns, bitcoind, "lnd", err)
 		}
 		if err := m.bootstrapLND(ctx, kc, ns, creds.CLNAlicePubKey, &creds); err != nil {
-			return Credentials{}, &DeployError{Component: "lnd", Err: err}
+			return Credentials{}, m.deployFailure(ctx, kc, ns, bitcoind, "lnd", err)
 		}
 	}
 
@@ -102,12 +102,28 @@ func (m *Manager) deployFailure(ctx context.Context, kc, ns string, bitcoind pod
 	if errors.Is(err, ErrLabFault) {
 		return err
 	}
-	if component == "cln" {
+	if component == "cln" || component == lndNode {
 		if m.bitcoindFailed(ctx, kc, ns, bitcoind, err) {
 			return &DeployError{Component: "bitcoind", Err: err}
 		}
 	}
-	return &DeployError{Component: component, Err: err}
+	var channelErr *DeployError
+	if !errors.As(err, &channelErr) {
+		return &DeployError{Component: component, Err: err}
+	}
+	if !answers(ctx, func(ctx context.Context) error {
+		_, err := m.clnPubKey(ctx, kc, ns, "cln-alice")
+		return err
+	}) {
+		return &DeployError{Component: "cln", Err: fmt.Errorf("cln-alice stopped answering: %w", err)}
+	}
+	if !answers(ctx, func(ctx context.Context) error {
+		_, err := m.lndCLI(ctx, kc, ns, "getinfo")
+		return err
+	}) {
+		return &DeployError{Component: lndNode, Err: fmt.Errorf("lnd stopped answering: %w", err)}
+	}
+	return channelErr
 }
 
 func (m *Manager) bitcoindFailed(ctx context.Context, kc, ns string, before podInstance, err error) bool {

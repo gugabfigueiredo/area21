@@ -81,12 +81,12 @@ func RunAll(ctx context.Context, env lab.Env, opts Options) []Result {
 	return WithImages(results, env.Manifest)
 }
 
-// FailComponent reports cause as the failure of every contract of env that needs component.
+// FailComponent reports cause as the failure of every contract of env that needs component, or that is the seam named by it.
 func FailComponent(env lab.Env, opts Options, component string, cause error) []Result {
 	checks := contractChecks(env, opts)
 	var results []Result
 	for _, c := range checks {
-		if !slices.Contains(contractComponents(c.seam, c.variant), component) {
+		if c.seam != component && !slices.Contains(contractComponents(c.seam, c.variant), component) {
 			continue
 		}
 		results = append(results, Result{

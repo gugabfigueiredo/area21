@@ -14,6 +14,7 @@ import (
 
 const (
 	lndNode         = "lnd"
+	lndChannelSeam  = "cln<->lnd"
 	lndTLSCertPath  = "/root/.lnd/tls.cert"
 	lndMacaroonPath = "/root/.lnd/data/chain/bitcoin/regtest/admin.macaroon"
 )
@@ -38,9 +39,12 @@ func (m *Manager) bootstrapLND(ctx context.Context, kc, ns, alicePub string, cre
 	if err := m.fundLND(ctx, kc, ns); err != nil {
 		return err
 	}
-	pub, err := m.openLNDChannel(ctx, kc, ns, alicePub)
+	pub, err := m.lndPubKey(ctx, kc, ns)
 	if err != nil {
 		return err
+	}
+	if err := m.openLNDChannel(ctx, kc, ns, alicePub, pub); err != nil {
+		return &DeployError{Component: lndChannelSeam, Err: err}
 	}
 	cert, err := m.lndFile(ctx, kc, ns, lndTLSCertPath)
 	if err != nil {
@@ -79,7 +83,7 @@ func (m *Manager) fundLND(ctx context.Context, kc, ns string) error {
 	return nil
 }
 
-func (m *Manager) openLNDChannel(ctx context.Context, kc, ns, alicePub string) (string, error) {
+func (m *Manager) lndPubKey(ctx context.Context, kc, ns string) (string, error) {
 	var info struct {
 		PubKey string `json:"identity_pubkey"`
 	}
@@ -89,23 +93,27 @@ func (m *Manager) openLNDChannel(ctx context.Context, kc, ns, alicePub string) (
 	if info.PubKey == "" {
 		return "", errors.New("lnd getinfo returned no identity_pubkey")
 	}
+	return info.PubKey, nil
+}
+
+func (m *Manager) openLNDChannel(ctx context.Context, kc, ns, alicePub, lndPub string) error {
 	if _, err := m.lndCLI(ctx, kc, ns, "connect", alicePub+"@cln-alice:9735"); err != nil {
-		return "", fmt.Errorf("connect lnd to cln-alice: %w", err)
+		return fmt.Errorf("connect lnd to cln-alice: %w", err)
 	}
 	// WHY: push_amt splits channel capacity 50/50 so payments work in both directions immediately.
 	if _, err := m.lndCLI(ctx, kc, ns, "openchannel", "--node_key="+alicePub, "--local_amt=1000000", "--push_amt=500000"); err != nil {
-		return "", fmt.Errorf("open channel lnd->cln-alice: %w", err)
+		return fmt.Errorf("open channel lnd->cln-alice: %w", err)
 	}
 	if _, err := m.mineBlocks(ctx, kc, ns, 6); err != nil {
-		return "", fmt.Errorf("confirm lnd channel: %w", err)
+		return fmt.Errorf("confirm lnd channel: %w", err)
 	}
 	if err := m.waitLNDChannelActive(ctx, kc, ns, alicePub); err != nil {
-		return "", fmt.Errorf("wait for active channel lnd->cln-alice: %w", err)
+		return fmt.Errorf("wait for active channel lnd->cln-alice: %w", err)
 	}
-	if err := m.waitChannelNormal(ctx, kc, ns, "cln-alice", info.PubKey); err != nil {
-		return "", fmt.Errorf("wait for cln-alice channel to lnd: %w", err)
+	if err := m.waitChannelNormal(ctx, kc, ns, "cln-alice", lndPub); err != nil {
+		return fmt.Errorf("wait for cln-alice channel to lnd: %w", err)
 	}
-	return info.PubKey, nil
+	return nil
 }
 
 func (m *Manager) waitLNDFunded(ctx context.Context, kc, ns string, height int) error {

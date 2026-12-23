@@ -29,17 +29,19 @@ func TestManager_BootstrapLND(t *testing.T) {
 	open := "lncli --network=regtest openchannel --node_key=03alice --local_amt=1000000 --push_amt=500000"
 
 	tt := []struct {
-		name           string
-		replies        map[string]string
-		failOn         string
-		expectedOutput Credentials
-		expectedOpened bool
-		expectedError  error
+		name            string
+		replies         map[string]string
+		failOn          string
+		expectedOutput  Credentials
+		expectedOpened  bool
+		expectedAwaited bool
+		expectedError   error
 	}{
 		{
-			name:           "node funds and opens its channel - should return its identity, certificate and macaroon",
-			expectedOutput: Credentials{LNDPubKey: "02lnd", LNDTLSCert: "PEM", LNDMacaroonHex: "0201"},
-			expectedOpened: true,
+			name:            "node funds and opens its channel - should return its identity, certificate and macaroon",
+			expectedOutput:  Credentials{LNDPubKey: "02lnd", LNDTLSCert: "PEM", LNDMacaroonHex: "0201"},
+			expectedOpened:  true,
+			expectedAwaited: true,
 		},
 		{
 			name:          "address reply is empty - should fail before funding",
@@ -53,10 +55,11 @@ func TestManager_BootstrapLND(t *testing.T) {
 			expectedError:  errors.New("open channel lnd->cln-alice: refused"),
 		},
 		{
-			name:           "macaroon file is empty - should fail without credentials",
-			replies:        map[string]string{"cat /root/.lnd/data/chain/bitcoin/regtest/admin.macaroon": ""},
-			expectedOpened: true,
-			expectedError:  errors.New("read lnd /root/.lnd/data/chain/bitcoin/regtest/admin.macaroon: file is empty"),
+			name:            "macaroon file is empty - should fail without credentials",
+			replies:         map[string]string{"cat /root/.lnd/data/chain/bitcoin/regtest/admin.macaroon": ""},
+			expectedOpened:  true,
+			expectedAwaited: true,
+			expectedError:   errors.New("read lnd /root/.lnd/data/chain/bitcoin/regtest/admin.macaroon: file is empty"),
 		},
 	}
 
@@ -72,6 +75,7 @@ func TestManager_BootstrapLND(t *testing.T) {
 			}
 			assert.Equal(t, tc.expectedOutput, output)
 			assert.Equal(t, tc.expectedOpened, runner.called(open))
+			assert.Equal(t, tc.expectedAwaited, runner.called("lightning-cli --network=regtest listpeerchannels"))
 		})
 	}
 }
@@ -144,6 +148,65 @@ func TestManager_DeployLightning(t *testing.T) {
 		LNDPubKey: "02lnd", LNDTLSCert: "PEM", LNDMacaroonHex: "0201",
 	}, output)
 	assert.ElementsMatch(t, []string{"bitcoind", "cln-alice", "cln-bob", "lnd"}, runner.releases)
+
+	for name, tc := range map[string]struct{ failOn, expectedBlame string }{
+		"lnd chart does not install - should blame lnd":   {failOn: "helm lnd", expectedBlame: "lnd"},
+		"lnd gives no funding address - should blame lnd": {failOn: "lncli --network=regtest newaddress p2wkh", expectedBlame: "lnd"},
+		"bitcoind refuses to fund lnd - should blame bitcoind": {
+			failOn: "bitcoin-cli -regtest -rpcuser=area21 -rpcpassword=area21pass sendtoaddress bcrt1qlnd 10", expectedBlame: "bitcoind",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			failing := &execRunnerStub{replies: runner.replies, failOn: tc.failOn}
+			output, err := NewManager(failing, Options{}).deployProfile(context.Background(), "/tmp/kc.yaml", "a21-demo", "demo",
+				UpOptions{Profile: ProfileLightning, Manifest: manifest, ChartsFS: fstest.MapFS{}})
+			var deployErr *DeployError
+			require.ErrorAs(t, err, &deployErr)
+			assert.Equal(t, tc.expectedBlame, deployErr.Component)
+			assert.Equal(t, Credentials{}, output)
+		})
+	}
+}
+
+func TestManager_LNDFailure(t *testing.T) {
+	refused := &DeployError{Component: "cln<->lnd", Err: errors.New("open channel lnd->cln-alice: refused")}
+	bitcoind := "bitcoin-cli -regtest -rpcuser=area21 -rpcpassword=area21pass getblockcount"
+	tt := []struct {
+		name          string
+		cause         error
+		failOn        string
+		expectedError *DeployError
+	}{
+		{name: "lnd fails on its own - should blame lnd", cause: errors.New("boom"), expectedError: &DeployError{Component: "lnd", Err: errors.New("boom")}},
+		{name: "bitcoind died while lnd was funded - should blame bitcoind", cause: errors.New("boom"), failOn: bitcoind, expectedError: &DeployError{Component: "bitcoind", Err: errors.New("boom")}},
+		{
+			name:          "bitcoind could not mine the channel - should blame bitcoind and not the seam",
+			cause:         &DeployError{Component: "cln<->lnd", Err: &bitcoindCommandError{err: errors.New("confirm: refused")}},
+			expectedError: &DeployError{Component: "bitcoind", Err: errors.New("confirm: refused")},
+		},
+		{name: "both nodes answer but the channel fails - should blame only the seam", cause: refused, expectedError: refused},
+		{name: "cln died while the channel opened - should blame cln", cause: refused, failOn: "lightning-cli --network=regtest getinfo", expectedError: &DeployError{Component: "cln", Err: errors.New("cln-alice stopped answering: open channel lnd->cln-alice: refused")}},
+		{name: "lnd died while the channel opened - should blame lnd", cause: refused, failOn: "lncli --network=regtest getinfo", expectedError: &DeployError{Component: "lnd", Err: errors.New("lnd stopped answering: open channel lnd->cln-alice: refused")}},
+	}
+
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			runner := &execRunnerStub{failOn: tc.failOn, replies: map[string]string{bitcoind: "119", "lightning-cli --network=regtest getinfo": `{"id":"03cln"}`}}
+			err := NewManager(runner, Options{}).deployFailure(context.Background(), "/tmp/kc.yaml", "a21-demo", podInstance{}, "lnd", tc.cause)
+			require.EqualError(t, err, tc.expectedError.Error())
+			var output *DeployError
+			require.ErrorAs(t, err, &output)
+			assert.Equal(t, tc.expectedError.Component, output.Component)
+		})
+	}
+}
+
+func TestManager_LNDFailure_ClusterDown(t *testing.T) {
+	cause := &DeployError{Component: "cln<->lnd", Err: errors.New("open channel lnd->cln-alice: refused")}
+	err := NewManager(&probeRunnerStub{failOn: "namespace"}, Options{}).deployFailure(context.Background(), "/tmp/kc.yaml", "a21-demo", podInstance{}, "lnd", cause)
+	require.EqualError(t, err, "the lab itself failed: the cluster does not answer: open channel lnd->cln-alice: refused")
+	var output *DeployError
+	assert.False(t, errors.As(err, &output))
 }
 
 type execRunnerStub struct {
@@ -161,11 +224,14 @@ func (r *execRunnerStub) Run(_ context.Context, name string, args ...string) ([]
 	defer r.mu.Unlock()
 	if name == "helm" {
 		r.releases = append(r.releases, args[2])
+		if r.failOn == "helm "+args[2] {
+			return nil, errors.New("refused")
+		}
 		return nil, nil
 	}
 	_, command, _ := strings.Cut(strings.Join(args, " "), " -- ")
 	r.calls = append(r.calls, command)
-	if command == r.failOn {
+	if r.failOn != "" && command == r.failOn {
 		return nil, errors.New("refused")
 	}
 	if reply, ok := r.overrides[command]; ok {
