@@ -14,13 +14,14 @@ import (
 const (
 	// ZapUser is the only LNURL-pay user the zap service serves.
 	ZapUser = "alice"
-	// RelayClusterURL is the address of nostr-relay for services inside the namespace.
-	RelayClusterURL = "ws://nostr-relay:7777"
 
 	zapNode                = "zap"
 	zapSecretName          = "zap-secrets"
 	lndInvoiceMacaroonPath = "/root/.lnd/data/chain/bitcoin/regtest/invoice.macaroon"
 )
+
+// RelayURL is the address of the relay called name for services inside the namespace.
+func RelayURL(name string) string { return fmt.Sprintf("ws://%s:%d", name, relayPort) }
 
 func (m *Manager) createZapSecret(ctx context.Context, kc, ns string, creds *Credentials) error {
 	macaroon, err := m.lndFile(ctx, kc, ns, lndInvoiceMacaroonPath)

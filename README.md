@@ -36,6 +36,8 @@ a21 up --parts bitcoind,strfry  # your own list instead of a profile; refused wh
 a21 up --run-id demo            # an empty lab
 a21 add demo bitcoind           # add one part at a time; also your own, as in --relay below
 a21 add demo strfry
+a21 add demo strfry --name strfry-2       # another relay, at ws://strfry-2:7777
+a21 add demo alby-hub --relay strfry,strfry-2   # a wallet is told its relays (needs lnd)
 a21 rm demo strfry              # remove one part and its data; the rest keeps running
 a21 status                      # which parts each lab has
 a21 mine <namespace> 6
@@ -75,7 +77,7 @@ a21 cluster destroy --force  # deletes the cluster with the scorecard and every 
 # Open http://grafana.localhost:21080 and http://prometheus.localhost:21080
 ```
 
-A lab holds one part per role, so remove a relay before you add another. The new relay gets the same address and starts empty; the zap service carries on with it, while Alby Hub announces itself only when it starts, so remove and add it again. Removing `bitcoind` or `lnd` leaves the parts that use it running without it. They cannot use a new one, so `add` refuses until you remove them. A relay added with `local:` stays in the lab until you press Ctrl-C.
+A lab can hold any number of relays and one of every other part. Each relay has its own address: `ws://<name>:7777` inside the lab and `ws://<name>.<run-id>.localhost:21080` from this machine. `up` starts at most one relay, `add` brings the others. A wallet gets its relays when you add it and keeps that list; with one relay in the lab you can leave `--relay` out. The zap service needs no list, because each payer names the relays for the receipt. To put another relay behind an address that is in use, remove the old one and give its name to the new one: `a21 add demo khatru --name strfry`. It starts empty. area21 does not repair what the parts make of that: Alby Hub, for one, announces itself only when it starts, so apps on the new relay cannot find it. Removing `bitcoind` or `lnd` leaves the parts that use it running without it. They cannot use a new one, so `add` refuses until you remove them. A relay added with `local:` stays in the lab until you press Ctrl-C.
 
 Inside `area21/`, `.mise.toml` automatically scopes `KUBECONFIG` to `~/.config/area21/kubeconfig.yaml`. Outside `area21/`:
 
@@ -95,7 +97,7 @@ a21 verify --profile zaps --relay ./my-relay.yaml          # a part file
 a21 verify --parts bitcoind,./my-relay.yaml                # also as one of your own list of parts
 ```
 
-`image:` and `build:` work when the image exposes exactly one port. Otherwise describe the relay in a part file:
+`image:` and `build:` work when the image exposes exactly one port. The relay is named after the image or folder, with `my-` in front when that name belongs to a shipped part or starts with a digit. Otherwise describe the relay in a part file:
 
 ```yaml
 name: my-relay         # also its name on the scorecard

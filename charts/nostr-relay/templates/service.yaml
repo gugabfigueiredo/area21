@@ -1,13 +1,13 @@
 apiVersion: v1
 kind: Service
 metadata:
-  name: nostr-relay
+  name: {{ .Values.name | quote }}
   labels:
-    app.kubernetes.io/name: nostr-relay
+    app.kubernetes.io/name: {{ .Values.name | quote }}
     app.kubernetes.io/managed-by: area21
 spec:
   selector:
-    app.kubernetes.io/name: nostr-relay
+    app.kubernetes.io/name: {{ .Values.name | quote }}
   ports:
     - name: ws
       port: {{ .Values.servicePort }}

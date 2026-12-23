@@ -67,7 +67,7 @@ func TestCheckNWC(t *testing.T) {
 		{name: "relay refuses the request - should fail", world: &nwcWorld{relayRefuses: true}, expectedError: "payer: get_info: relay refused the request: blocked"},
 		{name: "relay never confirms the request - should not count silence as a refusal", world: &nwcWorld{relayDrops: true}, expectedError: "payment from an unknown key: wait for the answer: "},
 		{name: "relay closes the subscription - should fail", world: &nwcWorld{relayCloses: true}, expectedError: "wallet info: subscribe: relay closed the subscription: auth-required"},
-		{name: "wallet uses another relay - should fail", world: &nwcWorld{relay: "wss://relay.example"}, expectedError: `payer connection: wallet uses relay "wss://relay.example", want "ws://nostr-relay:7777"`},
+		{name: "wallet uses another relay - should fail", world: &nwcWorld{relay: "wss://relay.example"}, expectedError: `payer connection: wallet uses relay "wss://relay.example", want "ws://khatru:7777"`},
 		{name: "wallet is on mainnet - should fail", world: &nwcWorld{network: "mainnet"}, expectedError: `payer: wallet is on network "mainnet", want regtest`},
 		{name: "wallet offers payments to the reader - should fail", world: &nwcWorld{readerMethods: []string{"get_info", "pay_invoice"}}, expectedError: `reader: wallet offers ["get_info" "pay_invoice"], want pay_invoice offered: false`},
 		{name: "wallet offers no payments to the payer - should fail", world: &nwcWorld{payerMethods: []string{"get_info"}}, expectedError: `payer: wallet offers ["get_info"], want pay_invoice offered: true`},
@@ -117,7 +117,7 @@ func TestCheckNWC(t *testing.T) {
 			assert.Positive(t, samples[0].Value)
 			assert.Contains(t, string(dashboard), samples[0].Name)
 			samples[0].Value = 0
-			assert.Equal(t, []MetricSample{{Component: "wallet", Variant: "fake/strfry", Name: "area21_nwc_pay_seconds", Help: "Time from a Nostr Wallet Connect payment request to its answer."}}, samples)
+			assert.Equal(t, []MetricSample{{Component: "wallet", Variant: "fake/khatru", Name: "area21_nwc_pay_seconds", Help: "Time from a Nostr Wallet Connect payment request to its answer."}}, samples)
 		})
 	}
 }
@@ -250,7 +250,7 @@ func (w *nwcWorld) start(t *testing.T) (*http.Client, lab.Env) {
 	t.Cleanup(srv.Close)
 
 	wallet := nwcWalletKey.Public().Hex()
-	relay := lab.RelayClusterURL
+	relay := lab.RelayURL("khatru")
 	if w.relay != "" {
 		relay = w.relay
 	}
@@ -258,7 +258,7 @@ func (w *nwcWorld) start(t *testing.T) (*http.Client, lab.Env) {
 		return "nostr+walletconnect://" + wallet + "?" + url.Values{"relay": {relay}, "secret": {secret.Hex()}}.Encode()
 	}
 	return srv.Client(), lab.Env{
-		Relay: lab.RelayStrfry, Wallet: "fake",
+		Relay: lab.RelayKhatru, Wallet: "fake",
 		Endpoints:   lab.Endpoints{CLNAliceREST: srv.URL, NostrRelayWS: "ws" + strings.TrimPrefix(srv.URL, "http") + "/relay"},
 		Credentials: lab.Credentials{WalletPayerURI: uri(nwcPayerKey), WalletReaderURI: uri(nwcReaderKey)},
 	}

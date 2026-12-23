@@ -148,7 +148,7 @@ func TestRun(t *testing.T) {
 			name:           "up with explicit run id - should atomically create namespace using isolated kubeconfig",
 			args:           []string{"up", "--kubeconfig", area21KC, "--run-id", "demo1"},
 			runner:         &labRunnerStub{},
-			expectedOutput: "namespace=a21-demo1 run_id=demo1 profile=none relay=strfry persistent=false\n",
+			expectedOutput: "namespace=a21-demo1 run_id=demo1 profile=none relay=none persistent=false\n",
 			expectedRunCalled: []string{
 				"kubectl --kubeconfig " + area21KC + " create -f -",
 			},
@@ -405,7 +405,7 @@ func TestRunVerify_DeployFailure(t *testing.T) {
 			var stdout, stderr bytes.Buffer
 			err := run(ctx, args, &stdout, &stderr, deps{labRun: runner, newID: func() (string, error) { return "demo1", nil }})
 
-			require.ErrorContains(t, err, "helm install nostr-relay: "+helmErr.Error())
+			require.ErrorContains(t, err, "helm install strfry: "+helmErr.Error())
 			assert.Equal(t, tc.expectedTarget, target)
 			assert.Equal(t, tc.expectedChecks, checks)
 		})
@@ -581,9 +581,17 @@ func TestRunUp_Parts(t *testing.T) {
 	err := run(context.Background(), []string{"up", "--kubeconfig", kc, "--run-id", "demo1", "--parts", "KHATRU"}, &stdout, io.Discard, deps{labRun: runner})
 	require.NoError(t, err)
 	assert.Equal(t, "namespace=a21-demo1 run_id=demo1 parts=khatru persistent=false\n"+
-		"relay_ingress=ws://relay-demo1.localhost:21080\n"+
-		"port_forward_relay=kubectl --kubeconfig "+kc+" -n a21-demo1 port-forward svc/nostr-relay :7777\n", stdout.String())
+		"relay=ws://khatru:7777\nrelay_ingress=ws://khatru.demo1.localhost:21080\n"+
+		"port_forward_relay=kubectl --kubeconfig "+kc+" -n a21-demo1 port-forward svc/khatru :7777\n", stdout.String())
 	assert.Contains(t, strings.Join(runner.RunCalledWith, "\n"), "variant=khatru")
+}
+
+func TestRunUp_EmptyLab(t *testing.T) {
+	kc := filepath.Join(t.TempDir(), "area21.yaml")
+	var stdout bytes.Buffer
+	err := run(context.Background(), []string{"up", "--kubeconfig", kc, "--run-id", "demo1"}, &stdout, io.Discard, deps{labRun: &labRunnerStub{}})
+	require.NoError(t, err)
+	assert.Equal(t, "namespace=a21-demo1 run_id=demo1 profile=none relay=none persistent=false\n", stdout.String())
 }
 
 func TestRunUp_OutsideRelay(t *testing.T) {
@@ -1029,7 +1037,7 @@ func (r *localRelayStub) install(call string) {
 
 func (r *localRelayStub) relay() []byte {
 	owner, _ := r.owner.Load().(string)
-	return []byte(`{"items":[{"metadata":{"name":"nostr-relay","namespace":"a21-demo1"},"spec":{"template":{"metadata":{"labels":{"app.kubernetes.io/managed-by":"area21","area21.dev/relay-variant":"local-relay"}},"spec":{"containers":[{"image":"area21/bridge:1","env":[{"name":"A21_BRIDGE_OWNER","value":"` + owner + `"}]}]}}}}]}`)
+	return []byte(`{"items":[{"metadata":{"name":"local-relay","namespace":"a21-demo1"},"spec":{"template":{"metadata":{"labels":{"app.kubernetes.io/managed-by":"area21","area21.dev/relay-variant":"local-relay"}},"spec":{"containers":[{"image":"area21/bridge:1","env":[{"name":"A21_BRIDGE_OWNER","value":"` + owner + `"}]}]}}}}]}`)
 }
 
 func (r *localRelayStub) Run(ctx context.Context, name string, args ...string) ([]byte, error) {
@@ -1101,10 +1109,11 @@ func listen(t *testing.T) net.Listener {
 	return l
 }
 
+// WHY: a port-forward names its service as svc/<name> https://kubernetes.io/docs/reference/kubectl/generated/kubectl_port-forward/
 func fakeKubectl(t *testing.T, clients, tunnels net.Listener) string {
 	dir := t.TempDir()
 	port := func(l net.Listener) int { return l.Addr().(*net.TCPAddr).Port }
-	script := fmt.Sprintf("#!/bin/sh\nfor last; do :; done\nport=%d\n[ \"$last\" = 0:%d ] && port=%d\necho \"Forwarding from 127.0.0.1:$port -> 1\"\nexec sleep 60\n", port(clients), bridge.TunnelPort, port(tunnels))
+	script := fmt.Sprintf("#!/bin/sh\ncase \"$*\" in *svc/local-relay*) ;; *) echo no such service >&2; exit 1 ;; esac\nfor last; do :; done\nport=%d\n[ \"$last\" = 0:%d ] && port=%d\necho \"Forwarding from 127.0.0.1:$port -> 1\"\nexec sleep 60\n", port(clients), bridge.TunnelPort, port(tunnels))
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "kubectl"), []byte(script), 0o700))
 	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
@@ -1118,7 +1127,7 @@ func TestRunAddRemove(t *testing.T) {
 	deployment := func(name, variant string) string {
 		return `{"metadata":{"name":"` + name + `","namespace":"a21-demo"},"spec":{"template":{"metadata":{"labels":{"app.kubernetes.io/managed-by":"area21","area21.dev/relay-variant":"` + variant + `"}}}}}`
 	}
-	usagePart := "usage: add takes flags first, then <lab> <part>; parts: " + strings.Join(lab.PartNames(), ", ") + ", or your own as in up --relay"
+	usagePart := "usage: add takes <lab> <part>; parts: " + strings.Join(lab.PartNames(), ", ") + ", or your own as in up --relay"
 
 	tt := []struct {
 		name           string
@@ -1127,25 +1136,36 @@ func TestRunAddRemove(t *testing.T) {
 		expectedOutput string
 		expectedStderr string
 		expectedError  string
+		expectedUsage  bool
 	}{
 		{
 			name: "relay by run id - should print how to reach it", args: []string{"add", "--kubeconfig", kc, "demo", "khatru"},
-			expectedOutput: "namespace=a21-demo run_id=demo added=khatru\nrelay_ingress=ws://relay-demo.localhost:21080\n" +
-				"port_forward_relay=kubectl --kubeconfig " + kc + " -n a21-demo port-forward svc/nostr-relay :7777\n",
+			expectedOutput: "namespace=a21-demo run_id=demo added=khatru\nrelay=ws://khatru:7777\nrelay_ingress=ws://khatru.demo.localhost:21080\n" +
+				"port_forward_relay=kubectl --kubeconfig " + kc + " -n a21-demo port-forward svc/khatru :7777\n",
 		},
 		{name: "no part named - should explain the form", args: []string{"add", "demo"}, expectedError: usagePart},
-		{name: "flag after the part - should explain the form", args: []string{"add", "demo", "khatru", "--require-auth"}, expectedError: usagePart},
-		{name: "unknown override - should refuse", args: []string{"add", "--override", "nope=1", "demo", "khatru"}, expectedError: "unknown component: nope"},
-		{name: "relay nobody uses - should only confirm", args: []string{"rm", "--kubeconfig", kc, "a21-demo", "strfry"}, running: []string{deployment("nostr-relay", "strfry")}, expectedOutput: "removed strfry from a21-demo\n"},
+		{name: "three parts named - should explain the form", args: []string{"add", "demo", "khatru", "strfry"}, expectedError: usagePart},
+		{name: "unknown flag after the part - should refuse", args: []string{"add", "demo", "khatru", "--nope"}, expectedError: "flag provided but not defined: -nope", expectedUsage: true},
 		{
-			name: "relay under a service - should say the next one starts empty", args: []string{"rm", "--kubeconfig", kc, "demo", "strfry"}, running: []string{deployment("nostr-relay", "strfry"), deployment("zap", "")},
-			expectedOutput: "removed strfry from a21-demo\n", expectedStderr: "a21: still running without a relay: zap; the next one you add gets the same address and starts empty\n",
+			name: "flags around the part - should read them all", args: []string{"add", "--kubeconfig", kc, "demo", "khatru", "--name", "mine"}, running: []string{deployment("khatru", "khatru")},
+			expectedOutput: "namespace=a21-demo run_id=demo added=mine\nrelay=ws://mine:7777\nrelay_ingress=ws://mine.demo.localhost:21080\n" +
+				"port_forward_relay=kubectl --kubeconfig " + kc + " -n a21-demo port-forward svc/mine :7777\n",
+		},
+		{
+			name: "wallet on two relays, one unknown - should pass the list on", args: []string{"add", "--kubeconfig", kc, "demo", "alby-hub", "--relay", "strfry,nope"}, running: []string{deployment("lnd", ""), deployment("strfry", "strfry")},
+			expectedError: `a21-demo has no relay called "nope" (it has: strfry)`,
+		},
+		{name: "unknown override - should refuse", args: []string{"add", "--override", "nope=1", "demo", "khatru"}, expectedError: "unknown component: nope"},
+		{name: "relay nobody uses - should only confirm", args: []string{"rm", "--kubeconfig", kc, "a21-demo", "strfry"}, running: []string{deployment("strfry", "strfry")}, expectedOutput: "removed strfry from a21-demo\n"},
+		{
+			name: "relay a wallet uses - should say how to take over its address", args: []string{"rm", "--kubeconfig", kc, "demo", "strfry"}, running: []string{deployment("strfry", "strfry"), strings.Replace(deployment("alby-hub", ""), `}}}}}`, `}},"spec":{"containers":[{"env":[{"name":"RELAY","value":"ws://strfry:7777"}]}]}}}}`, 1)},
+			expectedOutput: "removed strfry from a21-demo\n", expectedStderr: "a21: alby-hub still uses ws://strfry:7777; a relay you add with --name strfry takes over that address and starts empty\n",
 		},
 		{
 			name: "chain under nodes - should say it cannot be replaced", args: []string{"rm", "--kubeconfig", kc, "demo", "bitcoind"}, running: []string{deployment("bitcoind", ""), deployment("cln-bob", ""), deployment("lnd", "")},
 			expectedOutput: "removed bitcoind from a21-demo\n", expectedStderr: "a21: still running without bitcoind: cln and lnd; a new bitcoind cannot take its place, so remove them before you add one\n",
 		},
-		{name: "nothing named - should explain the form", args: []string{"rm", "demo"}, expectedError: "usage: rm takes flags first, then <lab> <part>"},
+		{name: "nothing named - should explain the form", args: []string{"rm", "demo"}, expectedError: "usage: rm takes <lab> <part>"},
 	}
 	for _, tc := range tt {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1161,9 +1181,47 @@ func TestRunAddRemove(t *testing.T) {
 				require.NoError(t, err)
 			}
 			assert.Equal(t, tc.expectedOutput, stdout.String())
-			assert.Equal(t, tc.expectedStderr, stderr.String())
+			if !tc.expectedUsage {
+				assert.Equal(t, tc.expectedStderr, stderr.String())
+			}
 		})
 	}
+}
+
+func TestRunDown_WhileAnotherCommandHoldsTheLab(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	args := []string{"down", "--kubeconfig", filepath.Join(t.TempDir(), "area21.yaml"), "a21-demo"}
+	entered, release, waiting := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	first := make(chan error, 1)
+	go func() {
+		first <- run(context.Background(), args, io.Discard, io.Discard, deps{labRun: &blockedRunner{entered: entered, release: release}})
+	}()
+	<-entered
+	stderr := &watchedBuffer{until: "a21: waiting for another a21 command that is changing a21-demo\n", then: func() { close(waiting) }}
+	second := make(chan error, 1)
+	go func() {
+		second <- run(context.Background(), args, io.Discard, stderr, deps{labRun: &labRunnerStub{}})
+	}()
+	select {
+	case <-waiting:
+	case <-time.After(5 * time.Second):
+		t.Error("waited in silence")
+	}
+	close(release)
+	require.NoError(t, <-first)
+	require.NoError(t, <-second)
+}
+
+type blockedRunner struct {
+	labRunnerStub
+	entered, release chan struct{}
+	once             sync.Once
+}
+
+func (r *blockedRunner) Run(ctx context.Context, name string, args ...string) ([]byte, error) {
+	r.once.Do(func() { close(r.entered) })
+	<-r.release
+	return r.labRunnerStub.Run(ctx, name, args...)
 }
 
 func TestRunAdd_LocalRelay(t *testing.T) {

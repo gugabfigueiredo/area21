@@ -417,12 +417,12 @@ func TestManager_List(t *testing.T) {
 						]
 					}`),
 					"kubectl --kubeconfig /tmp/area21-kc.yaml get deployments --all-namespaces -o json": []byte(deploymentList(
-						deploymentJSON("a21-aaa", "nostr-relay", "strfry", "x:1"), deploymentJSON("a21-aaa", "cln-alice", "", "x:1"), deploymentJSON("a21-aaa", "cln-bob", "", "x:1"), deploymentJSON("a21-aaa", "bitcoind", "", "x:1"),
+						deploymentJSON("a21-aaa", "strfry", "strfry", "x:1"), deploymentJSON("a21-aaa", "backup", "khatru", "x:1"), deploymentJSON("a21-aaa", "cln-alice", "", "x:1"), deploymentJSON("a21-aaa", "cln-bob", "", "x:1"), deploymentJSON("a21-aaa", "bitcoind", "", "x:1"),
 					)),
 				},
 			},
 			expectedOutput: []NamespaceInfo{
-				{Name: "a21-aaa", RunID: "aaa", Phase: "Active", Ephemeral: true, Parts: []string{"bitcoind", "cln", "strfry"}},
+				{Name: "a21-aaa", RunID: "aaa", Phase: "Active", Ephemeral: true, Parts: []string{"bitcoind", "cln", "backup(khatru)", "strfry"}},
 				{Name: "a21-zzz", RunID: "zzz", Phase: "Active", Ephemeral: false},
 			},
 		},

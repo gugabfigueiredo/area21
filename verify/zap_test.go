@@ -102,8 +102,9 @@ func TestCheckZap(t *testing.T) {
 func TestWaitZapReceipt_NeverArrives(t *testing.T) {
 	w := &zapWorld{}
 	_, env := w.start(t)
-	request, err := newZapRequest(nil)
+	request, err := newZapRequest("ws://khatru:7777", nil)
 	require.NoError(t, err)
+	assert.Contains(t, request.Tags, nostr.Tag{"relays", "ws://khatru:7777"})
 	_, err = waitZapReceipt(context.Background(), env.Endpoints.NostrRelayWS, request, 300*time.Millisecond)
 	require.EqualError(t, err, "no zap receipt reached the relay within 300ms of the payment")
 }

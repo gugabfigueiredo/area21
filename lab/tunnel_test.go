@@ -3,6 +3,7 @@ package lab
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -31,7 +32,7 @@ func TestTunnel(t *testing.T) {
 
 	t.Run("many clients at once - should reach the program every time", func(t *testing.T) {
 		fw := startBridge(t)
-		tun, err := openTunnel(context.Background(), address, testOwner, func() forwarder { return fw })
+		tun, err := openTunnel(context.Background(), "local-relay", address, testOwner, func() forwarder { return fw })
 		require.NoError(t, err)
 		defer tun.close()
 		var wg sync.WaitGroup
@@ -51,7 +52,7 @@ func TestTunnel(t *testing.T) {
 	t.Run("program stops - should end the client and remember the refusal", func(t *testing.T) {
 		fw := startBridge(t)
 		gone := listenOnce(t)
-		tun, err := openTunnel(context.Background(), gone, testOwner, func() forwarder { return fw })
+		tun, err := openTunnel(context.Background(), "local-relay", gone, testOwner, func() forwarder { return fw })
 		require.NoError(t, err)
 		defer tun.close()
 		_, err = get(fw.clients)
@@ -63,7 +64,7 @@ func TestTunnel(t *testing.T) {
 
 	t.Run("port-forward dies - should open another and remember the loss", func(t *testing.T) {
 		fw := startBridge(t)
-		tun, err := openTunnel(context.Background(), address, testOwner, func() forwarder { return fw })
+		tun, err := openTunnel(context.Background(), "local-relay", address, testOwner, func() forwarder { return fw })
 		require.NoError(t, err)
 		defer tun.close()
 		dropped := time.Now()
@@ -85,7 +86,7 @@ func TestTunnel(t *testing.T) {
 
 	t.Run("bridge restarts behind a living port-forward - should remember the loss", func(t *testing.T) {
 		fw := startBridge(t)
-		tun, err := openTunnel(context.Background(), address, testOwner, func() forwarder { return fw })
+		tun, err := openTunnel(context.Background(), "local-relay", address, testOwner, func() forwarder { return fw })
 		require.NoError(t, err)
 		defer tun.close()
 		cut := time.Now()
@@ -108,7 +109,7 @@ func TestTunnel(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fw := startBridge(t)
-			tun, err := openTunnel(context.Background(), address, testOwner, func() forwarder { return fw })
+			tun, err := openTunnel(context.Background(), "local-relay", address, testOwner, func() forwarder { return fw })
 			require.NoError(t, err)
 			defer tun.close()
 			checks := make(chan struct{})
@@ -135,7 +136,7 @@ func TestTunnel(t *testing.T) {
 		stalled, healthy := startBridge(t), startBridge(t)
 		healthy.tunnels = stalled.tunnels
 		var opened atomic.Int32
-		tun, err := openTunnel(context.Background(), address, testOwner, func() forwarder {
+		tun, err := openTunnel(context.Background(), "local-relay", address, testOwner, func() forwarder {
 			if opened.Add(1) == 1 {
 				return stalled
 			}
@@ -172,7 +173,7 @@ func TestTunnel(t *testing.T) {
 			}
 		}()
 		fw := startBridge(t)
-		tun, err := openTunnel(context.Background(), l.Addr().String(), testOwner, func() forwarder { return fw })
+		tun, err := openTunnel(context.Background(), "local-relay", l.Addr().String(), testOwner, func() forwarder { return fw })
 		require.NoError(t, err)
 		client, err := net.Dial("tcp", fw.clients)
 		require.NoError(t, err)
@@ -187,7 +188,7 @@ func TestTunnel(t *testing.T) {
 
 	t.Run("bridge cannot be reached - should fail and close the port-forward", func(t *testing.T) {
 		fw := &forwarderStub{err: errors.New("no pod")}
-		_, err := openTunnel(context.Background(), address, testOwner, func() forwarder { return fw })
+		_, err := openTunnel(context.Background(), "local-relay", address, testOwner, func() forwarder { return fw })
 		require.EqualError(t, err, "reach the bridge: no pod")
 		assert.True(t, fw.closed.Load())
 	})
@@ -333,7 +334,7 @@ const testOwner = "0123456789abcdef"
 func TestTunnel_BridgeOfAnotherOwner(t *testing.T) {
 	first, second := startBridge(t), startBridgeOf(t, "another-a21-cmd1")
 	current := first
-	tun, err := openTunnel(context.Background(), "127.0.0.1:9", testOwner, func() forwarder { return current })
+	tun, err := openTunnel(context.Background(), "local-relay", "127.0.0.1:9", testOwner, func() forwarder { return current })
 	require.NoError(t, err)
 	defer tun.close()
 	select {
@@ -365,7 +366,7 @@ func TestManager_InstallRelay_Local(t *testing.T) {
 		m := NewManager(runner, Options{})
 		m.forwarder = func(string, string) forwarder { return fw }
 		opts.link = &localLink{owner: testOwner}
-		return opts.link, m.installRelay(ctx, "/tmp/kc.yaml", "a21-demo", "demo", "/charts", opts)
+		return opts.link, m.installRelay(ctx, "/tmp/kc.yaml", "a21-demo", "demo", "/charts", "local-relay", opts)
 	}
 
 	t.Run("bridge comes up - should run its image and connect", func(t *testing.T) {
@@ -444,8 +445,11 @@ func startBridgeOf(t *testing.T, owner string) *forwarderStub {
 	return fw
 }
 
-func (f *forwarderStub) Forward(context.Context, string, int) (int, error) {
+func (f *forwarderStub) Forward(_ context.Context, svc string, _ int) (int, error) {
 	f.opened.Add(1)
+	if svc != "local-relay" {
+		return 0, fmt.Errorf("no service %s", svc)
+	}
 	if f.err != nil {
 		return 0, f.err
 	}

@@ -404,7 +404,7 @@ func TestManager_Up_CleansUp(t *testing.T) {
 			_, err := NewManager(runner, Options{Kubeconfig: "/tmp/kc.yaml"}).Up(ctx, UpOptions{
 				RunID: "demo", Profile: ProfileNostr, KeepOnFailure: tc.keep, Manifest: manifest, ChartsFS: fstest.MapFS{},
 			})
-			require.ErrorContains(t, err, "helm install nostr-relay: refused")
+			require.ErrorContains(t, err, "helm install strfry: refused")
 			assert.Equal(t, tc.expectedDeleted, slices.Contains(runner.calls, deleted))
 		})
 	}

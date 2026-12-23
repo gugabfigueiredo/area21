@@ -207,7 +207,7 @@ func relayChecks(client *http.Client, env lab.Env, opts Options) []contractCheck
 	}
 	if opts.CheckIngress {
 		checks = append(checks, contractCheck{seam: "ingress", name: "traefik-relay-route", variant: relay, run: func(ctx context.Context) (string, []MetricSample, error) {
-			host := fmt.Sprintf("relay-%s.localhost", env.RunID)
+			host := fmt.Sprintf("%s.%s.localhost", env.Relay, env.RunID)
 			return checkIngressRoute(ctx, client, "http://127.0.0.1:21080/", host, relay)
 		}})
 	}

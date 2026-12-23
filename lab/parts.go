@@ -1,20 +1,25 @@
 package lab
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"strings"
 )
 
 // Part is one thing a lab can deploy. Its name is also its component in versions.yaml and on the scorecard.
+// Component is set when Name is one the user gave with AddOptions.Name.
 type Part struct {
-	Name    string
-	Role    Role
-	Needs   []Role
-	Outside *OutsidePart
+	Name      string
+	Component string
+	Role      Role
+	Needs     []Role
+	Outside   *OutsidePart
 }
 
-// Role is what a part does in a lab. At most one part fills each role.
+func (p Part) component() string { return cmp.Or(p.Component, p.Name) }
+
+// Role is what a part does in a lab. At most one part fills each role, except that Add takes any number of relays.
 type Role string
 
 const (
@@ -65,6 +70,9 @@ func NewParts(names ...string) (Parts, error) {
 		if other, taken := filled[part.Role]; taken {
 			if other.Name == part.Name {
 				return nil, fmt.Errorf("%w: %s is listed twice", ErrInvalidParts, part.Name)
+			}
+			if part.Role == RoleRelay {
+				return nil, fmt.Errorf("%w: a lab starts with one relay, got %s and %s; add the others to the running lab", ErrInvalidParts, other.Name, part.Name)
 			}
 			return nil, fmt.Errorf("%w: %s and %s both fill the %s role", ErrInvalidParts, other.Name, part.Name, part.Role)
 		}
@@ -166,17 +174,21 @@ func (p Parts) local() *OutsidePart {
 	return nil
 }
 
-// Components lists the names of the parts.
+// Components lists the component of each part in versions.yaml.
 func (p Parts) Components() []string {
 	var out []string
 	for _, part := range p {
-		out = append(out, part.Name)
+		out = append(out, part.component())
 	}
 	return out
 }
 
 func (p Parts) String() string {
-	return strings.Join(p.Components(), ",")
+	var names []string
+	for _, part := range p {
+		names = append(names, part.Name)
+	}
+	return strings.Join(names, ",")
 }
 
 func describeRole(role Role) string {

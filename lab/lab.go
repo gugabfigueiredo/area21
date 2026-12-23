@@ -34,6 +34,8 @@ var (
 	ErrInvalidRelayOption  = errors.New("invalid relay option")
 	ErrLabFault            = errors.New("the lab itself failed")
 	runIDPattern           = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]{0,38}[a-z0-9])?$`)
+	// WHY: a part is reached by its name, and a Service name starts with a letter https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#rfc-1035-label-names
+	addressPattern = regexp.MustCompile(`^[a-z]([-a-z0-9]{0,38}[a-z0-9])?$`)
 )
 
 // Runner executes kubectl and helm commands against the target cluster.
@@ -220,9 +222,9 @@ func (m *Manager) Up(ctx context.Context, opts UpOptions) (Env, error) {
 	}
 
 	if opts.Parts.local() != nil {
-		opts.link = &localLink{owner: opts.Parts.local().owner, wholeLab: true}
+		opts.link = &localLink{relay: opts.Parts.Filling(RoleRelay), owner: opts.Parts.local().owner, wholeLab: true}
 	}
-	d := &deployment{kc: kc, ns: ns, runID: runID, opts: opts}
+	d := &deployment{kc: kc, ns: ns, runID: runID, opts: opts, relays: []string{opts.Parts.Filling(RoleRelay)}}
 	if err := m.deployParts(ctx, d); err != nil {
 		opts.link.close()
 		var deployErr *DeployError
@@ -248,7 +250,7 @@ func (m *Manager) Up(ctx context.Context, opts UpOptions) (Env, error) {
 		link:        opts.link,
 	}
 	if opts.Parts.Has(RoleRelay) {
-		env.Endpoints.NostrRelayIngress = relayIngress(runID)
+		env.Endpoints.NostrRelayIngress = relayIngress(opts.Parts.Filling(RoleRelay), runID)
 	}
 
 	if opts.PortForward && len(opts.Parts) > 0 {
@@ -260,8 +262,8 @@ func (m *Manager) Up(ctx context.Context, opts UpOptions) (Env, error) {
 	return env, nil
 }
 
-func relayIngress(runID string) string {
-	return fmt.Sprintf("ws://relay-%s.localhost:21080", runID)
+func relayIngress(name, runID string) string {
+	return fmt.Sprintf("ws://%s.%s.localhost:21080", name, runID)
 }
 
 func resolveParts(opts UpOptions) (UpOptions, error) {
@@ -381,7 +383,7 @@ func (m *Manager) List(ctx context.Context) ([]NamespaceInfo, error) {
 			RunID:     item.Metadata.Labels[RunIDLabel],
 			Phase:     item.Status.Phase,
 			Ephemeral: ephemeral,
-			Parts:     deployed[item.Metadata.Name].names(),
+			Parts:     deployed[item.Metadata.Name].labels(),
 		})
 	}
 	slices.SortFunc(infos, func(a, b NamespaceInfo) int {
@@ -436,15 +438,15 @@ func (m *Manager) startPortForwards(ctx context.Context, kc, ns string, env *Env
 		env.Endpoints.LNDREST = fmt.Sprintf("https://127.0.0.1:%d", restPort)
 	}
 	if env.Parts.Has(RoleRelay) {
-		relayPort, err := pf.Forward(ctx, "nostr-relay", 7777)
+		port, err := pf.Forward(ctx, env.Parts.Filling(RoleRelay), relayPort)
 		if err != nil {
 			return err
 		}
 		if env.link != nil && env.link.tunnel != nil {
-			env.link.tunnel.checks = pf.ended(relayPort)
+			env.link.tunnel.checks = pf.ended(port)
 		}
-		env.Endpoints.NostrRelayWS = fmt.Sprintf("ws://127.0.0.1:%d", relayPort)
-		env.Endpoints.NostrRelayHTTP = fmt.Sprintf("http://127.0.0.1:%d", relayPort)
+		env.Endpoints.NostrRelayWS = fmt.Sprintf("ws://127.0.0.1:%d", port)
+		env.Endpoints.NostrRelayHTTP = fmt.Sprintf("http://127.0.0.1:%d", port)
 	}
 	if env.Parts.Has(RoleZap) {
 		zapPort, err := pf.Forward(ctx, zapNode, 8080)

@@ -112,8 +112,8 @@ func openNWC(ctx context.Context, env lab.Env, connection string, waits nwcWaits
 	if err != nil {
 		return nwcConnection{}, err
 	}
-	if c.relayURL != lab.RelayClusterURL {
-		return nwcConnection{}, fmt.Errorf("wallet uses relay %q, want %q", c.relayURL, lab.RelayClusterURL)
+	if want := lab.RelayURL(string(env.Relay)); c.relayURL != want {
+		return nwcConnection{}, fmt.Errorf("wallet uses relay %q, want %q", c.relayURL, want)
 	}
 	c.relayURL, c.waits = env.Endpoints.NostrRelayWS, waits
 	c.encrypted, err = waitNWCInfo(ctx, c)

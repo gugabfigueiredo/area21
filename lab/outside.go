@@ -185,8 +185,8 @@ func (o OutsidePart) validate() error {
 		return errors.New("a program on this machine is already running, so port, args, env and data cannot be set for it")
 	case strings.HasPrefix(o.Image, "-") || strings.ContainsAny(o.Image, " \t\n"):
 		return fmt.Errorf("%q is not an image", o.Image)
-	case !runIDPattern.MatchString(o.Name):
-		return fmt.Errorf("name %q must be lowercase letters, digits and dashes, at most 40; set it in a part file", o.Name)
+	case !addressPattern.MatchString(o.Name):
+		return fmt.Errorf("name %q must start with a letter and have only lowercase letters, digits and dashes, at most 40 in all; set it in a part file", o.Name)
 	case isReservedPartName(o.Name):
 		return fmt.Errorf("name %q is taken by area21", o.Name)
 	case o.Port < 0 || o.Port > 65535:
@@ -208,12 +208,12 @@ func (o OutsidePart) validate() error {
 
 // WHY: the name is also the scorecard target, and results of a user's part must never land on "baseline".
 func isReservedPartName(name string) bool {
-	return name == "baseline" || slices.ContainsFunc(partSpecs(), func(p Part) bool { return p.Name == name })
+	return name == "baseline" || name == clnAliceNode || name == clnBobNode || slices.ContainsFunc(partSpecs(), func(p Part) bool { return p.Name == name })
 }
 
 func defaultPartName(raw string) string {
 	name := strings.ToLower(strings.NewReplacer("_", "-", ".", "-").Replace(raw))
-	if isReservedPartName(name) {
+	if isReservedPartName(name) || name != "" && name[0] >= '0' && name[0] <= '9' {
 		return "my-" + name
 	}
 	return name
@@ -247,8 +247,8 @@ func (m *Manager) prepareOutsideParts(ctx context.Context, kc string, opts UpOpt
 		if part.Outside == nil {
 			continue
 		}
-		if _, taken := opts.Manifest.Components[part.Name]; taken {
-			return UpOptions{}, fmt.Errorf("%w: name %q is taken in versions.yaml; set another in a part file", ErrInvalidPart, part.Name)
+		if _, taken := opts.Manifest.Components[part.component()]; taken {
+			return UpOptions{}, fmt.Errorf("%w: name %q is taken in versions.yaml; set another in a part file", ErrInvalidPart, part.component())
 		}
 		outside, component, err := m.prepareOutsidePart(ctx, cluster, *part.Outside)
 		if err != nil {
@@ -258,7 +258,7 @@ func (m *Manager) prepareOutsideParts(ctx context.Context, kc string, opts UpOpt
 		if opts.Manifest.Components == nil {
 			opts.Manifest.Components = map[string]versions.Component{}
 		}
-		opts.Manifest.Components[part.Name] = component
+		opts.Manifest.Components[part.component()] = component
 	}
 	return opts, nil
 }

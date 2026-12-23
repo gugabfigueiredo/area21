@@ -32,7 +32,7 @@ func TestManager_DeployZaps(t *testing.T) {
 		runner := &execRunnerStub{replies: replies}
 		output, err := deployAll(NewManager(runner, Options{}), context.Background(), "/tmp/kc.yaml", "a21-demo", "demo", opts)
 		require.NoError(t, err)
-		assert.Subset(t, runner.releases, []string{"bitcoind", "cln-alice", "cln-bob", "lnd", "nostr-relay", "zap"})
+		assert.Subset(t, runner.releases, []string{"bitcoind", "cln-alice", "cln-bob", "lnd", "strfry", "zap"})
 
 		var secret struct {
 			Kind     string            `json:"kind"`
@@ -56,7 +56,7 @@ func TestManager_DeployZaps(t *testing.T) {
 		expectedBlame string
 	}{
 		{name: "zap chart does not install - should blame zap", failOn: "helm zap", expectedBlame: "zap"},
-		{name: "relay chart does not install - should blame the relay", failOn: "helm nostr-relay", expectedBlame: "strfry"},
+		{name: "relay chart does not install - should blame the relay", failOn: "helm strfry", expectedBlame: "strfry"},
 		{name: "lnd has no invoice macaroon - should blame lnd", failOn: readInvoiceMacaroon, expectedBlame: "lnd"},
 		{name: "cluster refuses the secret - should blame no component", inputErr: errors.New("forbidden")},
 	}

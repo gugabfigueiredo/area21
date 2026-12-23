@@ -49,7 +49,7 @@ func TestManager_DeployWallet(t *testing.T) {
 		output, closed, err := deploy(runner, hub, opts, nil)
 		require.NoError(t, err)
 		assert.True(t, closed)
-		assert.Subset(t, runner.releases, []string{"bitcoind", "cln-alice", "cln-bob", "lnd", "nostr-relay", "alby-hub"})
+		assert.Subset(t, runner.releases, []string{"bitcoind", "cln-alice", "cln-bob", "lnd", "strfry", "alby-hub"})
 		assert.Equal(t, "nostr+walletconnect://area21-payer", output.WalletPayerURI)
 		assert.Equal(t, "nostr+walletconnect://area21-reader", output.WalletReaderURI)
 
@@ -233,7 +233,7 @@ func TestEnv_HostWalletURI(t *testing.T) {
 		expectedOutput string
 		expectedError  string
 	}{
-		{name: "relay is forwarded - should name the local relay", relay: "ws://127.0.0.1:4242", input: "nostr+walletconnect://beef?relay=ws%3A%2F%2Fnostr-relay%3A7777&secret=cafe", expectedOutput: "nostr+walletconnect://beef?relay=ws%3A%2F%2F127.0.0.1%3A4242&secret=cafe"},
+		{name: "relay is forwarded - should name the local relay", relay: "ws://127.0.0.1:4242", input: "nostr+walletconnect://beef?relay=ws%3A%2F%2Fstrfry%3A7777&secret=cafe", expectedOutput: "nostr+walletconnect://beef?relay=ws%3A%2F%2F127.0.0.1%3A4242&secret=cafe"},
 		{name: "relay is not forwarded - should fail", input: "nostr+walletconnect://beef?secret=cafe", expectedError: "the relay has no port-forward on this machine"},
 		{name: "broken connection - should fail without printing it", relay: "ws://127.0.0.1:4242", input: "nostr+walletconnect://%zz?secret=cafe", expectedError: "wallet connection is not a valid URI"},
 	}

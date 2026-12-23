@@ -37,6 +37,7 @@ type deployment struct {
 	chartRoot string
 	opts      UpOptions
 	running   map[Role]bool
+	relays    []string
 	bitcoind  podInstance
 	creds     Credentials
 }
@@ -84,14 +85,14 @@ func (m *Manager) deployPart(ctx context.Context, d *deployment, part Part) (str
 		}
 		return part.Name, m.bootstrapLND(ctx, d.kc, d.ns, &d.creds)
 	case RoleRelay:
-		return part.Name, m.installRelay(ctx, d.kc, d.ns, d.runID, d.chartRoot, d.opts)
+		return part.Name, m.installRelay(ctx, d.kc, d.ns, d.runID, d.chartRoot, part.Name, d.opts)
 	case RoleZap:
 		if err := m.createZapSecret(ctx, d.kc, d.ns, &d.creds); err != nil {
 			return lndNode, err
 		}
 		return part.Name, m.installZap(ctx, d.kc, d.ns, d.chartRoot, d.opts.Manifest)
 	case RoleWallet:
-		t := walletTarget{kc: d.kc, ns: d.ns, chartRoot: d.chartRoot, manifest: d.opts.Manifest}
+		t := walletTarget{kc: d.kc, ns: d.ns, chartRoot: d.chartRoot, manifest: d.opts.Manifest, relays: relayURLs(d.relays)}
 		return string(d.opts.Wallet), m.deployWallet(ctx, d.opts.Wallet, t, &d.creds)
 	}
 	return part.Name, fmt.Errorf("nothing deploys the %s role", part.Role)
@@ -146,7 +147,7 @@ func (m *Manager) deployFailure(ctx context.Context, kc, ns string, bitcoind pod
 		return &DeployError{Component: component, Err: err}
 	}
 	if !answers(ctx, func(ctx context.Context) error {
-		_, err := m.clnPubKey(ctx, kc, ns, "cln-alice")
+		_, err := m.clnPubKey(ctx, kc, ns, clnAliceNode)
 		return err
 	}) {
 		return &DeployError{Component: "cln", Err: fmt.Errorf("cln-alice stopped answering: %w", err)}
@@ -197,11 +198,11 @@ func (m *Manager) installCLNPair(ctx context.Context, kc, ns, chartRoot string, 
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		aliceErr = m.installCLN(ctx, kc, ns, chartRoot, "cln-alice", "alice", manifest)
+		aliceErr = m.installCLN(ctx, kc, ns, chartRoot, clnAliceNode, "alice", manifest)
 	}()
 	go func() {
 		defer wg.Done()
-		bobErr = m.installCLN(ctx, kc, ns, chartRoot, "cln-bob", "bob", manifest)
+		bobErr = m.installCLN(ctx, kc, ns, chartRoot, clnBobNode, "bob", manifest)
 	}()
 	wg.Wait()
 	return errors.Join(aliceErr, bobErr)
@@ -246,17 +247,18 @@ func (m *Manager) installCLN(ctx context.Context, kc, ns, chartRoot, nodeName, a
 	return nil
 }
 
-func (m *Manager) installRelay(ctx context.Context, kc, ns, runID, chartRoot string, opts UpOptions) error {
+func (m *Manager) installRelay(ctx context.Context, kc, ns, runID, chartRoot, name string, opts UpOptions) error {
 	compKey := string(opts.Relay)
 	comp, ok := opts.Manifest.Components[compKey]
 	if !ok {
-		return fmt.Errorf("install nostr-relay: component %q missing from manifest", compKey)
+		return fmt.Errorf("install %s: component %q missing from manifest", name, compKey)
 	}
 	local := opts.Parts.local()
 	if local != nil {
 		comp = local.bridge
 	}
-	args := m.helmArgs(kc, ns, "nostr-relay", filepath.Join(chartRoot, "charts", "nostr-relay"),
+	args := m.helmArgs(kc, ns, name, filepath.Join(chartRoot, "charts", "nostr-relay"),
+		"--set-string", "name="+name,
 		"--set-string", "variant="+string(opts.Relay),
 		"--set-string", "runID="+runID,
 		"--set-string", "image.repository="+comp.Repository,
@@ -271,10 +273,10 @@ func (m *Manager) installRelay(ctx context.Context, kc, ns, runID, chartRoot str
 		}
 		args = append(args, "--set-string", "image.pullPolicy=Never", "--set-json", "outside="+string(values))
 	}
-	err := m.installRelease(ctx, kc, ns, "nostr-relay", args)
+	err := m.installRelease(ctx, kc, ns, name, args)
 	if local != nil {
 		if err == nil {
-			opts.link.tunnel, err = openTunnel(ctx, local.Local, opts.link.owner, func() forwarder { return m.forwarder(kc, ns) })
+			opts.link.tunnel, err = openTunnel(ctx, name, local.Local, opts.link.owner, func() forwarder { return m.forwarder(kc, ns) })
 		}
 		if err != nil && !errors.Is(err, ErrLabFault) && ctx.Err() == nil {
 			err = fmt.Errorf("%w: bridge to %s: %w", ErrLabFault, local.Local, err)
@@ -284,12 +286,12 @@ func (m *Manager) installRelay(ctx context.Context, kc, ns, runID, chartRoot str
 		return nil
 	}
 	for _, part := range opts.Parts.Outside() {
-		if !errors.Is(err, ErrLabFault) && m.runsUnready(ctx, kc, ns, "nostr-relay") {
-			err = fmt.Errorf("%s runs, but never answered on %s: %w", part.Name, part.readiness(), err)
+		if !errors.Is(err, ErrLabFault) && m.runsUnready(ctx, kc, ns, name) {
+			err = fmt.Errorf("%s runs, but never answered on %s: %w", name, part.readiness(), err)
 		}
-		return fmt.Errorf("start %s: %w", part.Name, err)
+		return fmt.Errorf("start %s: %w", name, err)
 	}
-	return fmt.Errorf("helm install nostr-relay: %w", err)
+	return fmt.Errorf("helm install %s: %w", name, err)
 }
 
 func (m *Manager) helmArgs(kc, ns, release, chartPath string, extra ...string) []string {

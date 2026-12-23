@@ -62,7 +62,7 @@ func (m *Manager) installAlbyHub(ctx context.Context, t walletTarget) error {
 		"--set-string", "image.tag="+comp.Tag,
 		"--set-string", "image.digest="+comp.Digest,
 		"--set-string", "secretName="+albyHubSecretName,
-		"--set-string", "relay="+RelayClusterURL,
+		"--set-string", "relay="+strings.Join(t.relays, `\,`),
 	)
 	if err := m.installRelease(ctx, t.kc, t.ns, albyHubNode, args); err != nil {
 		return fmt.Errorf("helm install alby-hub: %w", err)

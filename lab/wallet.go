@@ -37,6 +37,7 @@ type walletTarget struct {
 	chartRoot string
 	manifest  versions.Manifest
 	lndCert   string
+	relays    []string
 	grants    []walletGrant
 }
 

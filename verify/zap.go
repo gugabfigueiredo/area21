@@ -68,10 +68,10 @@ func checkZap(ctx context.Context, client *http.Client, env lab.Env) (string, []
 	if err := checkPlainInvoice(ctx, client, env, params); err != nil {
 		return "", nil, fmt.Errorf("lnurl-pay without a zap: %w", err)
 	}
-	if err := checkZapRefusals(ctx, client, params); err != nil {
+	if err := checkZapRefusals(ctx, client, lab.RelayURL(string(env.Relay)), params); err != nil {
 		return "", nil, err
 	}
-	request, err := newZapRequest(nil)
+	request, err := newZapRequest(lab.RelayURL(string(env.Relay)), nil)
 	if err != nil {
 		return "", nil, err
 	}
@@ -145,8 +145,8 @@ type badZapRequest struct {
 	amount  int64
 }
 
-func badZapRequests() ([]badZapRequest, error) {
-	valid, err := newZapRequest(nil)
+func badZapRequests(relayURL string) ([]badZapRequest, error) {
+	valid, err := newZapRequest(relayURL, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -174,7 +174,7 @@ func badZapRequests() ([]badZapRequest, error) {
 			return append(slices.DeleteFunc(tags, func(tag nostr.Tag) bool { return tag[0] == "a" }), nostr.Tag{"a", "area21"})
 		}},
 	} {
-		request, err := newZapRequest(tc.change)
+		request, err := newZapRequest(relayURL, tc.change)
 		if err != nil {
 			return nil, err
 		}
@@ -183,8 +183,8 @@ func badZapRequests() ([]badZapRequest, error) {
 	return bad, nil
 }
 
-func checkZapRefusals(ctx context.Context, client *http.Client, params lnurlPayParams) error {
-	bad, err := badZapRequests()
+func checkZapRefusals(ctx context.Context, client *http.Client, relayURL string, params lnurlPayParams) error {
+	bad, err := badZapRequests(relayURL)
 	if err != nil {
 		return err
 	}
@@ -359,7 +359,7 @@ func checkZapReceipt(receipt nostr.Event, zap paidZap) error {
 	return nil
 }
 
-func newZapRequest(change func(nostr.Tags) nostr.Tags) (nostr.Event, error) {
+func newZapRequest(relayURL string, change func(nostr.Tags) nostr.Tags) (nostr.Event, error) {
 	recipient := nostr.Generate().Public().Hex()
 	note := sha256.Sum256([]byte(recipient))
 	request := nostr.Event{
@@ -367,7 +367,7 @@ func newZapRequest(change func(nostr.Tags) nostr.Tags) (nostr.Event, error) {
 		CreatedAt: nostr.Now(),
 		Content:   "+1 area21 zap <3 & \"quotes\" ;)",
 		Tags: nostr.Tags{
-			{"relays", lab.RelayClusterURL},
+			{"relays", relayURL},
 			{"amount", strconv.FormatInt(zapAmountMsat, 10)},
 			{"p", recipient},
 			{"e", hex.EncodeToString(note[:])},

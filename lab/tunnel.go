@@ -43,6 +43,7 @@ func (o Outage) Overlaps(from, to time.Time) bool {
 
 // tunnel carries the connections a bridge pod accepts to a program on this machine.
 type tunnel struct {
+	service string
 	program string
 	owner   string
 	open    func() forwarder
@@ -62,10 +63,10 @@ type tunnel struct {
 	ended   bool
 }
 
-func openTunnel(ctx context.Context, program, owner string, open func() forwarder) (*tunnel, error) {
-	t := &tunnel{program: program, owner: owner, open: open, forward: open(), gone: make(chan struct{})}
+func openTunnel(ctx context.Context, service, program, owner string, open func() forwarder) (*tunnel, error) {
+	t := &tunnel{service: service, program: program, owner: owner, open: open, forward: open(), gone: make(chan struct{})}
 	t.ctx, t.cancel = context.WithCancel(context.WithoutCancel(ctx))
-	port, err := t.forward.Forward(ctx, "nostr-relay", bridge.TunnelPort)
+	port, err := t.forward.Forward(ctx, service, bridge.TunnelPort)
 	if err != nil {
 		t.close()
 		return nil, fmt.Errorf("reach the bridge: %w", err)
@@ -222,7 +223,7 @@ func (t *tunnel) replaceForward(broken int) {
 	}
 	_ = t.forward.Close()
 	t.forward = t.open()
-	port, err := t.forward.Forward(t.ctx, "nostr-relay", bridge.TunnelPort)
+	port, err := t.forward.Forward(t.ctx, t.service, bridge.TunnelPort)
 	if err != nil {
 		t.pause(tunnelRetryWait)
 		return
@@ -329,6 +330,7 @@ func checkProgram(ctx context.Context, part OutsidePart) error {
 // localLink holds the tunnel of a lab, which outlives the deployment that opens it.
 type localLink struct {
 	tunnel   *tunnel
+	relay    string
 	owner    string
 	wholeLab bool
 }

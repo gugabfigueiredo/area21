@@ -3,6 +3,7 @@ package verify
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -160,10 +161,30 @@ func TestCheckCLNContracts(t *testing.T) {
 	assert.NotEmpty(t, payMetrics)
 }
 
+func TestRelayChecks_Ingress(t *testing.T) {
+	var output string
+	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		output = r.Host
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{"name":"x","supported_nips":[1,11]}`)), Request: r}, nil
+	})}
+	env := lab.Env{RunID: "demo", Parts: mustParts("khatru"), Relay: lab.RelayKhatru}
+	for _, check := range relayChecks(client, env, Options{CheckIngress: true}) {
+		if check.seam == "ingress" {
+			_, _, err := check.run(context.Background())
+			require.NoError(t, err)
+		}
+	}
+	assert.Equal(t, "khatru.demo.localhost", output)
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
 func TestCheckIngressRoute_RetriesUntilReady(t *testing.T) {
 	var attempts atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		assert.Equal(t, "relay-abc.localhost", r.Host)
+		assert.Equal(t, "strfry.abc.localhost", r.Host)
 		if attempts.Add(1) < 2 {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			_, _ = w.Write([]byte("no available server"))
@@ -174,7 +195,7 @@ func TestCheckIngressRoute_RetriesUntilReady(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	detail, metrics, err := checkIngressRoute(context.Background(), srv.Client(), srv.URL, "relay-abc.localhost", "strfry")
+	detail, metrics, err := checkIngressRoute(context.Background(), srv.Client(), srv.URL, "strfry.abc.localhost", "strfry")
 	require.NoError(t, err)
 	assert.Equal(t, `name="test-relay" nips=[1 11]`, detail)
 	assert.Len(t, metrics, 1)

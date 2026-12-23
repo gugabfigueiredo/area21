@@ -1,6 +1,7 @@
 package lab
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -18,7 +19,10 @@ import (
 const (
 	relayVariantLabel = "area21.dev/relay-variant"
 	nameLabel         = "app.kubernetes.io/name"
-	relayNode         = "nostr-relay"
+	walletRelaysEnv   = "RELAY"
+	clnAliceNode      = "cln-alice"
+	clnBobNode        = "cln-bob"
+	relayPort         = 7777
 	requireAuthEnv    = "A21_RELAY_REQUIRE_AUTH"
 	removeTimeout     = 2 * time.Minute
 	ownerCheckEvery   = 5 * time.Second
@@ -34,8 +38,11 @@ var (
 )
 
 // AddOptions configures one part to add to a running lab. Part is a name or reference as NewParts takes it.
+// Name gives a relay an address of its own. Relays names the relays a wallet uses; the only relay when empty.
 type AddOptions struct {
 	Part          string
+	Name          string
+	Relays        []string
 	RequireAuth   bool
 	KeepOnFailure bool
 	Manifest      versions.Manifest
@@ -57,11 +64,13 @@ type Removal struct {
 
 type member struct {
 	name        string
+	component   string
 	role        Role
 	image       string
 	owner       string
 	local       bool
 	requireAuth bool
+	relays      []string
 }
 
 type members []member
@@ -72,6 +81,30 @@ func (ms members) names() []string {
 		out = append(out, m.name)
 	}
 	return out
+}
+
+func (ms members) labels() []string {
+	var out []string
+	for _, m := range ms {
+		label := m.name
+		if m.component != m.name {
+			label += "(" + m.component + ")"
+		}
+		out = append(out, label)
+	}
+	return out
+}
+
+func (ms members) named(name string) (member, bool) {
+	i := slices.IndexFunc(ms, func(m member) bool { return m.name == name })
+	if i < 0 {
+		return member{}, false
+	}
+	return ms[i], true
+}
+
+func (ms members) relays() members {
+	return slices.DeleteFunc(slices.Clone(ms), func(m member) bool { return m.role != RoleRelay })
 }
 
 func (ms members) filling(role Role) (member, bool) {
@@ -92,12 +125,41 @@ func (ms members) needing(role Role) []string {
 	return out
 }
 
+// usersOf names the parts that use one member. A payer names the relays of a zap, so the zap service uses none by itself.
+func (ms members) usersOf(used member) []string {
+	if used.role != RoleRelay {
+		return ms.needing(used.role)
+	}
+	return ms.usingRelay(used.name)
+}
+
+func (ms members) usingRelay(name string) []string {
+	var out []string
+	for _, m := range ms {
+		if slices.Contains(m.relays, RelayURL(name)) {
+			out = append(out, m.name)
+		}
+	}
+	return out
+}
+
+func relayURLs(names []string) []string {
+	var out []string
+	for _, name := range names {
+		out = append(out, RelayURL(name))
+	}
+	return out
+}
+
 func replaceable(role Role) bool { return role == RoleRelay }
 
 // Add deploys one part into a running lab. The Env it returns describes that part alone.
 func (m *Manager) Add(ctx context.Context, namespace string, opts AddOptions) (Env, error) {
 	part, err := findPart(opts.Part)
 	if err != nil {
+		return Env{}, err
+	}
+	if part, err = part.called(opts.Name); err != nil {
 		return Env{}, err
 	}
 	kc, ns, err := m.labTarget(namespace)
@@ -119,13 +181,20 @@ func (m *Manager) Add(ctx context.Context, namespace string, opts AddOptions) (E
 		return Env{}, err
 	}
 	persistent := namespaceItem.Metadata.Labels[EphemeralLabel] != "true"
-	if err := checkAddition(ns, present, part, opts.RequireAuth, persistent); err != nil {
+	if err := checkAddition(ns, present, part, persistent); err != nil {
+		return Env{}, err
+	}
+	relays, err := chooseRelays(ns, present, part, opts.Relays)
+	if err != nil {
+		return Env{}, err
+	}
+	if err := checkLogin(ns, present, part, relays, opts.RequireAuth); err != nil {
 		return Env{}, err
 	}
 	up := UpOptions{Parts: Parts{part}, RequireAuth: opts.RequireAuth, Manifest: opts.Manifest, ChartsFS: opts.ChartsFS}
 	switch part.Role {
 	case RoleRelay:
-		up.Relay = RelayVariant(part.Name)
+		up.Relay = RelayVariant(part.component())
 	case RoleWallet:
 		up.Wallet = WalletVariant(part.Name)
 	}
@@ -133,13 +202,13 @@ func (m *Manager) Add(ctx context.Context, namespace string, opts AddOptions) (E
 		return Env{}, err
 	}
 	if up.Parts.local() != nil {
-		up.link = &localLink{owner: up.Parts.local().owner}
+		up.link = &localLink{relay: part.Name, owner: up.Parts.local().owner}
 	}
-	d := &deployment{kc: kc, ns: ns, runID: strings.TrimPrefix(ns, NamespacePrefix), opts: up}
+	d := &deployment{kc: kc, ns: ns, runID: strings.TrimPrefix(ns, NamespacePrefix), opts: up, relays: relays}
 	if component, err := m.readRunning(ctx, d, present, part); err != nil {
 		return Env{}, fmt.Errorf("add %s: %w", part.Name, d.blame(m.deployFailure(ctx, kc, ns, d.bitcoind, component, err)))
 	}
-	if err := m.clearLeftovers(ctx, kc, ns, part.Role); err != nil {
+	if err := m.clearLeftovers(ctx, kc, ns, part.Role, part.Name); err != nil {
 		return Env{}, fmt.Errorf("add %s: %w", part.Name, err)
 	}
 	if err := m.deployParts(ctx, d); err != nil {
@@ -153,7 +222,7 @@ func (m *Manager) Add(ctx context.Context, namespace string, opts AddOptions) (E
 		CreatedAt: m.opts.Now(), Persistent: persistent, link: up.link,
 	}
 	if part.Role == RoleRelay {
-		env.Endpoints.NostrRelayIngress = relayIngress(d.runID)
+		env.Endpoints.NostrRelayIngress = relayIngress(part.Name, d.runID)
 	}
 	return env, nil
 }
@@ -178,20 +247,20 @@ func (m *Manager) Remove(ctx context.Context, namespace, name string, opts Remov
 		return Removal{}, err
 	}
 	name = strings.TrimSpace(name)
-	i := slices.IndexFunc(present, func(p member) bool { return p.name == name })
-	if i < 0 {
+	part, ok := present.named(name)
+	if !ok {
 		return Removal{}, fmt.Errorf("%w: %q (%s has: %s)", ErrPartNotFound, name, ns, describeMembers(present))
 	}
-	if present[i].local && !opts.Force {
+	if part.local && !opts.Force {
 		return Removal{}, fmt.Errorf("%w: press Ctrl-C there to remove %s, or pass --force when that command is gone", ErrPartHeld, name)
 	}
-	if err := m.uninstall(ctx, kc, ns, present[i].role); err != nil {
+	if err := m.uninstall(ctx, kc, ns, part.role, name); err != nil {
 		if ctx.Err() != nil {
 			return Removal{}, fmt.Errorf("remove %s: interrupted, so it may be gone or still ending: %w", name, ctx.Err())
 		}
 		return Removal{}, fmt.Errorf("remove %s: %w", name, err)
 	}
-	return Removal{Part: name, Role: present[i].role, UsedBy: present.needing(present[i].role), Replaceable: replaceable(present[i].role)}, nil
+	return Removal{Part: name, Role: part.role, UsedBy: present.usersOf(part), Replaceable: replaceable(part.role)}, nil
 }
 
 func (m *Manager) labTarget(namespace string) (kc, ns string, err error) {
@@ -211,11 +280,30 @@ func (m *Manager) lockLab(ctx context.Context, ns string) (func(), error) {
 	})
 }
 
-func checkAddition(ns string, present members, part Part, requireAuth, persistent bool) error {
-	if other, taken := present.filling(part.Role); taken {
-		if other.name == part.Name {
-			return fmt.Errorf("%w: %s is already in %s; if an interrupted command left it half set up, remove it first", ErrInvalidParts, part.Name, ns)
+func (p Part) called(name string) (Part, error) {
+	if name = strings.TrimSpace(name); name == "" || name == p.Name {
+		return p, nil
+	}
+	switch {
+	case p.Role != RoleRelay:
+		return Part{}, fmt.Errorf("%w: only a relay can have a name of its own, %s keeps its name", ErrInvalidParts, p.Name)
+	case !addressPattern.MatchString(name):
+		return Part{}, fmt.Errorf("%w: name %q must start with a letter and have only lowercase letters, digits and dashes, at most 40 in all", ErrInvalidParts, name)
+	case isReservedPartName(name) && !slices.Contains(relayVariants, RelayVariant(name)):
+		return Part{}, fmt.Errorf("%w: name %q is taken by area21", ErrInvalidParts, name)
+	}
+	p.Name, p.Component = name, p.Name
+	return p, nil
+}
+
+func checkAddition(ns string, present members, part Part, persistent bool) error {
+	if _, taken := present.named(part.Name); taken {
+		if part.Role == RoleRelay {
+			return fmt.Errorf("%w: %s is already in %s; choose another name with --name, or remove it first if an interrupted command left it half set up", ErrInvalidParts, part.Name, ns)
 		}
+		return fmt.Errorf("%w: %s is already in %s; if an interrupted command left it half set up, remove it first", ErrInvalidParts, part.Name, ns)
+	}
+	if other, taken := present.filling(part.Role); taken && part.Role != RoleRelay {
 		return fmt.Errorf("%w: %s already fills the %s role in %s; remove it first", ErrInvalidParts, other.name, part.Role, ns)
 	}
 	var missing []string
@@ -227,25 +315,66 @@ func checkAddition(ns string, present members, part Part, requireAuth, persisten
 	if len(missing) > 0 {
 		return fmt.Errorf("%w: %s needs %s, which %s does not have; add it first", ErrInvalidParts, part.Name, strings.Join(missing, " and "), ns)
 	}
-	if users := present.needing(part.Role); len(users) > 0 && !replaceable(part.Role) {
+	if replaceable(part.Role) {
+		return checkLocalLab(part, persistent)
+	}
+	if users := present.needing(part.Role); len(users) > 0 {
 		return fmt.Errorf("%w: %s in %s still depend on the %s that was removed and cannot use a new one; remove them first", ErrInvalidParts, strings.Join(users, " and "), ns, part.Name)
 	}
+	return nil
+}
+
+func checkLocalLab(part Part, persistent bool) error {
 	if persistent && part.Outside != nil && part.Outside.Local != "" {
 		return fmt.Errorf("%w: %s runs on this machine, so it cannot join a persistent lab", ErrInvalidPart, part.Name)
 	}
-	return checkLogin(present, part, requireAuth)
+	return nil
 }
 
-func checkLogin(present members, part Part, requireAuth bool) error {
-	users := present.needing(RoleRelay)
-	if requireAuth && part.Name != string(RelayKhatru) {
-		return fmt.Errorf("%w: --require-auth is only supported with khatru, got %s", ErrInvalidRelayOption, part.Name)
+func chooseRelays(ns string, present members, part Part, asked []string) ([]string, error) {
+	if part.Role != RoleWallet {
+		if len(asked) > 0 {
+			return nil, fmt.Errorf("%w: --relay is for wallets, %s is not told which relays to use", ErrInvalidRelayOption, part.Name)
+		}
+		return nil, nil
 	}
-	if requireAuth && len(users) > 0 {
-		return fmt.Errorf("%w: --require-auth does not work with %s: they cannot log in to a relay", ErrInvalidRelayOption, strings.Join(users, " and "))
+	relays := present.relays()
+	if len(asked) == 0 && len(relays) > 1 {
+		return nil, fmt.Errorf("%w: %s has several relays; say which ones %s uses with --relay (one or more of %s)", ErrInvalidRelayOption, ns, part.Name, strings.Join(relays.names(), ","))
 	}
-	if relay, ok := present.filling(RoleRelay); ok && relay.requireAuth && slices.Contains(part.Needs, RoleRelay) {
-		return fmt.Errorf("%w: %s cannot log in to %s, which was added with --require-auth", ErrInvalidRelayOption, part.Name, relay.name)
+	if len(asked) == 0 {
+		return relays.names(), nil
+	}
+	var chosen []string
+	for _, name := range asked {
+		name = strings.TrimSpace(name)
+		if _, ok := relays.named(name); !ok {
+			return nil, fmt.Errorf("%w: %s has no relay called %q (it has: %s)", ErrInvalidRelayOption, ns, name, strings.Join(relays.names(), ", "))
+		}
+		if slices.Contains(chosen, name) {
+			return nil, fmt.Errorf("%w: relay %s is listed twice", ErrInvalidRelayOption, name)
+		}
+		chosen = append(chosen, name)
+	}
+	return chosen, nil
+}
+
+func checkLogin(ns string, present members, part Part, relays []string, requireAuth bool) error {
+	if requireAuth && part.component() != string(RelayKhatru) {
+		return fmt.Errorf("%w: --require-auth is only supported with khatru, got %s", ErrInvalidRelayOption, part.component())
+	}
+	if users := present.usingRelay(part.Name); requireAuth && len(users) > 0 {
+		return fmt.Errorf("%w: --require-auth does not work with %s: it cannot log in to a relay", ErrInvalidRelayOption, strings.Join(users, " and "))
+	}
+	for _, name := range relays {
+		if relay, ok := present.named(name); ok && relay.requireAuth {
+			return fmt.Errorf("%w: %s cannot log in to %s, which was added with --require-auth", ErrInvalidRelayOption, part.Name, name)
+		}
+	}
+	_, hasZap := present.filling(RoleZap)
+	open := slices.ContainsFunc(present.relays(), func(m member) bool { return !m.requireAuth })
+	if !open && (part.Role == RoleZap || hasZap && requireAuth) {
+		return fmt.Errorf("%w: %s cannot log in to a relay, and %s would have no relay without --require-auth", ErrInvalidRelayOption, zapNode, ns)
 	}
 	return nil
 }
@@ -315,7 +444,7 @@ func (m *Manager) handlePartialAddFailure(ctx context.Context, d *deployment, pa
 	}
 	cleanCtx, cleanCancel := context.WithTimeout(base, removeTimeout)
 	defer cleanCancel()
-	if err := m.uninstall(cleanCtx, d.kc, d.ns, part.Role); err != nil {
+	if err := m.uninstall(cleanCtx, d.kc, d.ns, part.Role, part.Name); err != nil {
 		return fmt.Errorf("add %s: %w (cleanup failed: %v)\n\n%s", part.Name, cause, err, diag)
 	}
 	return fmt.Errorf("add %s: %w (%s was removed again, the other parts of %s were left alone)\n\n%s", part.Name, cause, part.Name, d.ns, diag)
@@ -342,7 +471,7 @@ func (m *Manager) AwaitLoss(ctx context.Context, env *Env) bool {
 }
 
 // Release ends the connection to a program on this machine and takes down what it was started with:
-// the lab when Up made it, the relay when Add did. It changes nothing and returns false when the lab has another relay by now.
+// the lab when Up made it, the relay when Add did. It changes nothing and returns false when that relay is gone or another took its name.
 func (m *Manager) Release(ctx context.Context, env *Env) (bool, error) {
 	_ = env.Close()
 	if env.link == nil {
@@ -360,7 +489,7 @@ func (m *Manager) Release(ctx context.Context, env *Env) (bool, error) {
 	if env.link.wholeLab {
 		return true, m.deleteNamespace(ctx, env.Kubeconfig, env.Namespace, false)
 	}
-	return true, m.uninstall(ctx, env.Kubeconfig, env.Namespace, RoleRelay)
+	return true, m.uninstall(ctx, env.Kubeconfig, env.Namespace, RoleRelay, env.link.relay)
 }
 
 func (m *Manager) holds(ctx context.Context, env *Env) (bool, error) {
@@ -368,40 +497,35 @@ func (m *Manager) holds(ctx context.Context, env *Env) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	relay, ok := present.filling(RoleRelay)
+	relay, ok := present.named(env.link.relay)
 	return ok && relay.owner == env.link.owner, nil
 }
 
-func roleReleases(role Role) (releases, secrets []string) {
+func partReleases(role Role, name string) (releases, secrets []string) {
 	switch role {
 	case RoleChain:
 		return []string{"bitcoind"}, nil
 	case RoleCLN:
-		return []string{"cln-alice", "cln-bob"}, nil
+		return []string{clnAliceNode, clnBobNode}, nil
 	case RoleLND:
 		return []string{lndNode}, nil
 	case RoleRelay:
-		return []string{relayNode}, nil
+		return []string{name}, nil
 	case RoleZap:
 		return []string{zapNode}, []string{zapSecretName}
 	case RoleWallet:
-		return []string{albyHubNode}, []string{albyHubSecretName}
+		return []string{name}, []string{name + "-secrets"}
 	}
 	return nil, nil
 }
 
 // WHY: a role looks free when its Deployment was deleted with kubectl, but helm still has the release and refuses or half repairs a new one.
-func (m *Manager) clearLeftovers(ctx context.Context, kc, ns string, role Role) error {
-	releases, _ := roleReleases(role)
-	args := append([]string{"-n", ns, "get", "deployments", "--ignore-not-found=true", "-o", "name"}, releases...)
-	out, err := m.runner.Run(ctx, "kubectl", m.kubectlArgs(kc, args...)...)
-	if err != nil {
-		return fmt.Errorf("look for deployments: %w", err)
+func (m *Manager) clearLeftovers(ctx context.Context, kc, ns string, role Role, name string) error {
+	releases, _ := partReleases(role, name)
+	if err := m.refuseForeign(ctx, kc, ns, "deployments", releases); err != nil {
+		return err
 	}
-	if found := strings.Fields(string(out)); len(found) > 0 {
-		return fmt.Errorf("%w: %s in %s; remove it or use another lab", ErrForeign, strings.Join(found, " and "), ns)
-	}
-	out, err = m.runner.Run(ctx, "helm", m.helmTarget(kc, ns, "list", "--all", "--filter", "^("+strings.Join(releases, "|")+")$", "--short")...)
+	out, err := m.runner.Run(ctx, "helm", m.helmTarget(kc, ns, "list", "--all", "--filter", "^("+strings.Join(releases, "|")+")$", "--short")...)
 	if err != nil {
 		return fmt.Errorf("look for helm releases: %w", err)
 	}
@@ -414,7 +538,22 @@ func (m *Manager) clearLeftovers(ctx context.Context, kc, ns string, role Role) 
 			return fmt.Errorf("%w: helm release %s in %s; remove it or use another lab", ErrForeign, release, ns)
 		}
 	}
-	return m.uninstall(ctx, kc, ns, role)
+	if err := m.uninstall(ctx, kc, ns, role, name); err != nil {
+		return err
+	}
+	return m.refuseForeign(ctx, kc, ns, "services", releases)
+}
+
+func (m *Manager) refuseForeign(ctx context.Context, kc, ns, kind string, names []string) error {
+	args := append([]string{"-n", ns, "get", kind, "--ignore-not-found=true", "-o", "name"}, names...)
+	out, err := m.runner.Run(ctx, "kubectl", m.kubectlArgs(kc, args...)...)
+	if err != nil {
+		return fmt.Errorf("look for %s: %w", kind, err)
+	}
+	if found := strings.Fields(string(out)); len(found) > 0 {
+		return fmt.Errorf("%w: %s in %s; remove it or use another lab", ErrForeign, strings.Join(found, " and "), ns)
+	}
+	return nil
 }
 
 func (m *Manager) helmTarget(kc, ns string, args ...string) []string {
@@ -425,8 +564,8 @@ func (m *Manager) helmTarget(kc, ns string, args ...string) []string {
 	return args
 }
 
-func (m *Manager) uninstall(ctx context.Context, kc, ns string, role Role) error {
-	releases, secrets := roleReleases(role)
+func (m *Manager) uninstall(ctx context.Context, kc, ns string, role Role, name string) error {
+	releases, secrets := partReleases(role, name)
 	args := append([]string{"uninstall"}, releases...)
 	args = append(args, "--ignore-not-found", "--wait", "--timeout", removeTimeout.String())
 	if _, err := m.runner.Run(ctx, "helm", m.helmTarget(kc, ns, args...)...); err != nil {
@@ -482,14 +621,14 @@ func decodeMembers(raw []byte) (map[string]members, error) {
 	for _, item := range list.Items {
 		found, ok := item.member()
 		ns := item.Metadata.Namespace
-		if _, seen := byLab[ns].filling(found.role); !ok || seen {
+		if _, seen := byLab[ns].named(found.name); !ok || seen {
 			continue
 		}
 		byLab[ns] = append(byLab[ns], found)
 	}
 	for _, ms := range byLab {
 		slices.SortFunc(ms, func(a, b member) int {
-			return slices.Index(deployOrder, a.role) - slices.Index(deployOrder, b.role)
+			return cmp.Or(slices.Index(deployOrder, a.role)-slices.Index(deployOrder, b.role), strings.Compare(a.name, b.name))
 		})
 	}
 	return byLab, nil
@@ -525,18 +664,19 @@ func (d k8sDeployment) member() (member, bool) {
 	if labels[ManagedByLabel] != ManagedByValue {
 		return member{}, false
 	}
-	for _, role := range deployOrder {
-		if releases, _ := roleReleases(role); slices.Contains(releases, d.Metadata.Name) {
-			out.role, out.name = role, d.Metadata.Name
+	if variant := labels[relayVariantLabel]; variant != "" {
+		out.role, out.name, out.component = RoleRelay, d.Metadata.Name, variant
+	}
+	for _, spec := range partSpecs() {
+		if spec.Role == RoleRelay {
+			continue
+		}
+		if releases, _ := partReleases(spec.Role, spec.Name); slices.Contains(releases, d.Metadata.Name) {
+			out.role, out.name, out.component = spec.Role, spec.Name, spec.Name
 		}
 	}
-	switch out.role {
-	case "":
+	if out.role == "" {
 		return member{}, false
-	case RoleCLN:
-		out.name = "cln"
-	case RoleRelay:
-		out.name = labels[relayVariantLabel]
 	}
 	for _, c := range d.Spec.Template.Spec.Containers {
 		out.image = c.Image
@@ -544,6 +684,9 @@ func (d k8sDeployment) member() (member, bool) {
 		for _, env := range c.Env {
 			if env.Name == bridge.OwnerEnv {
 				out.owner = env.Value
+			}
+			if out.role == RoleWallet && env.Name == walletRelaysEnv {
+				out.relays = strings.Split(env.Value, ",")
 			}
 			out.requireAuth = out.requireAuth || (env.Name == requireAuthEnv && env.Value == "true")
 		}

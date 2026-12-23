@@ -24,7 +24,7 @@ func TestParseParts(t *testing.T) {
 		{name: "empty entry - should refuse", input: "strfry,", expectedError: `invalid parts: unknown part "" (valid: bitcoind, cln, lnd, strfry, nostr-rs-relay, khatru, zap, alby-hub, image:<image>, build:<folder>, local:<port> or a part file such as ./my-relay.yaml)`},
 		{name: "unknown part - should list the valid ones", input: "strfry,electrs", expectedError: `invalid parts: unknown part "electrs" (valid: bitcoind, cln, lnd, strfry, nostr-rs-relay, khatru, zap, alby-hub, image:<image>, build:<folder>, local:<port> or a part file such as ./my-relay.yaml)`},
 		{name: "same part twice - should refuse", input: "strfry,strfry", expectedError: "invalid parts: strfry is listed twice"},
-		{name: "two relays - should name the role they share", input: "strfry,khatru", expectedError: "invalid parts: strfry and khatru both fill the relay role"},
+		{name: "two relays - should say how to add the second", input: "strfry,khatru", expectedError: "invalid parts: a lab starts with one relay, got strfry and khatru; add the others to the running lab"},
 		{name: "cln without a chain - should name what it needs", input: "cln", expectedError: "invalid parts: cln needs bitcoind"},
 		{name: "lnd without cln - should accept it", input: "bitcoind,lnd", expectedOutput: []string{"bitcoind", "lnd"}},
 		{name: "lnd without a chain - should name what it needs", input: "lnd", expectedError: "invalid parts: lnd needs bitcoind"},

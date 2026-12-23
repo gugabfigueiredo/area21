@@ -43,6 +43,8 @@ func TestParseOutsidePart(t *testing.T) {
 		{name: "image by digest - should name the part after the image", input: "image:ghcr.io/me/relay@sha256:ab", expectedOutput: OutsidePart{Name: "relay", Role: RoleRelay, Image: "ghcr.io/me/relay@sha256:ab"}},
 		{name: "image named like a shipped part - should not take its name", input: "image:me/strfry:2", expectedOutput: OutsidePart{Name: "my-strfry", Role: RoleRelay, Image: "me/strfry:2"}},
 		{name: "folder - should name the part after the folder", input: "build:./My_Relay", expectedOutput: OutsidePart{Name: "my-relay", Role: RoleRelay, Build: filepath.Join(dir, "My_Relay")}},
+		{name: "image name starts with a digit - should make it an address", input: "image:me/123:2", expectedOutput: OutsidePart{Name: "my-123", Role: RoleRelay, Image: "me/123:2"}},
+		{name: "part file name starts with a digit - should refuse", input: "p.yaml", file: "name: 2nd\nrole: relay\nimage: x\n", expectedError: `invalid part p.yaml: name "2nd" must start with a letter and have only lowercase letters, digits and dashes, at most 40 in all; set it in a part file`},
 		{name: "folder named like a shipped part - should not take its name", input: "build:strfry", expectedOutput: OutsidePart{Name: "my-strfry", Role: RoleRelay, Build: filepath.Join(dir, "strfry")}},
 		{
 			name: "file with every field - should read them and find the folder next to the file", input: filepath.Join(dir, "sub", "part.yaml"),
@@ -73,7 +75,7 @@ func TestParseOutsidePart(t *testing.T) {
 		{name: "two parts in one file - should refuse", input: "p.yaml", file: "name: a\nrole: relay\nimage: x\n---\nname: b\n", expectedError: "invalid part p.yaml: a part file describes one part"},
 		{name: "another role - should refuse", input: "p.yaml", file: "name: a\nrole: wallet\nimage: x\n", expectedError: `invalid part p.yaml: role "wallet" cannot be filled by your own part yet (valid: relay)`},
 		{name: "image and folder - should refuse", input: "p.yaml", file: "name: a\nrole: relay\nimage: x\nbuild: .\n", expectedError: "invalid part p.yaml: give one of image, build (a folder) or local (a port on this machine)"},
-		{name: "no name - should refuse", input: "p.yaml", file: "role: relay\nimage: x\n", expectedError: `invalid part p.yaml: name "" must be lowercase letters, digits and dashes, at most 40; set it in a part file`},
+		{name: "no name - should refuse", input: "p.yaml", file: "role: relay\nimage: x\n", expectedError: `invalid part p.yaml: name "" must start with a letter and have only lowercase letters, digits and dashes, at most 40 in all; set it in a part file`},
 		{name: "name of a shipped part - should refuse", input: "p.yaml", file: "name: cln\nrole: relay\nimage: x\n", expectedError: `invalid part p.yaml: name "cln" is taken by area21`},
 		{name: "name of the scorecard baseline - should refuse", input: "p.yaml", file: "name: baseline\nrole: relay\nimage: x\n", expectedError: `invalid part p.yaml: name "baseline" is taken by area21`},
 		{name: "port out of range - should refuse", input: "p.yaml", file: "name: a\nrole: relay\nimage: x\nport: 70000\n", expectedError: "invalid part p.yaml: port 70000 is out of range"},
@@ -107,7 +109,7 @@ func TestNewParts_Outside(t *testing.T) {
 	assert.Equal(t, []OutsidePart{{Name: "my-relay", Role: RoleRelay, Image: "me/my-relay:1"}}, output.Outside())
 
 	_, err = NewParts("strfry", "image:me/my-relay:1")
-	require.EqualError(t, err, "invalid parts: strfry and my-relay both fill the relay role")
+	require.EqualError(t, err, "invalid parts: a lab starts with one relay, got strfry and my-relay; add the others to the running lab")
 }
 
 func TestResolveParts_Outside(t *testing.T) {
@@ -346,6 +348,25 @@ func TestManager_ImportMissing_Interrupted(t *testing.T) {
 	assert.Zero(t, runner.imports)
 }
 
+func TestManager_PrepareOutsideParts_UnderAnotherName(t *testing.T) {
+	useTempCache(t)
+	kc := filepath.Join(t.TempDir(), "kc.yaml")
+	require.NoError(t, os.WriteFile(kc, []byte("current-context: k3d-area21\n"), 0o600))
+	input := UpOptions{Parts: Parts{{Name: "strfry", Component: "my-relay", Role: RoleRelay, Outside: &OutsidePart{Name: "my-relay", Role: RoleRelay, Image: "me/my-relay:1", Port: 9}}}}
+	there := []scriptedReply{{out: "docker.io/" + relayImageRef + "\n"}}
+	runner := &scriptedRunner{replies: map[string][]scriptedReply{
+		"docker image inspect me/my-relay:1": {{out: `[{"Id":"` + relayImageID + `"}]`}},
+		"k3d node list -o json":              {{out: twoNodes}},
+		"docker exec n0 ctr -n k8s.io images ls -q name==docker.io/" + relayImageRef: there,
+		"docker exec n1 ctr -n k8s.io images ls -q name==docker.io/" + relayImageRef: there,
+	}}
+	output, err := NewManager(runner, Options{}).prepareOutsideParts(context.Background(), kc, input)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]versions.Component{"my-relay": parseImage(relayImageRef)}, output.Manifest.Components)
+	assert.Equal(t, []string{"my-relay"}, output.Parts.Components())
+	assert.Equal(t, "strfry", output.Parts.String())
+}
+
 func TestManager_PrepareOutsideParts_ShippedOnly(t *testing.T) {
 	runner := &scriptedRunner{}
 	input := UpOptions{Parts: mustParts("bitcoind", "strfry")}
@@ -386,8 +407,8 @@ func TestManager_InstallRelay_NeverAnswers(t *testing.T) {
 		{name: "health path never answers - should name the path too", part: &withHealth, pods: deaf, expectedError: "start my-relay: my-relay runs, but never answered on port 9 at /up: timed out"},
 		{name: "relay is ready - should not claim it never answered", part: &mine, pods: strings.Replace(deaf, `{"state"`, `{"ready":true,"state"`, 1), expectedError: "start my-relay: timed out"},
 		{name: "relay is restarting - should not claim it runs", part: &mine, pods: `{"items":[{"status":{"containerStatuses":[{"restartCount":1,"state":{"waiting":{"reason":"CrashLoopBackOff"}}}]}}]}`, expectedError: "start my-relay: timed out"},
-		{name: "relay only just started - should blame the lab", part: &mine, pods: strings.Replace(deaf, "11:57:00", "11:59:30", 1), expectedError: "start my-relay: the lab itself failed: nostr-relay had only just started: timed out"},
-		{name: "shipped relay - should keep its message", pods: deaf, expectedError: "helm install nostr-relay: timed out"},
+		{name: "relay only just started - should blame the lab", part: &mine, pods: strings.Replace(deaf, "11:57:00", "11:59:30", 1), expectedError: "start my-relay: the lab itself failed: my-relay had only just started: timed out"},
+		{name: "shipped relay - should keep its message", pods: deaf, expectedError: "helm install my-relay: timed out"},
 	}
 	for _, tc := range tt {
 		t.Run(tc.name, func(t *testing.T) {
@@ -396,7 +417,7 @@ func TestManager_InstallRelay_NeverAnswers(t *testing.T) {
 				Relay: "my-relay", Parts: Parts{{Name: "my-relay", Role: RoleRelay, Outside: tc.part}},
 				Manifest: versions.Manifest{Components: map[string]versions.Component{"my-relay": {Repository: "r", Tag: "1"}}},
 			}
-			err := NewManager(runner, Options{Now: func() time.Time { return now }}).installRelay(context.Background(), "/tmp/kc.yaml", "a21-demo", "demo", "/charts", opts)
+			err := NewManager(runner, Options{Now: func() time.Time { return now }}).installRelay(context.Background(), "/tmp/kc.yaml", "a21-demo", "demo", "/charts", string(opts.Relay), opts)
 			require.EqualError(t, err, tc.expectedError)
 		})
 	}
@@ -409,7 +430,7 @@ func TestNostrRelayChart_Outside(t *testing.T) {
 	render := func(t *testing.T, part OutsidePart) string {
 		values, err := part.chartValues()
 		require.NoError(t, err)
-		out, err := exec.Command("helm", "template", "nostr-relay", "../charts/nostr-relay", "--set-string", "variant="+part.Name,
+		out, err := exec.Command("helm", "template", part.Name, "../charts/nostr-relay", "--set-string", "name="+part.Name, "--set-string", "variant="+part.Name,
 			"--set-string", "image.pullPolicy=Never", "--set-json", "outside="+string(values), "--show-only", "templates/deployment.yaml").CombinedOutput()
 		require.NoError(t, err, string(out))
 		return strings.Join(strings.Fields(string(out)), " ")
@@ -453,7 +474,7 @@ func TestManager_DeployParts_EveryRole(t *testing.T) {
 	_, err := deployAll(NewManager(runner, Options{}), context.Background(), "/tmp/kc.yaml", "a21-demo", "demo",
 		UpOptions{Parts: mustParts("bitcoind", "cln", "lnd", "khatru", "zap", "alby-hub"), Relay: RelayKhatru, Wallet: WalletAlbyHub, Manifest: manifest, ChartsFS: fstest.MapFS{}})
 	require.EqualError(t, err, "helm install alby-hub: refused")
-	assert.ElementsMatch(t, []string{"bitcoind", "cln-alice", "cln-bob", "lnd", "nostr-relay", "zap", "alby-hub"}, runner.releases)
+	assert.ElementsMatch(t, []string{"bitcoind", "cln-alice", "cln-bob", "lnd", "khatru", "zap", "alby-hub"}, runner.releases)
 }
 
 func TestManager_StartPortForwards(t *testing.T) {
