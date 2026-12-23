@@ -40,7 +40,7 @@ func TestManager_DeployWallet(t *testing.T) {
 			assert.Equal(t, []any{"a21-demo", "alby-hub", 8080}, []any{ns, svc, port})
 			return srv.URL, func() { closed = true }, reachErr
 		}
-		creds, err := m.deployParts(context.Background(), "/tmp/kc.yaml", "a21-demo", "demo", opts)
+		creds, err := deployAll(m, context.Background(), "/tmp/kc.yaml", "a21-demo", "demo", opts)
 		return creds, closed, err
 	}
 

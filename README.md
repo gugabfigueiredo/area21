@@ -33,7 +33,11 @@ a21 up --profile core
 a21 up --profile core --relay nostr-rs-relay
 a21 up --profile core --override bitcoind=29.0
 a21 up --parts bitcoind,strfry  # your own list instead of a profile; refused when a part lacks something it needs
-a21 status
+a21 up --run-id demo            # an empty lab
+a21 add demo bitcoind           # add one part at a time; also your own, as in --relay below
+a21 add demo strfry
+a21 rm demo strfry              # remove one part and its data; the rest keeps running
+a21 status                      # which parts each lab has
 a21 mine <namespace> 6
 a21 fund <namespace> <bech32-addr> 1.5
 a21 logs <namespace>
@@ -70,6 +74,8 @@ a21 obs down --force  # deletes the scorecard and its history
 a21 cluster destroy --force  # deletes the cluster with the scorecard and every lab
 # Open http://grafana.localhost:21080 and http://prometheus.localhost:21080
 ```
+
+A lab holds one part per role, so remove a relay before you add another. The new relay gets the same address and starts empty; the zap service carries on with it, while Alby Hub announces itself only when it starts, so remove and add it again. Removing `bitcoind` or `lnd` leaves the parts that use it running without it. They cannot use a new one, so `add` refuses until you remove them. A relay added with `local:` stays in the lab until you press Ctrl-C.
 
 Inside `area21/`, `.mise.toml` automatically scopes `KUBECONFIG` to `~/.config/area21/kubeconfig.yaml`. Outside `area21/`:
 

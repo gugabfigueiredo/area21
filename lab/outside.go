@@ -53,6 +53,7 @@ type OutsidePart struct {
 	Data    string            `yaml:"data"`
 
 	bridge versions.Component
+	owner  string
 }
 
 // Source says where the part comes from, in the form --relay takes.
@@ -305,6 +306,11 @@ func (m *Manager) prepareLocalPart(ctx context.Context, cluster string, part Out
 	if err != nil {
 		return OutsidePart{}, versions.Component{}, err
 	}
+	secret, err := randomSecret()
+	if err != nil {
+		return OutsidePart{}, versions.Component{}, fmt.Errorf("%w: name the owner of the bridge: %w", ErrLabFault, err)
+	}
+	part.owner = secret[:bridge.OwnerLength]
 	return part, versions.Component{Repository: host, Tag: port}, nil
 }
 
@@ -507,7 +513,7 @@ func (o OutsidePart) readiness() string {
 
 func (o OutsidePart) chartValues() ([]byte, error) {
 	if o.Local != "" {
-		return json.Marshal(map[string]any{"name": o.Name, "port": bridge.ClientPort, "metrics": o.Metrics, "tunnel": bridge.TunnelPort})
+		return json.Marshal(map[string]any{"name": o.Name, "port": bridge.ClientPort, "metrics": o.Metrics, "tunnel": bridge.TunnelPort, "env": map[string]string{bridge.OwnerEnv: o.owner}})
 	}
 	return json.Marshal(map[string]any{
 		"name": o.Name, "port": o.Port, "health": o.Health, "metrics": o.Metrics, "args": o.Args, "env": o.Env, "data": o.Data,

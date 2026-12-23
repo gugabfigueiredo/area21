@@ -5,6 +5,7 @@ import (
 	"io"
 	"net"
 	"os/exec"
+	"strings"
 	"testing"
 	"time"
 
@@ -34,7 +35,7 @@ func TestServe(t *testing.T) {
 			name: "an earlier connection died while waiting - should use the next one",
 			before: func(t *testing.T, tunnels string) {
 				dead := dial(t, tunnels)
-				require.NoError(t, Register(dead))
+				require.NoError(t, Register(dead, testOwner))
 				require.NoError(t, dead.Close())
 			},
 			program: func(tunnel net.Conn) {
@@ -65,7 +66,7 @@ func TestServe(t *testing.T) {
 				tc.before(t, tunnels)
 			}
 			tunnel := dial(t, tunnels)
-			require.NoError(t, Register(tunnel))
+			require.NoError(t, Register(tunnel, testOwner))
 			go func() {
 				if AwaitClient(tunnel) == nil {
 					tc.program(tunnel)
@@ -78,15 +79,29 @@ func TestServe(t *testing.T) {
 	}
 }
 
+const testOwner = "0123456789abcdef"
+
+func TestServe_AnotherOwner(t *testing.T) {
+	clients, tunnels := serve(t)
+	other := strings.Repeat("f", OwnerLength)
+	require.ErrorIs(t, Ping(dial(t, tunnels), other), ErrStranger)
+	require.ErrorIs(t, Register(dial(t, tunnels), other), ErrStranger)
+
+	mine := dial(t, tunnels)
+	require.NoError(t, Register(mine, testOwner))
+	dial(t, clients)
+	require.NoError(t, AwaitClient(mine), "the client must reach the owner")
+}
+
 func TestPing(t *testing.T) {
 	clients, tunnels := serve(t)
 	for range maxIdle + 1 {
 		conn := dial(t, tunnels)
-		require.NoError(t, Ping(conn))
+		require.NoError(t, Ping(conn, testOwner))
 		require.NoError(t, conn.Close())
 	}
 	tunnel := dial(t, tunnels)
-	require.NoError(t, Register(tunnel))
+	require.NoError(t, Register(tunnel, testOwner))
 	dial(t, clients)
 	require.NoError(t, AwaitClient(tunnel), "a ping must not take a place among the waiting connections")
 }
@@ -94,14 +109,14 @@ func TestPing(t *testing.T) {
 func TestServe_QueueOfDeadConnections(t *testing.T) {
 	clients, tunnels := serve(t)
 	oldest := dial(t, tunnels)
-	require.NoError(t, Register(oldest))
+	require.NoError(t, Register(oldest, testOwner))
 	for range maxIdle - 1 {
 		dead := dial(t, tunnels)
-		require.NoError(t, Register(dead))
+		require.NoError(t, Register(dead, testOwner))
 		require.NoError(t, dead.Close())
 	}
 	tunnel := dial(t, tunnels)
-	require.NoError(t, Register(tunnel))
+	require.NoError(t, Register(tunnel, testOwner))
 	require.ErrorIs(t, AwaitClient(oldest), io.EOF)
 	dial(t, clients)
 	require.NoError(t, AwaitClient(tunnel), "a full queue must drop the oldest connection, not the newest")
@@ -110,7 +125,7 @@ func TestServe_QueueOfDeadConnections(t *testing.T) {
 func TestServe_ClientHangsUp(t *testing.T) {
 	clients, tunnels := serve(t)
 	tunnel := dial(t, tunnels)
-	require.NoError(t, Register(tunnel))
+	require.NoError(t, Register(tunnel, testOwner))
 	client := dial(t, clients)
 	require.NoError(t, AwaitClient(tunnel))
 	_, err := tunnel.Write([]byte{accepted})
@@ -137,7 +152,7 @@ func TestWriteSource(t *testing.T) {
 
 func serve(t *testing.T) (clients, tunnels string) {
 	c, u := listen(t), listen(t)
-	go func() { _ = Serve(c, u) }()
+	go func() { _ = Serve(c, u, testOwner) }()
 	return c.Addr().String(), u.Addr().String()
 }
 

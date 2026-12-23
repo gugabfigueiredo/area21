@@ -44,6 +44,7 @@ func (o Outage) Overlaps(from, to time.Time) bool {
 // tunnel carries the connections a bridge pod accepts to a program on this machine.
 type tunnel struct {
 	program string
+	owner   string
 	open    func() forwarder
 	ctx     context.Context
 	cancel  context.CancelFunc
@@ -57,10 +58,12 @@ type tunnel struct {
 	outages []Outage
 	checks  <-chan struct{}
 	refused error
+	gone    chan struct{}
+	ended   bool
 }
 
-func openTunnel(ctx context.Context, program string, open func() forwarder) (*tunnel, error) {
-	t := &tunnel{program: program, open: open, forward: open()}
+func openTunnel(ctx context.Context, program, owner string, open func() forwarder) (*tunnel, error) {
+	t := &tunnel{program: program, owner: owner, open: open, forward: open(), gone: make(chan struct{})}
 	t.ctx, t.cancel = context.WithCancel(context.WithoutCancel(ctx))
 	port, err := t.forward.Forward(ctx, "nostr-relay", bridge.TunnelPort)
 	if err != nil {
@@ -121,6 +124,10 @@ func (t *tunnel) serve(client net.Conn) {
 func (t *tunnel) reconnect() net.Conn {
 	port := t.currentPort()
 	conn, err := t.connect(port, bridge.Register)
+	if errors.Is(err, bridge.ErrStranger) {
+		t.end()
+		return nil
+	}
 	if err != nil {
 		t.cut(err)
 		t.replaceForward(port)
@@ -140,6 +147,10 @@ func (t *tunnel) watch() {
 			t.restored()
 			continue
 		}
+		if errors.Is(err, bridge.ErrStranger) {
+			t.end()
+			return
+		}
 		if isTimeout(err) {
 			t.lost(Outage{From: asked, Cause: err})
 			if stalls++; stalls <= stallsAllowed {
@@ -151,6 +162,17 @@ func (t *tunnel) watch() {
 		stalls = 0
 		t.replaceForward(port)
 	}
+}
+
+func (t *tunnel) end() {
+	t.cut(bridge.ErrStranger)
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if !t.ended {
+		t.ended = true
+		close(t.gone)
+	}
+	t.cancel()
 }
 
 func (t *tunnel) ping(port int) error {
@@ -210,14 +232,14 @@ func (t *tunnel) replaceForward(broken int) {
 	t.mu.Unlock()
 }
 
-func (t *tunnel) connect(port int, greet func(net.Conn) error) (net.Conn, error) {
+func (t *tunnel) connect(port int, greet func(net.Conn, string) error) (net.Conn, error) {
 	raw, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", port), programTimeout)
 	if err != nil {
 		return nil, err
 	}
 	conn := &tunnelConn{TCPConn: raw.(*net.TCPConn)}
 	conn.stop = context.AfterFunc(t.ctx, func() { _ = raw.Close() })
-	if err := greet(conn); err != nil {
+	if err := greet(conn, t.owner); err != nil {
 		_ = conn.Close()
 		return nil, err
 	}
@@ -306,7 +328,9 @@ func checkProgram(ctx context.Context, part OutsidePart) error {
 
 // localLink holds the tunnel of a lab, which outlives the deployment that opens it.
 type localLink struct {
-	tunnel *tunnel
+	tunnel   *tunnel
+	owner    string
+	wholeLab bool
 }
 
 func (l *localLink) close() {

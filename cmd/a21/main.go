@@ -40,9 +40,11 @@ commands:
   kubeconfig  print the isolated area21 kubeconfig path
   doctor      check local k3d, kubectl, helm, and isolated cluster readiness
   versions    print pinned component image versions (supports --override)
-  up          create an isolated area21 namespace and optional profile (--profile core) or parts (--parts bitcoind,strfry)
+  up          create an isolated area21 namespace, empty or with a profile (--profile core) or parts (--parts bitcoind,strfry)
+  add         add one part to a running lab (add <lab> <part>)
+  rm          remove one part of a running lab with its data (rm <lab> <part>)
   down        delete an area21-managed Kubernetes namespace
-  status      list active area21-managed Kubernetes namespaces
+  status      list active area21-managed Kubernetes namespaces and their parts
   verify      run cross-seam contract checks in an ephemeral namespace (supports --override)
   obs         manage cluster-wide Prometheus + Grafana observability stack (up, down, status, seed, verify)
   relay       build and import the programmable a21-relay image into local k3d (build)
@@ -94,6 +96,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, d deps) e
 		return runVersions(args[1:], stdout, stderr)
 	case "up":
 		return runUp(ctx, args[1:], stdout, stderr, d)
+	case "add":
+		return runAdd(ctx, args[1:], stdout, stderr, d)
+	case "rm":
+		return runRemove(ctx, args[1:], stdout, stderr, d)
 	case "down":
 		return runDown(ctx, args[1:], stdout, stderr, d)
 	case "status":
@@ -403,6 +409,7 @@ func runUp(ctx context.Context, args []string, stdout, stderr io.Writer, d deps)
 		Kubeconfig: kc,
 		Context:    *kubeCtx,
 		NewID:      d.newID,
+		Notice:     notice(stderr),
 	})
 	announceOutside(stderr, chosen.deployed)
 	env, err := mgr.Up(ctx, lab.UpOptions{
@@ -425,6 +432,11 @@ func runUp(ctx context.Context, args []string, stdout, stderr io.Writer, d deps)
 	} else {
 		fmt.Fprintf(stdout, "namespace=%s run_id=%s profile=%s relay=%s persistent=%t\n", env.Namespace, env.RunID, env.Profile, env.Relay, env.Persistent)
 	}
+	printParts(stdout, env)
+	return holdLocal(ctx, mgr, &env, stderr, "takes the lab down", "deleted "+env.Namespace)
+}
+
+func printParts(stdout io.Writer, env lab.Env) {
 	if env.Parts.Has(lab.RoleChain) {
 		fmt.Fprintf(stdout, "bitcoind_rpc_user=%s bitcoind_rpc_pass=%s\n", env.Credentials.BitcoindRPCUser, env.Credentials.BitcoindRPCPass)
 		fmt.Fprintf(stdout, "port_forward_bitcoind=kubectl --kubeconfig %s -n %s port-forward svc/bitcoind :18443 :28332 :28333\n", env.Kubeconfig, env.Namespace)
@@ -452,26 +464,119 @@ func runUp(ctx context.Context, args []string, stdout, stderr io.Writer, d deps)
 		fmt.Fprintf(stdout, "wallet=%s wallet_budget_sat=%d\n", env.Wallet, lab.WalletBudgetSat)
 		fmt.Fprintf(stdout, "wallet_payer_uri=%s\nwallet_reader_uri=%s\n", env.Credentials.WalletPayerURI, env.Credentials.WalletReaderURI)
 	}
-	return holdLocal(ctx, mgr, &env, stderr)
 }
 
-func holdLocal(ctx context.Context, mgr *lab.Manager, env *lab.Env, stderr io.Writer) error {
+func holdLocal(ctx context.Context, mgr *lab.Manager, env *lab.Env, stderr io.Writer, effect, done string) error {
 	for _, part := range env.Parts.Outside() {
 		if part.Local == "" {
 			continue
 		}
-		fmt.Fprintf(stderr, "a21: the lab reaches %s at %s through this command; Ctrl-C takes the lab down\n", part.Name, part.Local)
-		<-ctx.Done()
-		_ = env.Close()
+		fmt.Fprintf(stderr, "a21: the lab reaches %s at %s through this command; Ctrl-C %s\n", part.Name, part.Local, effect)
+		if mgr.AwaitLoss(ctx, env) {
+			_ = env.Close()
+			return fmt.Errorf("%s was removed from %s, so this command has nothing left to connect", part.Name, env.Namespace)
+		}
 		cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
 		defer cancel()
-		if err := mgr.Down(cleanCtx, env.Namespace, lab.DownOptions{}); err != nil {
+		released, err := mgr.Release(cleanCtx, env)
+		if err != nil {
 			return fmt.Errorf("cleanup %s: %w", env.Namespace, err)
 		}
-		fmt.Fprintf(stderr, "a21: deleted %s\n", env.Namespace)
+		if released {
+			fmt.Fprintf(stderr, "a21: %s\n", done)
+		} else {
+			fmt.Fprintf(stderr, "a21: %s was removed from %s before; nothing changed\n", part.Name, env.Namespace)
+		}
 		return nil
 	}
 	return nil
+}
+
+func runAdd(ctx context.Context, args []string, stdout, stderr io.Writer, d deps) error {
+	fs := flag.NewFlagSet("add", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	kubeconfig := fs.String("kubeconfig", "", "path to isolated kubeconfig")
+	kubeCtx := fs.String("context", "", "kubernetes context")
+	requireAuth := fs.Bool("require-auth", false, "require NIP-42 login on khatru")
+	keepOnFailure := fs.Bool("keep-on-failure", false, "keep the part if it does not start")
+	file := fs.String("file", "", "path to versions.yaml (defaults to embedded manifest)")
+	overrides := overrideMap{}
+	fs.Var(&overrides, "override", "override a component tag (component=tag), repeatable")
+	if err := parseFlags(fs, args); err != nil {
+		return err
+	}
+	if fs.NArg() != 2 {
+		return fmt.Errorf("%w: add takes flags first, then <lab> <part>; parts: %s, or your own as in up --relay", errUsage, strings.Join(lab.PartNames(), ", "))
+	}
+	parts, err := lab.ParsePart(fs.Arg(1))
+	if err != nil {
+		return err
+	}
+	kc, err := resolveKubeconfig(*kubeconfig)
+	if err != nil {
+		return err
+	}
+	m, err := loadManifest(*file, overrides)
+	if err != nil {
+		return err
+	}
+	mgr := lab.NewManager(d.labRun, lab.Options{Kubeconfig: kc, Context: *kubeCtx, Notice: notice(stderr)})
+	announceOutside(stderr, parts)
+	env, err := mgr.Add(ctx, labNamespace(fs.Arg(0)), lab.AddOptions{
+		Part: fs.Arg(1), RequireAuth: *requireAuth, KeepOnFailure: *keepOnFailure, Manifest: m, ChartsFS: area21.ChartsFS(),
+	})
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(stdout, "namespace=%s run_id=%s added=%s\n", env.Namespace, env.RunID, env.Parts)
+	printParts(stdout, env)
+	return holdLocal(ctx, mgr, &env, stderr, "removes it from the lab", "removed "+env.Parts.String()+" from "+env.Namespace)
+}
+
+func runRemove(ctx context.Context, args []string, stdout, stderr io.Writer, d deps) error {
+	fs := flag.NewFlagSet("rm", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	kubeconfig := fs.String("kubeconfig", "", "path to isolated kubeconfig")
+	kubeCtx := fs.String("context", "", "kubernetes context")
+	force := fs.Bool("force", false, "remove a relay that runs on this machine although its a21 command is gone")
+	if err := parseFlags(fs, args); err != nil {
+		return err
+	}
+	if fs.NArg() != 2 {
+		return fmt.Errorf("%w: rm takes flags first, then <lab> <part>", errUsage)
+	}
+	kc, err := resolveKubeconfig(*kubeconfig)
+	if err != nil {
+		return err
+	}
+	mgr := lab.NewManager(d.labRun, lab.Options{Kubeconfig: kc, Context: *kubeCtx, Notice: notice(stderr)})
+	ns := labNamespace(fs.Arg(0))
+	removed, err := mgr.Remove(ctx, ns, fs.Arg(1), lab.RemoveOptions{Force: *force})
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(stdout, "removed %s from %s\n", removed.Part, ns)
+	if len(removed.UsedBy) == 0 {
+		return nil
+	}
+	users := strings.Join(removed.UsedBy, " and ")
+	if removed.Replaceable {
+		fmt.Fprintf(stderr, "a21: still running without a %s: %s; the next one you add gets the same address and starts empty\n", removed.Role, users)
+		return nil
+	}
+	fmt.Fprintf(stderr, "a21: still running without %s: %s; a new %s cannot take its place, so remove them before you add one\n", removed.Part, users, removed.Part)
+	return nil
+}
+
+func notice(stderr io.Writer) func(string) {
+	return func(message string) { fmt.Fprintf(stderr, "a21: %s\n", message) }
+}
+
+func labNamespace(name string) string {
+	if strings.HasPrefix(name, lab.NamespacePrefix) {
+		return name
+	}
+	return lab.NamespacePrefix + name
 }
 
 type partChoice struct {
@@ -642,6 +747,9 @@ func runVerify(ctx context.Context, args []string, stdout, stderr io.Writer, d d
 	}
 	chosen, err := chooseParts(fs, *profileRaw, *relayRaw, *walletRaw, *partsRaw)
 	if err != nil {
+		return err
+	}
+	if err := verify.CheckParts(chosen.deployed); err != nil {
 		return err
 	}
 	kc, err := resolveKubeconfig(*kubeconfig)
@@ -978,7 +1086,7 @@ func runStatus(ctx context.Context, args []string, stdout, stderr io.Writer, d d
 		return nil
 	}
 	for _, it := range items {
-		fmt.Fprintf(stdout, "%-20s run_id=%-12s phase=%-12s ephemeral=%t\n", it.Name, it.RunID, it.Phase, it.Ephemeral)
+		fmt.Fprintf(stdout, "%-20s run_id=%-12s phase=%-12s ephemeral=%t parts=%s\n", it.Name, it.RunID, it.Phase, it.Ephemeral, strings.Join(it.Parts, ","))
 	}
 	return nil
 }

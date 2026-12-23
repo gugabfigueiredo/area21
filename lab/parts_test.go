@@ -26,7 +26,8 @@ func TestParseParts(t *testing.T) {
 		{name: "same part twice - should refuse", input: "strfry,strfry", expectedError: "invalid parts: strfry is listed twice"},
 		{name: "two relays - should name the role they share", input: "strfry,khatru", expectedError: "invalid parts: strfry and khatru both fill the relay role"},
 		{name: "cln without a chain - should name what it needs", input: "cln", expectedError: "invalid parts: cln needs bitcoind"},
-		{name: "lnd without cln - should name what it needs", input: "bitcoind,lnd", expectedError: "invalid parts: lnd needs cln"},
+		{name: "lnd without cln - should accept it", input: "bitcoind,lnd", expectedOutput: []string{"bitcoind", "lnd"}},
+		{name: "lnd without a chain - should name what it needs", input: "lnd", expectedError: "invalid parts: lnd needs bitcoind"},
 		{name: "several things missing - should name them all", input: "zap,alby-hub", expectedError: "invalid parts: zap needs lnd; zap needs a relay (strfry, nostr-rs-relay, khatru); alby-hub needs lnd; alby-hub needs a relay (strfry, nostr-rs-relay, khatru)"},
 	}
 	for _, tc := range tt {

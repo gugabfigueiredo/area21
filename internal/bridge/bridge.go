@@ -1,6 +1,7 @@
 package bridge
 
 import (
+	"errors"
 	"io"
 	"net"
 	"time"
@@ -12,8 +13,14 @@ const (
 	// TunnelPort is where the machine that runs the program connects.
 	TunnelPort = 7070
 
-	hello      = "a21-bridge/1\n"
-	ping       = "a21-bridge/?\n"
+	// OwnerEnv names the variable that tells the bridge which a21 command it belongs to.
+	OwnerEnv = "A21_BRIDGE_OWNER"
+	// OwnerLength is the number of characters in an owner.
+	OwnerLength = 16
+
+	hello      = "a21-bridge/2 "
+	ping       = "a21-bridge/? "
+	stranger   = 'x'
 	registered = 'r'
 	wanted     = 'w'
 	accepted   = 'a'
@@ -26,11 +33,14 @@ const (
 	maxIdle       = 64
 )
 
-// Serve hands every client connection to a waiting tunnel connection until a listener closes.
-func Serve(clients, tunnels net.Listener) error {
+// ErrStranger reports a bridge that belongs to another a21 command.
+var ErrStranger = errors.New("the bridge belongs to another a21 command")
+
+// Serve hands every client connection to a waiting tunnel connection of owner until a listener closes.
+func Serve(clients, tunnels net.Listener, owner string) error {
 	idle := make(chan net.Conn, maxIdle)
 	failed := make(chan error, 2)
-	go func() { failed <- acceptAll(tunnels, func(c net.Conn) { register(c, idle) }) }()
+	go func() { failed <- acceptAll(tunnels, func(c net.Conn) { register(c, idle, owner) }) }()
 	go func() { failed <- acceptAll(clients, func(c net.Conn) { serveClient(c, idle) }) }()
 	return <-failed
 }
@@ -45,18 +55,28 @@ func acceptAll(l net.Listener, handle func(net.Conn)) error {
 	}
 }
 
-func register(tunnel net.Conn, idle chan net.Conn) {
+func register(tunnel net.Conn, idle chan net.Conn, owner string) {
 	_ = tunnel.SetDeadline(time.Now().Add(helloTimeout))
-	greeting := make([]byte, len(hello))
-	if _, err := io.ReadFull(tunnel, greeting); err != nil || (string(greeting) != hello && string(greeting) != ping) {
+	greeting := make([]byte, len(hello)+OwnerLength)
+	if _, err := io.ReadFull(tunnel, greeting); err != nil {
 		_ = tunnel.Close()
+		return
+	}
+	kind, from := string(greeting[:len(hello)]), string(greeting[len(hello):])
+	if kind != hello && kind != ping {
+		_ = tunnel.Close()
+		return
+	}
+	if from != owner {
+		_, _ = tunnel.Write([]byte{stranger})
+		closeGently(tunnel)
 		return
 	}
 	if _, err := tunnel.Write([]byte{registered}); err != nil {
 		_ = tunnel.Close()
 		return
 	}
-	if string(greeting) == ping {
+	if kind == ping {
 		closeGently(tunnel)
 		return
 	}
@@ -111,18 +131,22 @@ func ask(tunnel net.Conn) byte {
 }
 
 // Register announces a tunnel connection to the bridge and waits until the bridge has it.
-func Register(tunnel net.Conn) error { return greet(tunnel, hello) }
+func Register(tunnel net.Conn, owner string) error { return greet(tunnel, hello+owner) }
 
 // Ping asks the bridge for an answer without offering it the connection.
-func Ping(tunnel net.Conn) error { return greet(tunnel, ping) }
+func Ping(tunnel net.Conn, owner string) error { return greet(tunnel, ping+owner) }
 
 func greet(tunnel net.Conn, greeting string) error {
 	_ = tunnel.SetDeadline(time.Now().Add(helloTimeout))
 	if _, err := io.WriteString(tunnel, greeting); err != nil {
 		return err
 	}
-	if _, err := readByte(tunnel); err != nil {
+	answer, err := readByte(tunnel)
+	if err != nil {
 		return err
+	}
+	if answer == stranger {
+		return ErrStranger
 	}
 	return tunnel.SetDeadline(time.Time{})
 }

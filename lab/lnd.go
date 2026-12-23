@@ -35,7 +35,7 @@ func (m *Manager) installLND(ctx context.Context, kc, ns, chartRoot string, mani
 	return nil
 }
 
-func (m *Manager) bootstrapLND(ctx context.Context, kc, ns, alicePub string, creds *Credentials) error {
+func (m *Manager) bootstrapLND(ctx context.Context, kc, ns string, creds *Credentials) error {
 	if err := m.fundLND(ctx, kc, ns); err != nil {
 		return err
 	}
@@ -43,8 +43,10 @@ func (m *Manager) bootstrapLND(ctx context.Context, kc, ns, alicePub string, cre
 	if err != nil {
 		return err
 	}
-	if err := m.openLNDChannel(ctx, kc, ns, alicePub, pub); err != nil {
-		return &DeployError{Component: lndChannelSeam, Err: err}
+	if creds.CLNAlicePubKey != "" {
+		if err := m.openLNDChannel(ctx, kc, ns, creds.CLNAlicePubKey, pub); err != nil {
+			return &DeployError{Component: lndChannelSeam, Err: err}
+		}
 	}
 	cert, err := m.lndFile(ctx, kc, ns, lndTLSCertPath)
 	if err != nil {
@@ -58,6 +60,21 @@ func (m *Manager) bootstrapLND(ctx context.Context, kc, ns, alicePub string, cre
 	creds.LNDTLSCert = string(cert)
 	creds.LNDMacaroonHex = hex.EncodeToString(macaroon)
 	return nil
+}
+
+func (m *Manager) joinRunningLND(ctx context.Context, kc, ns, alicePub string) error {
+	height, err := m.blockCount(ctx, kc, ns)
+	if err != nil {
+		return err
+	}
+	if err := m.waitLNDFunded(ctx, kc, ns, height); err != nil {
+		return fmt.Errorf("wait for lnd funds at height %d: %w", height, err)
+	}
+	pub, err := m.lndPubKey(ctx, kc, ns)
+	if err != nil {
+		return err
+	}
+	return m.openLNDChannel(ctx, kc, ns, alicePub, pub)
 }
 
 func (m *Manager) fundLND(ctx context.Context, kc, ns string) error {

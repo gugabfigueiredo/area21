@@ -48,6 +48,7 @@ type Options struct {
 	Context    string
 	Now        func() time.Time
 	NewID      func() (string, error)
+	Notice     func(message string)
 }
 
 // UpOptions configures a single ephemeral or persistent lab run.
@@ -141,6 +142,7 @@ type NamespaceInfo struct {
 	RunID     string
 	Phase     string
 	Ephemeral bool
+	Parts     []string
 }
 
 // Manager creates, inspects, deploys into, and deletes area21 Kubernetes namespaces.
@@ -149,6 +151,7 @@ type Manager struct {
 	opts      Options
 	reach     func(ctx context.Context, kc, ns, svc string, port int) (baseURL string, done func(), err error)
 	forwarder func(kc, ns string) forwarder
+	ownerPoll time.Duration
 }
 
 // NewManager constructs a Manager with default exec runner, UTC clock, and random ID generator.
@@ -159,10 +162,13 @@ func NewManager(runner Runner, opts Options) *Manager {
 	if opts.Now == nil {
 		opts.Now = func() time.Time { return time.Now().UTC() }
 	}
+	if opts.Notice == nil {
+		opts.Notice = func(string) {}
+	}
 	if opts.NewID == nil {
 		opts.NewID = randomRunID
 	}
-	m := &Manager{runner: runner, opts: opts}
+	m := &Manager{runner: runner, opts: opts, ownerPoll: ownerCheckEvery}
 	m.reach = m.forwardHTTP
 	m.forwarder = func(kc, ns string) forwarder { return NewPortForwarder(kc, m.opts.Context, ns) }
 	return m
@@ -200,6 +206,11 @@ func (m *Manager) Up(ctx context.Context, opts UpOptions) (Env, error) {
 	}
 
 	ns := NamespacePrefix + runID
+	unlock, err := m.lockLab(ctx, ns)
+	if err != nil {
+		return Env{}, err
+	}
+	defer unlock()
 	manifest, err := namespaceManifest(ns, runID, !opts.Persistent)
 	if err != nil {
 		return Env{}, fmt.Errorf("encode namespace %s: %w", ns, err)
@@ -209,10 +220,10 @@ func (m *Manager) Up(ctx context.Context, opts UpOptions) (Env, error) {
 	}
 
 	if opts.Parts.local() != nil {
-		opts.link = &localLink{}
+		opts.link = &localLink{owner: opts.Parts.local().owner, wholeLab: true}
 	}
-	creds, err := m.deployParts(ctx, kc, ns, runID, opts)
-	if err != nil {
+	d := &deployment{kc: kc, ns: ns, runID: runID, opts: opts}
+	if err := m.deployParts(ctx, d); err != nil {
 		opts.link.close()
 		var deployErr *DeployError
 		if errors.As(err, &deployErr) {
@@ -231,13 +242,13 @@ func (m *Manager) Up(ctx context.Context, opts UpOptions) (Env, error) {
 		Kubeconfig:  kc,
 		Context:     m.opts.Context,
 		Manifest:    opts.Manifest,
-		Credentials: creds,
+		Credentials: d.creds,
 		CreatedAt:   m.opts.Now(),
 		Persistent:  opts.Persistent,
 		link:        opts.link,
 	}
 	if opts.Parts.Has(RoleRelay) {
-		env.Endpoints.NostrRelayIngress = fmt.Sprintf("ws://relay-%s.localhost:21080", runID)
+		env.Endpoints.NostrRelayIngress = relayIngress(runID)
 	}
 
 	if opts.PortForward && len(opts.Parts) > 0 {
@@ -247,6 +258,10 @@ func (m *Manager) Up(ctx context.Context, opts UpOptions) (Env, error) {
 		}
 	}
 	return env, nil
+}
+
+func relayIngress(runID string) string {
+	return fmt.Sprintf("ws://relay-%s.localhost:21080", runID)
 }
 
 func resolveParts(opts UpOptions) (UpOptions, error) {
@@ -313,6 +328,11 @@ func (m *Manager) Down(ctx context.Context, namespace string, opts DownOptions) 
 	if ns == ObservabilityNamespace {
 		return ErrObservabilityTarget
 	}
+	unlock, err := m.lockLab(ctx, ns)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	return m.deleteNamespace(ctx, kc, ns, opts.Force)
 }
 
@@ -349,6 +369,10 @@ func (m *Manager) List(ctx context.Context) ([]NamespaceInfo, error) {
 		return nil, fmt.Errorf("decode namespace list: %w", err)
 	}
 
+	deployed, err := m.partsByLab(ctx, kc, len(list.Items))
+	if err != nil {
+		return nil, err
+	}
 	infos := make([]NamespaceInfo, 0, len(list.Items))
 	for _, item := range list.Items {
 		ephemeral, _ := strconv.ParseBool(item.Metadata.Labels[EphemeralLabel])
@@ -357,6 +381,7 @@ func (m *Manager) List(ctx context.Context) ([]NamespaceInfo, error) {
 			RunID:     item.Metadata.Labels[RunIDLabel],
 			Phase:     item.Status.Phase,
 			Ephemeral: ephemeral,
+			Parts:     deployed[item.Metadata.Name].names(),
 		})
 	}
 	slices.SortFunc(infos, func(a, b NamespaceInfo) int {
@@ -458,21 +483,26 @@ func validateManagedNamespace(namespace string) (string, error) {
 }
 
 func (m *Manager) requireManagedNamespace(ctx context.Context, kc, ns string) error {
+	_, err := m.managedNamespace(ctx, kc, ns)
+	return err
+}
+
+func (m *Manager) managedNamespace(ctx context.Context, kc, ns string) (k8sNamespace, error) {
+	var item k8sNamespace
 	out, err := m.runner.Run(ctx, "kubectl", m.kubectlArgs(kc, "get", "namespace", ns, "-o", "json", "--ignore-not-found=true")...)
 	if err != nil {
-		return fmt.Errorf("inspect namespace %s: %w", ns, err)
+		return item, fmt.Errorf("inspect namespace %s: %w", ns, err)
 	}
 	if len(strings.TrimSpace(string(out))) == 0 {
-		return fmt.Errorf("%w: %s", ErrNamespaceNotFound, ns)
+		return item, fmt.Errorf("%w: %s", ErrNamespaceNotFound, ns)
 	}
-	var item k8sNamespace
 	if err := json.Unmarshal(out, &item); err != nil {
-		return fmt.Errorf("decode namespace %s: %w", ns, err)
+		return item, fmt.Errorf("decode namespace %s: %w", ns, err)
 	}
 	if item.Metadata.Labels[ManagedByLabel] != ManagedByValue {
-		return fmt.Errorf("%w: %s lacks label %s=%s", ErrUnmanagedTarget, ns, ManagedByLabel, ManagedByValue)
+		return item, fmt.Errorf("%w: %s lacks label %s=%s", ErrUnmanagedTarget, ns, ManagedByLabel, ManagedByValue)
 	}
-	return nil
+	return item, nil
 }
 
 func (m *Manager) verifyDeletable(ctx context.Context, kc, ns string, force bool) (bool, error) {

@@ -14,6 +14,8 @@ import (
 const (
 	DefaultBitcoindUser = "area21"
 	DefaultBitcoindPass = "area21pass"
+
+	initialBlocks = 101
 )
 
 // WHY: bitcoind answers RPC_INVALID_ADDRESS_OR_KEY when a node handed it a bad address https://github.com/bitcoin/bitcoin/blob/master/src/rpc/protocol.h
@@ -81,9 +83,9 @@ func (m *Manager) bootstrapBitcoind(ctx context.Context, kc, ns string) error {
 	if err != nil {
 		return err
 	}
-	if height < 101 {
-		if _, err := m.mineBlocks(ctx, kc, ns, 101-height); err != nil {
-			return fmt.Errorf("mine initial 101 blocks: %w", err)
+	if height < initialBlocks {
+		if _, err := m.mineBlocks(ctx, kc, ns, initialBlocks-height); err != nil {
+			return fmt.Errorf("mine initial %d blocks: %w", initialBlocks, err)
 		}
 	}
 	return nil

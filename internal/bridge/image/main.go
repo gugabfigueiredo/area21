@@ -24,5 +24,9 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	return bridge.Serve(clients, tunnels)
+	owner := os.Getenv(bridge.OwnerEnv)
+	if len(owner) != bridge.OwnerLength {
+		return fmt.Errorf("%s must have %d characters", bridge.OwnerEnv, bridge.OwnerLength)
+	}
+	return bridge.Serve(clients, tunnels, owner)
 }

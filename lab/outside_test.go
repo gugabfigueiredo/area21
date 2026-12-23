@@ -342,7 +342,7 @@ func TestManager_ImportMissing_Interrupted(t *testing.T) {
 	defer cancel()
 	runner := &importRunner{present: map[string]bool{}}
 	err = NewManager(runner, Options{}).importMissing(ctx, "area21", "a21-part/a:1")
-	require.EqualError(t, err, "wait for another import: context deadline exceeded")
+	require.EqualError(t, err, "wait for the import-area21 lock: context deadline exceeded")
 	assert.Zero(t, runner.imports)
 }
 
@@ -363,7 +363,7 @@ func TestManager_InstallRelay_Outside(t *testing.T) {
 		Manifest: versions.Manifest{Components: map[string]versions.Component{"my-relay": {Repository: "a21-part/my-relay", Tag: "0123456789abcdef"}}},
 	}
 	runner := &scriptedRunner{}
-	_, err := NewManager(runner, Options{}).deployParts(context.Background(), "/tmp/kc.yaml", "a21-demo", "demo", opts)
+	_, err := deployAll(NewManager(runner, Options{}), context.Background(), "/tmp/kc.yaml", "a21-demo", "demo", opts)
 	require.NoError(t, err)
 	require.Len(t, runner.calls, 1)
 	assert.Contains(t, runner.calls[0], "variant=my-relay")
@@ -450,7 +450,7 @@ func TestManager_DeployParts_EveryRole(t *testing.T) {
 		manifest.Components[name] = versions.Component{Repository: "me/" + name, Tag: "1"}
 	}
 	runner := &execRunnerStub{replies: lightningReplies, overrides: map[string]string{readInvoiceMacaroon: "\x03", bakeWalletMacaroon: "0304\n"}, failOn: "helm alby-hub"}
-	_, err := NewManager(runner, Options{}).deployParts(context.Background(), "/tmp/kc.yaml", "a21-demo", "demo",
+	_, err := deployAll(NewManager(runner, Options{}), context.Background(), "/tmp/kc.yaml", "a21-demo", "demo",
 		UpOptions{Parts: mustParts("bitcoind", "cln", "lnd", "khatru", "zap", "alby-hub"), Relay: RelayKhatru, Wallet: WalletAlbyHub, Manifest: manifest, ChartsFS: fstest.MapFS{}})
 	require.EqualError(t, err, "helm install alby-hub: refused")
 	assert.ElementsMatch(t, []string{"bitcoind", "cln-alice", "cln-bob", "lnd", "nostr-relay", "zap", "alby-hub"}, runner.releases)

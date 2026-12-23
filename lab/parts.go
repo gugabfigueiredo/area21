@@ -35,7 +35,7 @@ func partSpecs() []Part {
 	specs := []Part{
 		{Name: "bitcoind", Role: RoleChain},
 		{Name: "cln", Role: RoleCLN, Needs: []Role{RoleChain}},
-		{Name: lndNode, Role: RoleLND, Needs: []Role{RoleChain, RoleCLN}},
+		{Name: lndNode, Role: RoleLND, Needs: []Role{RoleChain}},
 	}
 	for _, relay := range relayVariants {
 		specs = append(specs, Part{Name: string(relay), Role: RoleRelay})
@@ -115,6 +115,15 @@ func ParseParts(raw string) (Parts, error) {
 		return NewParts()
 	}
 	return NewParts(strings.Split(raw, ",")...)
+}
+
+// ParsePart reads one part without asking for what it needs.
+func ParsePart(raw string) (Parts, error) {
+	part, err := findPart(raw)
+	if err != nil {
+		return nil, err
+	}
+	return Parts{part}, nil
 }
 
 // PartNames lists every part area21 ships.

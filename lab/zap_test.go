@@ -30,7 +30,7 @@ func TestManager_DeployZaps(t *testing.T) {
 
 	t.Run("everything answers - should give the service its own key and only the invoice macaroon", func(t *testing.T) {
 		runner := &execRunnerStub{replies: replies}
-		output, err := NewManager(runner, Options{}).deployParts(context.Background(), "/tmp/kc.yaml", "a21-demo", "demo", opts)
+		output, err := deployAll(NewManager(runner, Options{}), context.Background(), "/tmp/kc.yaml", "a21-demo", "demo", opts)
 		require.NoError(t, err)
 		assert.Subset(t, runner.releases, []string{"bitcoind", "cln-alice", "cln-bob", "lnd", "nostr-relay", "zap"})
 
@@ -63,7 +63,7 @@ func TestManager_DeployZaps(t *testing.T) {
 	for _, tc := range tt {
 		t.Run(tc.name, func(t *testing.T) {
 			runner := &execRunnerStub{replies: replies, failOn: tc.failOn, inputErr: tc.inputErr}
-			output, err := NewManager(runner, Options{}).deployParts(context.Background(), "/tmp/kc.yaml", "a21-demo", "demo", opts)
+			output, err := deployAll(NewManager(runner, Options{}), context.Background(), "/tmp/kc.yaml", "a21-demo", "demo", opts)
 			assert.Equal(t, Credentials{}, output)
 			var deployErr *DeployError
 			if tc.expectedBlame == "" {

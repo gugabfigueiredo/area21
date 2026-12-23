@@ -66,6 +66,19 @@ func AllPassed(results []Result) bool {
 	return len(results) > 0
 }
 
+// CheckParts reports parts whose checks cannot run because the part that pays in them is missing.
+func CheckParts(parts lab.Parts) error {
+	if parts.Has(lab.RoleCLN) {
+		return nil
+	}
+	for _, role := range []lab.Role{lab.RoleZap, lab.RoleWallet} {
+		if name := parts.Filling(role); name != "" {
+			return fmt.Errorf("%w: checking %s needs cln, which pays in that check", lab.ErrInvalidParts, name)
+		}
+	}
+	return nil
+}
+
 type contractCheck struct {
 	seam    string
 	name    string
@@ -129,12 +142,19 @@ func contractChecks(env lab.Env, opts Options) []contractCheck {
 		checks = append(checks, relayChecks(client, env, opts)...)
 	}
 	if env.Parts.Has(lab.RoleZap) {
-		checks = append(checks, zapCheck(client, env, &minHeight))
+		checks = append(checks, needsPayer(env, zapCheck(client, env, &minHeight)))
 	}
 	if env.Parts.Has(lab.RoleWallet) {
-		checks = append(checks, nwcCheck(client, env, &minHeight))
+		checks = append(checks, needsPayer(env, nwcCheck(client, env, &minHeight)))
 	}
 	return checks
+}
+
+func needsPayer(env lab.Env, check contractCheck) contractCheck {
+	if err := CheckParts(env.Parts); err != nil {
+		check.run = func(context.Context) (string, []MetricSample, error) { return "", nil, err }
+	}
+	return check
 }
 
 func needsTip(minHeight *int, run func(context.Context) (string, []MetricSample, error)) func(context.Context) (string, []MetricSample, error) {

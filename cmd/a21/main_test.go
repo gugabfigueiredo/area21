@@ -559,7 +559,8 @@ func TestRunVerify_Parts(t *testing.T) {
 		{name: "parts next to a relay - should refuse", args: []string{"--parts", "strfry", "--relay", "strfry"}, expectedError: "usage: --parts already names every part; drop --relay"},
 		{name: "parts next to a wallet - should refuse", args: []string{"--parts", "strfry", "--wallet", "alby-hub"}, expectedError: "usage: --parts already names every part; drop --wallet"},
 		{name: "empty list - should refuse", args: []string{"--parts", ""}, expectedError: "invalid parts: the list is empty"},
-		{name: "something missing - should name it", args: []string{"--parts", "bitcoind,lnd"}, expectedError: "invalid parts: lnd needs cln"},
+		{name: "something missing - should name it", args: []string{"--parts", "lnd"}, expectedError: "invalid parts: lnd needs bitcoind"},
+		{name: "nobody to pay a zap - should name who is missing", args: []string{"--parts", "bitcoind,lnd,strfry,zap"}, expectedError: "invalid parts: checking zap needs cln, which pays in that check"},
 		{name: "override of a part not listed - should refuse", args: []string{"--parts", "bitcoind,strfry", "--override", "lnd=v1"}, expectedError: "usage: --override lnd has no effect: --parts bitcoind,strfry deploys only bitcoind, strfry"},
 		{name: "required login without khatru - should refuse", args: []string{"--parts", "bitcoind,strfry", "--require-auth"}, expectedError: "invalid relay option: --require-auth needs khatru among the parts, got bitcoind,strfry"},
 	}
@@ -686,7 +687,6 @@ func TestRunVerify_LocalRelay(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			relay := listen(t)
 			clients, tunnels := &droppable{Listener: listen(t)}, &droppable{Listener: listen(t)}
-			go func() { _ = bridge.Serve(clients, tunnels) }()
 			kc := fakeKubectl(t, clients, tunnels)
 
 			var pushes atomic.Int32
@@ -707,7 +707,7 @@ func TestRunVerify_LocalRelay(t *testing.T) {
 					_ = relay.Close()
 				}
 			}()
-			runner := &localRelayStub{}
+			runner := &localRelayStub{clients: clients, tunnels: tunnels}
 			if !tc.bridgeLives {
 				runner.afterInstall = func() {
 					time.AfterFunc(300*time.Millisecond, func() { tunnels.drop(); clients.drop() })
@@ -739,11 +739,10 @@ func TestSplitUnjudged(t *testing.T) {
 func TestRunUp_LocalRelay(t *testing.T) {
 	relay := listen(t)
 	clients, tunnels := listen(t), listen(t)
-	go func() { _ = bridge.Serve(clients, tunnels) }()
 	kc := fakeKubectl(t, clients, tunnels)
 
 	ctx, cancel := context.WithCancel(context.Background())
-	runner := &localRelayStub{}
+	runner := &localRelayStub{clients: clients, tunnels: tunnels}
 	stderr := &watchedBuffer{until: "Ctrl-C takes the lab down", then: func() {
 		time.AfterFunc(100*time.Millisecond, func() {
 			assert.False(t, runner.deleted.Load())
@@ -1015,18 +1014,35 @@ func (outsideRelayStub) RunInput(context.Context, []byte, string, ...string) ([]
 
 type localRelayStub struct {
 	outsideRelayStub
-	afterInstall func()
-	deleted      atomic.Bool
+	clients, tunnels net.Listener
+	owner            atomic.Value
+	afterInstall     func()
+	deleted          atomic.Bool
+}
+
+func (r *localRelayStub) install(call string) {
+	_, after, _ := strings.Cut(call, `"A21_BRIDGE_OWNER":"`)
+	owner, _, _ := strings.Cut(after, `"`)
+	r.owner.Store(owner)
+	go func() { _ = bridge.Serve(r.clients, r.tunnels, owner) }()
+}
+
+func (r *localRelayStub) relay() []byte {
+	owner, _ := r.owner.Load().(string)
+	return []byte(`{"items":[{"metadata":{"name":"nostr-relay","namespace":"a21-demo1"},"spec":{"template":{"metadata":{"labels":{"app.kubernetes.io/managed-by":"area21","area21.dev/relay-variant":"local-relay"}},"spec":{"containers":[{"image":"area21/bridge:1","env":[{"name":"A21_BRIDGE_OWNER","value":"` + owner + `"}]}]}}}}]}`)
 }
 
 func (r *localRelayStub) Run(ctx context.Context, name string, args ...string) ([]byte, error) {
 	call := name + " " + strings.Join(args, " ")
 	switch {
 	case name == "helm":
+		r.install(call)
 		if r.afterInstall != nil {
 			r.afterInstall()
 		}
 		return nil, nil
+	case strings.Contains(call, "get deployments"):
+		return r.relay(), nil
 	case name == "env":
 		return []byte("sha256:0123456789abcdef0123"), nil
 	case strings.HasPrefix(call, "docker exec n0"):
@@ -1095,4 +1111,117 @@ func fakeKubectl(t *testing.T, clients, tunnels net.Listener) string {
 	kc := filepath.Join(dir, "area21.yaml")
 	require.NoError(t, os.WriteFile(kc, []byte("current-context: k3d-area21\n"), 0o600))
 	return kc
+}
+
+func TestRunAddRemove(t *testing.T) {
+	kc := filepath.Join(t.TempDir(), "area21.yaml")
+	deployment := func(name, variant string) string {
+		return `{"metadata":{"name":"` + name + `","namespace":"a21-demo"},"spec":{"template":{"metadata":{"labels":{"app.kubernetes.io/managed-by":"area21","area21.dev/relay-variant":"` + variant + `"}}}}}`
+	}
+	usagePart := "usage: add takes flags first, then <lab> <part>; parts: " + strings.Join(lab.PartNames(), ", ") + ", or your own as in up --relay"
+
+	tt := []struct {
+		name           string
+		args           []string
+		running        []string
+		expectedOutput string
+		expectedStderr string
+		expectedError  string
+	}{
+		{
+			name: "relay by run id - should print how to reach it", args: []string{"add", "--kubeconfig", kc, "demo", "khatru"},
+			expectedOutput: "namespace=a21-demo run_id=demo added=khatru\nrelay_ingress=ws://relay-demo.localhost:21080\n" +
+				"port_forward_relay=kubectl --kubeconfig " + kc + " -n a21-demo port-forward svc/nostr-relay :7777\n",
+		},
+		{name: "no part named - should explain the form", args: []string{"add", "demo"}, expectedError: usagePart},
+		{name: "flag after the part - should explain the form", args: []string{"add", "demo", "khatru", "--require-auth"}, expectedError: usagePart},
+		{name: "unknown override - should refuse", args: []string{"add", "--override", "nope=1", "demo", "khatru"}, expectedError: "unknown component: nope"},
+		{name: "relay nobody uses - should only confirm", args: []string{"rm", "--kubeconfig", kc, "a21-demo", "strfry"}, running: []string{deployment("nostr-relay", "strfry")}, expectedOutput: "removed strfry from a21-demo\n"},
+		{
+			name: "relay under a service - should say the next one starts empty", args: []string{"rm", "--kubeconfig", kc, "demo", "strfry"}, running: []string{deployment("nostr-relay", "strfry"), deployment("zap", "")},
+			expectedOutput: "removed strfry from a21-demo\n", expectedStderr: "a21: still running without a relay: zap; the next one you add gets the same address and starts empty\n",
+		},
+		{
+			name: "chain under nodes - should say it cannot be replaced", args: []string{"rm", "--kubeconfig", kc, "demo", "bitcoind"}, running: []string{deployment("bitcoind", ""), deployment("cln-bob", ""), deployment("lnd", "")},
+			expectedOutput: "removed bitcoind from a21-demo\n", expectedStderr: "a21: still running without bitcoind: cln and lnd; a new bitcoind cannot take its place, so remove them before you add one\n",
+		},
+		{name: "nothing named - should explain the form", args: []string{"rm", "demo"}, expectedError: "usage: rm takes flags first, then <lab> <part>"},
+	}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			runner := &labRunnerStub{outputs: map[string][]byte{
+				"kubectl --kubeconfig " + kc + " get namespace a21-demo -o json --ignore-not-found=true": []byte(`{"metadata":{"labels":{"app.kubernetes.io/managed-by":"area21","area21.dev/ephemeral":"true"}}}`),
+				"kubectl --kubeconfig " + kc + " -n a21-demo get deployments -o json":                    []byte(`{"items":[` + strings.Join(tc.running, ",") + `]}`),
+			}}
+			var stdout, stderr bytes.Buffer
+			err := run(context.Background(), tc.args, &stdout, &stderr, deps{labRun: runner})
+			if tc.expectedError != "" {
+				require.ErrorContains(t, err, tc.expectedError)
+			} else {
+				require.NoError(t, err)
+			}
+			assert.Equal(t, tc.expectedOutput, stdout.String())
+			assert.Equal(t, tc.expectedStderr, stderr.String())
+		})
+	}
+}
+
+func TestRunAdd_LocalRelay(t *testing.T) {
+	tt := []struct {
+		name               string
+		goneBefore         bool
+		expectedUninstalls int32
+		expectedStderr     string
+	}{
+		{name: "Ctrl-C - should remove the relay and keep the lab", expectedUninstalls: 2, expectedStderr: "a21: removed local-relay from a21-demo1\n"},
+		{name: "somebody removed it before Ctrl-C - should say that nothing changed", goneBefore: true, expectedUninstalls: 1, expectedStderr: "a21: local-relay was removed from a21-demo1 before; nothing changed\n"},
+	}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			relay := listen(t)
+			clients, tunnels := listen(t), listen(t)
+			kc := fakeKubectl(t, clients, tunnels)
+
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			runner := &addedRelayStub{localRelayStub: localRelayStub{clients: clients, tunnels: tunnels}}
+			held := "Ctrl-C removes it from the lab\n"
+			stderr := &watchedBuffer{until: held, then: func() {
+				time.AfterFunc(100*time.Millisecond, func() {
+					assert.Equal(t, int32(1), runner.uninstalls.Load())
+					runner.installed.Store(!tc.goneBefore)
+					cancel()
+				})
+			}}
+			err := run(ctx, []string{"add", "--kubeconfig", kc, "demo1", "local:" + relay.Addr().String()}, io.Discard, stderr, deps{labRun: runner})
+			require.NoError(t, err)
+			assert.Equal(t, tc.expectedUninstalls, runner.uninstalls.Load())
+			assert.False(t, runner.deleted.Load())
+			_, after, _ := strings.Cut(stderr.String(), held)
+			assert.Equal(t, tc.expectedStderr, after)
+		})
+	}
+}
+
+type addedRelayStub struct {
+	localRelayStub
+	installed  atomic.Bool
+	uninstalls atomic.Int32
+}
+
+func (r *addedRelayStub) Run(ctx context.Context, name string, args ...string) ([]byte, error) {
+	switch call := strings.Join(args, " "); {
+	case name == "helm" && args[0] == "uninstall":
+		r.uninstalls.Add(1)
+		return nil, nil
+	case name == "helm" && args[0] == "upgrade":
+		r.installed.Store(true)
+	case name == "helm", strings.Contains(call, "get deployments --ignore-not-found"):
+		return nil, nil
+	case strings.Contains(call, "get deployments") && r.installed.Load():
+		return r.relay(), nil
+	case strings.Contains(call, "get deployments"):
+		return []byte(`{"items":[]}`), nil
+	}
+	return r.localRelayStub.Run(ctx, name, args...)
 }

@@ -30,6 +30,7 @@ func TestManager_BootstrapLND(t *testing.T) {
 
 	tt := []struct {
 		name            string
+		alice           string
 		replies         map[string]string
 		failOn          string
 		expectedOutput  Credentials
@@ -39,35 +40,44 @@ func TestManager_BootstrapLND(t *testing.T) {
 	}{
 		{
 			name:            "node funds and opens its channel - should return its identity, certificate and macaroon",
+			alice:           "03alice",
 			expectedOutput:  Credentials{LNDPubKey: "02lnd", LNDTLSCert: "PEM", LNDMacaroonHex: "0201"},
 			expectedOpened:  true,
 			expectedAwaited: true,
 		},
 		{
 			name:          "address reply is empty - should fail before funding",
+			alice:         "03alice",
 			replies:       map[string]string{"lncli --network=regtest newaddress p2wkh": `{}`},
 			expectedError: errors.New("lnd newaddress returned no address"),
 		},
 		{
 			name:           "channel open is refused - should fail without credentials",
+			alice:          "03alice",
 			failOn:         open,
 			expectedOpened: true,
 			expectedError:  errors.New("open channel lnd->cln-alice: refused"),
 		},
 		{
 			name:            "macaroon file is empty - should fail without credentials",
+			alice:           "03alice",
 			replies:         map[string]string{"cat /root/.lnd/data/chain/bitcoin/regtest/admin.macaroon": ""},
 			expectedOpened:  true,
 			expectedAwaited: true,
 			expectedError:   errors.New("read lnd /root/.lnd/data/chain/bitcoin/regtest/admin.macaroon: file is empty"),
+		},
+		{
+			name:           "no cln in the lab - should fund the node and open no channel",
+			expectedOutput: Credentials{LNDPubKey: "02lnd", LNDTLSCert: "PEM", LNDMacaroonHex: "0201"},
 		},
 	}
 
 	for _, tc := range tt {
 		t.Run(tc.name, func(t *testing.T) {
 			runner := &execRunnerStub{replies: synced, overrides: tc.replies, failOn: tc.failOn}
-			var output Credentials
-			err := NewManager(runner, Options{}).bootstrapLND(context.Background(), "/tmp/kc.yaml", "a21-demo", "03alice", &output)
+			output := Credentials{CLNAlicePubKey: tc.alice}
+			err := NewManager(runner, Options{}).bootstrapLND(context.Background(), "/tmp/kc.yaml", "a21-demo", &output)
+			output.CLNAlicePubKey = ""
 			if tc.expectedError != nil {
 				require.EqualError(t, err, tc.expectedError.Error())
 			} else {
@@ -141,7 +151,7 @@ func TestManager_DeployLightning(t *testing.T) {
 		"cln":      {Repository: "elementsproject/lightningd", Tag: "v24.11.1"},
 		"lnd":      {Repository: "lightninglabs/lnd", Tag: "v0.18.5-beta"},
 	}}
-	output, err := NewManager(runner, Options{}).deployParts(context.Background(), "/tmp/kc.yaml", "a21-demo", "demo",
+	output, err := deployAll(NewManager(runner, Options{}), context.Background(), "/tmp/kc.yaml", "a21-demo", "demo",
 		UpOptions{Parts: mustParts("bitcoind", "cln", "lnd"), Manifest: manifest, ChartsFS: fstest.MapFS{}})
 	require.NoError(t, err)
 	assert.Equal(t, Credentials{
@@ -160,7 +170,7 @@ func TestManager_DeployLightning(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			failing := &execRunnerStub{replies: runner.replies, failOn: tc.failOn}
-			output, err := NewManager(failing, Options{}).deployParts(context.Background(), "/tmp/kc.yaml", "a21-demo", "demo",
+			output, err := deployAll(NewManager(failing, Options{}), context.Background(), "/tmp/kc.yaml", "a21-demo", "demo",
 				UpOptions{Parts: mustParts("bitcoind", "cln", "lnd"), Manifest: manifest, ChartsFS: fstest.MapFS{}})
 			var deployErr *DeployError
 			require.ErrorAs(t, err, &deployErr)
@@ -209,6 +219,14 @@ func TestManager_LNDFailure_ClusterDown(t *testing.T) {
 	require.EqualError(t, err, "the lab itself failed: the cluster does not answer: open channel lnd->cln-alice: refused")
 	var output *DeployError
 	assert.False(t, errors.As(err, &output))
+}
+
+func deployAll(m *Manager, ctx context.Context, kc, ns, runID string, opts UpOptions) (Credentials, error) {
+	d := &deployment{kc: kc, ns: ns, runID: runID, opts: opts}
+	if err := m.deployParts(ctx, d); err != nil {
+		return Credentials{}, err
+	}
+	return d.creds, nil
 }
 
 type execRunnerStub struct {

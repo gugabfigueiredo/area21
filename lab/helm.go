@@ -30,81 +30,92 @@ func (e *DeployError) Error() string { return e.Err.Error() }
 // Unwrap returns the underlying failure.
 func (e *DeployError) Unwrap() error { return e.Err }
 
-func (m *Manager) deployParts(ctx context.Context, kc, ns, runID string, opts UpOptions) (Credentials, error) {
-	if len(opts.Parts) == 0 {
-		return Credentials{}, nil
-	}
-	if opts.ChartsFS == nil {
-		return Credentials{}, fmt.Errorf("deploy %s: charts filesystem is required", opts.Parts)
-	}
+type deployment struct {
+	kc        string
+	ns        string
+	runID     string
+	chartRoot string
+	opts      UpOptions
+	running   map[Role]bool
+	bitcoind  podInstance
+	creds     Credentials
+}
 
-	chartRoot, cleanupCharts, err := extractCharts(opts.ChartsFS)
+func (m *Manager) deployParts(ctx context.Context, d *deployment) error {
+	if len(d.opts.Parts) == 0 {
+		return nil
+	}
+	if d.opts.ChartsFS == nil {
+		return fmt.Errorf("deploy %s: charts filesystem is required", d.opts.Parts)
+	}
+	chartRoot, cleanupCharts, err := extractCharts(d.opts.ChartsFS)
 	if err != nil {
-		return Credentials{}, err
+		return err
 	}
 	defer cleanupCharts()
 
-	creds := Credentials{
-		BitcoindRPCUser: DefaultBitcoindUser,
-		BitcoindRPCPass: DefaultBitcoindPass,
+	d.chartRoot = chartRoot
+	d.creds.BitcoindRPCUser = DefaultBitcoindUser
+	d.creds.BitcoindRPCPass = DefaultBitcoindPass
+	for _, part := range d.opts.Parts {
+		if component, err := m.deployPart(ctx, d, part); err != nil {
+			return m.deployFailure(ctx, d.kc, d.ns, d.bitcoind, component, err)
+		}
 	}
+	return nil
+}
 
-	var bitcoind podInstance
-	if opts.Parts.Has(RoleChain) {
-		if err := m.installBitcoind(ctx, kc, ns, chartRoot, opts.Manifest); err != nil {
-			return Credentials{}, m.deployFailure(ctx, kc, ns, bitcoind, "bitcoind", err)
+func (m *Manager) deployPart(ctx context.Context, d *deployment, part Part) (string, error) {
+	switch part.Role {
+	case RoleChain:
+		if err := m.installBitcoind(ctx, d.kc, d.ns, d.chartRoot, d.opts.Manifest); err != nil {
+			return part.Name, err
 		}
-		if err := m.bootstrapBitcoind(ctx, kc, ns); err != nil {
-			return Credentials{}, m.deployFailure(ctx, kc, ns, bitcoind, "bitcoind", err)
+		if err := m.bootstrapBitcoind(ctx, d.kc, d.ns); err != nil {
+			return part.Name, err
 		}
-		bitcoind = m.runningInstance(ctx, kc, ns, "bitcoind")
+		d.bitcoind = m.runningInstance(ctx, d.kc, d.ns, "bitcoind")
+		return "", nil
+	case RoleCLN:
+		return part.Name, m.deployCLN(ctx, d)
+	case RoleLND:
+		if err := m.installLND(ctx, d.kc, d.ns, d.chartRoot, d.opts.Manifest); err != nil {
+			return part.Name, err
+		}
+		return part.Name, m.bootstrapLND(ctx, d.kc, d.ns, &d.creds)
+	case RoleRelay:
+		return part.Name, m.installRelay(ctx, d.kc, d.ns, d.runID, d.chartRoot, d.opts)
+	case RoleZap:
+		if err := m.createZapSecret(ctx, d.kc, d.ns, &d.creds); err != nil {
+			return lndNode, err
+		}
+		return part.Name, m.installZap(ctx, d.kc, d.ns, d.chartRoot, d.opts.Manifest)
+	case RoleWallet:
+		t := walletTarget{kc: d.kc, ns: d.ns, chartRoot: d.chartRoot, manifest: d.opts.Manifest}
+		return string(d.opts.Wallet), m.deployWallet(ctx, d.opts.Wallet, t, &d.creds)
 	}
+	return part.Name, fmt.Errorf("nothing deploys the %s role", part.Role)
+}
 
-	if opts.Parts.Has(RoleCLN) {
-		if err := m.installCLNPair(ctx, kc, ns, chartRoot, opts.Manifest); err != nil {
-			return Credentials{}, m.deployFailure(ctx, kc, ns, bitcoind, "cln", err)
-		}
-		clnCreds, err := m.bootstrapCLN(ctx, kc, ns)
-		if err != nil {
-			return Credentials{}, m.deployFailure(ctx, kc, ns, bitcoind, "cln", err)
-		}
-		creds.CLNAliceRune = clnCreds.CLNAliceRune
-		creds.CLNBobRune = clnCreds.CLNBobRune
-		creds.CLNAlicePubKey = clnCreds.CLNAlicePubKey
-		creds.CLNBobPubKey = clnCreds.CLNBobPubKey
+func (m *Manager) deployCLN(ctx context.Context, d *deployment) error {
+	if err := m.installCLNPair(ctx, d.kc, d.ns, d.chartRoot, d.opts.Manifest); err != nil {
+		return err
 	}
-
-	if opts.Parts.Has(RoleLND) {
-		if err := m.installLND(ctx, kc, ns, chartRoot, opts.Manifest); err != nil {
-			return Credentials{}, m.deployFailure(ctx, kc, ns, bitcoind, "lnd", err)
-		}
-		if err := m.bootstrapLND(ctx, kc, ns, creds.CLNAlicePubKey, &creds); err != nil {
-			return Credentials{}, m.deployFailure(ctx, kc, ns, bitcoind, "lnd", err)
-		}
+	nodes, err := m.bootstrapCLN(ctx, d.kc, d.ns)
+	if err != nil {
+		return err
 	}
-
-	if opts.Parts.Has(RoleRelay) {
-		if err := m.installRelay(ctx, kc, ns, runID, chartRoot, opts); err != nil {
-			return Credentials{}, m.deployFailure(ctx, kc, ns, bitcoind, string(opts.Relay), err)
-		}
+	d.creds.CLNAliceRune = nodes.CLNAliceRune
+	d.creds.CLNBobRune = nodes.CLNBobRune
+	d.creds.CLNAlicePubKey = nodes.CLNAlicePubKey
+	d.creds.CLNBobPubKey = nodes.CLNBobPubKey
+	if !d.running[RoleLND] {
+		return nil
 	}
-
-	if opts.Parts.Has(RoleZap) {
-		if err := m.createZapSecret(ctx, kc, ns, &creds); err != nil {
-			return Credentials{}, m.deployFailure(ctx, kc, ns, bitcoind, lndNode, err)
-		}
-		if err := m.installZap(ctx, kc, ns, chartRoot, opts.Manifest); err != nil {
-			return Credentials{}, m.deployFailure(ctx, kc, ns, bitcoind, zapNode, err)
-		}
+	if err := m.joinRunningLND(ctx, d.kc, d.ns, nodes.CLNAlicePubKey); err != nil {
+		return &DeployError{Component: lndChannelSeam, Err: err}
 	}
-
-	if opts.Parts.Has(RoleWallet) {
-		t := walletTarget{kc: kc, ns: ns, chartRoot: chartRoot, manifest: opts.Manifest}
-		if err := m.deployWallet(ctx, opts.Wallet, t, &creds); err != nil {
-			return Credentials{}, m.deployFailure(ctx, kc, ns, bitcoind, string(opts.Wallet), err)
-		}
-	}
-	return creds, nil
+	return nil
 }
 
 // WHY: a dead cluster or bitcoind surfaces as whatever step came next, so both are probed before a component is blamed.
@@ -263,7 +274,7 @@ func (m *Manager) installRelay(ctx context.Context, kc, ns, runID, chartRoot str
 	err := m.installRelease(ctx, kc, ns, "nostr-relay", args)
 	if local != nil {
 		if err == nil {
-			opts.link.tunnel, err = openTunnel(ctx, local.Local, func() forwarder { return m.forwarder(kc, ns) })
+			opts.link.tunnel, err = openTunnel(ctx, local.Local, opts.link.owner, func() forwarder { return m.forwarder(kc, ns) })
 		}
 		if err != nil && !errors.Is(err, ErrLabFault) && ctx.Err() == nil {
 			err = fmt.Errorf("%w: bridge to %s: %w", ErrLabFault, local.Local, err)

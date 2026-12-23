@@ -31,7 +31,7 @@ func TestTunnel(t *testing.T) {
 
 	t.Run("many clients at once - should reach the program every time", func(t *testing.T) {
 		fw := startBridge(t)
-		tun, err := openTunnel(context.Background(), address, func() forwarder { return fw })
+		tun, err := openTunnel(context.Background(), address, testOwner, func() forwarder { return fw })
 		require.NoError(t, err)
 		defer tun.close()
 		var wg sync.WaitGroup
@@ -51,7 +51,7 @@ func TestTunnel(t *testing.T) {
 	t.Run("program stops - should end the client and remember the refusal", func(t *testing.T) {
 		fw := startBridge(t)
 		gone := listenOnce(t)
-		tun, err := openTunnel(context.Background(), gone, func() forwarder { return fw })
+		tun, err := openTunnel(context.Background(), gone, testOwner, func() forwarder { return fw })
 		require.NoError(t, err)
 		defer tun.close()
 		_, err = get(fw.clients)
@@ -63,7 +63,7 @@ func TestTunnel(t *testing.T) {
 
 	t.Run("port-forward dies - should open another and remember the loss", func(t *testing.T) {
 		fw := startBridge(t)
-		tun, err := openTunnel(context.Background(), address, func() forwarder { return fw })
+		tun, err := openTunnel(context.Background(), address, testOwner, func() forwarder { return fw })
 		require.NoError(t, err)
 		defer tun.close()
 		dropped := time.Now()
@@ -85,7 +85,7 @@ func TestTunnel(t *testing.T) {
 
 	t.Run("bridge restarts behind a living port-forward - should remember the loss", func(t *testing.T) {
 		fw := startBridge(t)
-		tun, err := openTunnel(context.Background(), address, func() forwarder { return fw })
+		tun, err := openTunnel(context.Background(), address, testOwner, func() forwarder { return fw })
 		require.NoError(t, err)
 		defer tun.close()
 		cut := time.Now()
@@ -108,7 +108,7 @@ func TestTunnel(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fw := startBridge(t)
-			tun, err := openTunnel(context.Background(), address, func() forwarder { return fw })
+			tun, err := openTunnel(context.Background(), address, testOwner, func() forwarder { return fw })
 			require.NoError(t, err)
 			defer tun.close()
 			checks := make(chan struct{})
@@ -135,7 +135,7 @@ func TestTunnel(t *testing.T) {
 		stalled, healthy := startBridge(t), startBridge(t)
 		healthy.tunnels = stalled.tunnels
 		var opened atomic.Int32
-		tun, err := openTunnel(context.Background(), address, func() forwarder {
+		tun, err := openTunnel(context.Background(), address, testOwner, func() forwarder {
 			if opened.Add(1) == 1 {
 				return stalled
 			}
@@ -172,7 +172,7 @@ func TestTunnel(t *testing.T) {
 			}
 		}()
 		fw := startBridge(t)
-		tun, err := openTunnel(context.Background(), l.Addr().String(), func() forwarder { return fw })
+		tun, err := openTunnel(context.Background(), l.Addr().String(), testOwner, func() forwarder { return fw })
 		require.NoError(t, err)
 		client, err := net.Dial("tcp", fw.clients)
 		require.NoError(t, err)
@@ -187,7 +187,7 @@ func TestTunnel(t *testing.T) {
 
 	t.Run("bridge cannot be reached - should fail and close the port-forward", func(t *testing.T) {
 		fw := &forwarderStub{err: errors.New("no pod")}
-		_, err := openTunnel(context.Background(), address, func() forwarder { return fw })
+		_, err := openTunnel(context.Background(), address, testOwner, func() forwarder { return fw })
 		require.EqualError(t, err, "reach the bridge: no pod")
 		assert.True(t, fw.closed.Load())
 	})
@@ -316,16 +316,46 @@ func TestManager_Up_LocalDeployFails(t *testing.T) {
 	for _, name := range PartNames() {
 		manifest.Components[name] = versions.Component{Repository: "me/" + name, Tag: "1"}
 	}
-	fw := startBridge(t)
-	m := NewManager(&localUpRunner{execRunnerStub: execRunnerStub{replies: lightningReplies, overrides: map[string]string{readInvoiceMacaroon: "\x03"}, failOn: "helm zap"}}, Options{Kubeconfig: kc})
-	m.forwarder = func(string, string) forwarder { return fw }
+	var fw *forwarderStub
+	runner := &localUpRunner{execRunnerStub: execRunnerStub{replies: lightningReplies, overrides: map[string]string{readInvoiceMacaroon: "\x03"}, failOn: "helm zap"}}
+	m := NewManager(runner, Options{Kubeconfig: kc})
+	m.forwarder = func(string, string) forwarder {
+		fw = startBridgeOf(t, runner.owner)
+		return fw
+	}
 	_, err = m.Up(context.Background(), UpOptions{RunID: "demo", Parts: parts, Manifest: manifest, ChartsFS: fstest.MapFS{}, KeepOnFailure: true})
 	require.ErrorContains(t, err, "helm install zap (its image comes from `a21 zap build`): refused")
 	assert.True(t, fw.closed.Load())
 }
 
+const testOwner = "0123456789abcdef"
+
+func TestTunnel_BridgeOfAnotherOwner(t *testing.T) {
+	first, second := startBridge(t), startBridgeOf(t, "another-a21-cmd1")
+	current := first
+	tun, err := openTunnel(context.Background(), "127.0.0.1:9", testOwner, func() forwarder { return current })
+	require.NoError(t, err)
+	defer tun.close()
+	select {
+	case <-tun.gone:
+		t.Fatal("ended while its own bridge runs")
+	case <-time.After(100 * time.Millisecond):
+	}
+	tun.replacing.Lock()
+	current = second
+	tun.replacing.Unlock()
+	first.cut()
+	first.closed.Store(true)
+	tun.replaceForward(tun.currentPort())
+	select {
+	case <-tun.gone:
+	case <-time.After(10 * time.Second):
+		t.Fatal("kept offering its program to the bridge of another command")
+	}
+}
+
 func TestManager_InstallRelay_Local(t *testing.T) {
-	part := OutsidePart{Name: "local-relay", Role: RoleRelay, Local: "127.0.0.1:9", Metrics: "/m", bridge: versions.Component{Repository: "area21/bridge", Tag: "1"}}
+	part := OutsidePart{Name: "local-relay", Role: RoleRelay, Local: "127.0.0.1:9", Metrics: "/m", owner: testOwner, bridge: versions.Component{Repository: "area21/bridge", Tag: "1"}}
 	opts := UpOptions{
 		Relay: "local-relay", ChartsFS: fstest.MapFS{},
 		Parts:    Parts{{Name: "local-relay", Role: RoleRelay, Outside: &part}},
@@ -334,7 +364,7 @@ func TestManager_InstallRelay_Local(t *testing.T) {
 	install := func(ctx context.Context, runner Runner, fw forwarder) (*localLink, error) {
 		m := NewManager(runner, Options{})
 		m.forwarder = func(string, string) forwarder { return fw }
-		opts.link = &localLink{}
+		opts.link = &localLink{owner: testOwner}
 		return opts.link, m.installRelay(ctx, "/tmp/kc.yaml", "a21-demo", "demo", "/charts", opts)
 	}
 
@@ -345,7 +375,7 @@ func TestManager_InstallRelay_Local(t *testing.T) {
 		require.NotNil(t, link.tunnel)
 		link.close()
 		assert.Contains(t, runner.calls[0], "image.repository=area21/bridge --set-string image.tag=1")
-		assert.Contains(t, runner.calls[0], `--set-json outside={"metrics":"/m","name":"local-relay","port":7777,"tunnel":7070}`)
+		assert.Contains(t, runner.calls[0], `--set-json outside={"env":{"A21_BRIDGE_OWNER":"0123456789abcdef"},"metrics":"/m","name":"local-relay","port":7777,"tunnel":7070}`)
 	})
 	t.Run("bridge does not come up - should blame the lab, not the relay", func(t *testing.T) {
 		_, err := install(context.Background(), &rolloutRunnerStub{pods: `{"items":[{"status":{"containerStatuses":[{"restartCount":1}]}}]}`, helmErr: errors.New("timed out")}, startBridge(t))
@@ -401,12 +431,14 @@ type forwarderStub struct {
 	stalled atomic.Bool
 }
 
-func startBridge(t *testing.T) *forwarderStub {
+func startBridge(t *testing.T) *forwarderStub { return startBridgeOf(t, testOwner) }
+
+func startBridgeOf(t *testing.T, owner string) *forwarderStub {
 	clients, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 	tunnels, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
-	go func() { _ = bridge.Serve(clients, tunnels) }()
+	go func() { _ = bridge.Serve(clients, tunnels, owner) }()
 	fw := &forwarderStub{clients: clients.Addr().String(), tunnels: tunnels.Addr().String()}
 	t.Cleanup(func() { _, _, _ = clients.Close(), tunnels.Close(), fw.Close() })
 	return fw
@@ -476,11 +508,15 @@ func (f *forwarderStub) Close() error {
 }
 
 type localUpRunner struct {
+	owner string
 	execRunnerStub
 	build bridgeBuildRunner
 }
 
 func (r *localUpRunner) Run(ctx context.Context, name string, args ...string) ([]byte, error) {
+	if _, after, ok := strings.Cut(strings.Join(args, " "), `"A21_BRIDGE_OWNER":"`); ok {
+		r.owner = after[:bridge.OwnerLength]
+	}
 	if name == "env" || name == "docker" || name == "k3d" {
 		return r.build.Run(ctx, name, args...)
 	}

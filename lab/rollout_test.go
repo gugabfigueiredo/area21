@@ -349,7 +349,7 @@ func TestManager_DeployCore_Blame(t *testing.T) {
 					runner.pods = `{"items":[{"metadata":{"name":"btc-1"},"status":{"containerStatuses":[{"ready":true,"restartCount":1}]}}]}`
 				}
 			}
-			output, err := NewManager(runner, Options{}).deployParts(context.Background(), "/tmp/kc.yaml", "a21-demo", "demo",
+			output, err := deployAll(NewManager(runner, Options{}), context.Background(), "/tmp/kc.yaml", "a21-demo", "demo",
 				UpOptions{Parts: mustParts("bitcoind", "cln", "strfry"), Relay: RelayStrfry, Manifest: manifest, ChartsFS: fstest.MapFS{}})
 			var deployErr *DeployError
 			require.ErrorAs(t, err, &deployErr)

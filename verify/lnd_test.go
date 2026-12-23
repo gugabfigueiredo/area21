@@ -391,3 +391,25 @@ func lndEnv(srv *httptest.Server, macaroon string) lab.Env {
 		Credentials: lab.Credentials{LNDPubKey: "02lnd", LNDTLSCert: string(cert), LNDMacaroonHex: macaroon},
 	}
 }
+
+func TestContractChecks_WithoutCLN(t *testing.T) {
+	names := func(parts ...string) []string {
+		var out []string
+		list, err := lab.NewParts(parts...)
+		require.NoError(t, err)
+		for _, c := range contractChecks(lab.Env{Parts: list}, Options{}) {
+			out = append(out, c.seam+"/"+c.name)
+		}
+		return out
+	}
+	assert.Equal(t, []string{"bitcoind/rpc-and-mine", "bitcoind/zmq-endpoints", "lnd/rpc-and-sync"}, names("bitcoind", "lnd"))
+	assert.Contains(t, names("bitcoind", "cln", "lnd"), "cln<->lnd/cross-impl-payment")
+
+	for _, service := range []string{"zap", "alby-hub"} {
+		parts, err := lab.NewParts("bitcoind", "lnd", "strfry", service)
+		require.NoError(t, err)
+		checks := contractChecks(lab.Env{Parts: parts}, Options{})
+		_, _, err = checks[len(checks)-1].run(context.Background())
+		require.EqualError(t, err, "invalid parts: checking "+service+" needs cln, which pays in that check")
+	}
+}

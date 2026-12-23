@@ -32,14 +32,17 @@ type lndInfo struct {
 }
 
 func lndChecks(client *http.Client, env lab.Env, minHeight *int) []contractCheck {
-	return []contractCheck{
+	checks := []contractCheck{
 		{seam: "lnd", name: "rpc-and-sync", run: needsTip(minHeight, func(ctx context.Context) (string, []MetricSample, error) {
 			return checkLNDRPC(ctx, env, *minHeight)
 		})},
-		{seam: "cln<->lnd", name: "cross-impl-payment", run: needsTip(minHeight, func(ctx context.Context) (string, []MetricSample, error) {
-			return checkCrossImplPayment(ctx, client, env)
-		})},
 	}
+	if env.Parts.Has(lab.RoleCLN) {
+		checks = append(checks, contractCheck{seam: "cln<->lnd", name: "cross-impl-payment", run: needsTip(minHeight, func(ctx context.Context) (string, []MetricSample, error) {
+			return checkCrossImplPayment(ctx, client, env)
+		})})
+	}
+	return checks
 }
 
 func checkLNDRPC(ctx context.Context, env lab.Env, minHeight int) (string, []MetricSample, error) {

@@ -416,10 +416,13 @@ func TestManager_List(t *testing.T) {
 							{"metadata":{"name":"a21-aaa","labels":{"area21.dev/run-id":"aaa","area21.dev/ephemeral":"true"}},"status":{"phase":"Active"}}
 						]
 					}`),
+					"kubectl --kubeconfig /tmp/area21-kc.yaml get deployments --all-namespaces -o json": []byte(deploymentList(
+						deploymentJSON("a21-aaa", "nostr-relay", "strfry", "x:1"), deploymentJSON("a21-aaa", "cln-alice", "", "x:1"), deploymentJSON("a21-aaa", "cln-bob", "", "x:1"), deploymentJSON("a21-aaa", "bitcoind", "", "x:1"),
+					)),
 				},
 			},
 			expectedOutput: []NamespaceInfo{
-				{Name: "a21-aaa", RunID: "aaa", Phase: "Active", Ephemeral: true},
+				{Name: "a21-aaa", RunID: "aaa", Phase: "Active", Ephemeral: true, Parts: []string{"bitcoind", "cln", "strfry"}},
 				{Name: "a21-zzz", RunID: "zzz", Phase: "Active", Ephemeral: false},
 			},
 		},
