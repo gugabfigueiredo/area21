@@ -32,6 +32,7 @@ a21 versions --override bitcoind=30.2
 a21 up --profile core
 a21 up --profile core --relay nostr-rs-relay
 a21 up --profile core --override bitcoind=29.0
+a21 up --parts bitcoind,strfry  # your own list instead of a profile; refused when a part lacks something it needs
 a21 status
 a21 mine <namespace> 6
 a21 fund <namespace> <bech32-addr> 1.5
@@ -43,6 +44,7 @@ a21 down --force <persistent-namespace>
 a21 verify --profile core
 a21 verify --profile core --override bitcoind=29.0
 a21 verify --profile nostr --relay nostr-rs-relay
+a21 verify --parts bitcoind,khatru
 a21 verify --profile lightning
 a21 verify --profile lightning --override lnd=v0.19.3-beta
 

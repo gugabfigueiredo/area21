@@ -96,3 +96,32 @@ func TestParseRelayVariant(t *testing.T) {
 		})
 	}
 }
+
+func TestProfile_Parts(t *testing.T) {
+	tt := []struct {
+		profile        Profile
+		expectedOutput Parts
+	}{
+		{profile: ProfileNone},
+		{profile: ProfileBitcoin, expectedOutput: Parts{"bitcoind"}},
+		{profile: ProfileNostr, expectedOutput: Parts{"khatru"}},
+		{profile: ProfileCore, expectedOutput: Parts{"bitcoind", "cln", "khatru"}},
+		{profile: ProfileLightning, expectedOutput: Parts{"bitcoind", "cln", "lnd"}},
+		{profile: ProfileNWC, expectedOutput: Parts{"bitcoind", "cln", "lnd", "khatru", "alby-hub"}},
+		{profile: ProfileZaps, expectedOutput: Parts{"bitcoind", "cln", "lnd", "khatru", "zap"}},
+	}
+	var covered []Profile
+	for _, tc := range tt {
+		covered = append(covered, tc.profile)
+		t.Run(string(tc.profile)+" profile - should list exactly what it deploys", func(t *testing.T) {
+			output, err := tc.profile.Parts(RelayKhatru, WalletAlbyHub)
+			require.NoError(t, err)
+			assert.Equal(t, tc.expectedOutput, output)
+		})
+	}
+	var known []Profile
+	for _, profile := range profiles {
+		known = append(known, profile.name)
+	}
+	assert.ElementsMatch(t, known, covered)
+}

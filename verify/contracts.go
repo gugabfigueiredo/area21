@@ -72,7 +72,7 @@ type contractCheck struct {
 	run     func(context.Context) (string, []MetricSample, error)
 }
 
-// RunAll executes all cross-seam contracts applicable to env.Profile.
+// RunAll executes all cross-seam contracts applicable to env.Parts.
 func RunAll(ctx context.Context, env lab.Env, opts Options) []Result {
 	checks := contractChecks(env, opts)
 	results := make([]Result, 0, len(checks))
@@ -108,10 +108,10 @@ func contractChecks(env lab.Env, opts Options) []contractCheck {
 	}
 	var checks []contractCheck
 	var minHeight int
-	if env.Profile.HasBitcoind() {
+	if env.Parts.Has(lab.RoleChain) {
 		checks = append(checks, bitcoindChecks(client, env, &minHeight)...)
 	}
-	if env.Profile.HasCLN() {
+	if env.Parts.Has(lab.RoleCLN) {
 		checks = append(checks,
 			contractCheck{seam: "bitcoind<->cln", name: "sync-and-channel", run: needsTip(&minHeight, func(ctx context.Context) (string, []MetricSample, error) {
 				return checkCLNSyncAndChannel(ctx, client, env, minHeight)
@@ -121,16 +121,16 @@ func contractChecks(env lab.Env, opts Options) []contractCheck {
 			})},
 		)
 	}
-	if env.Profile.HasLND() {
+	if env.Parts.Has(lab.RoleLND) {
 		checks = append(checks, lndChecks(client, env, &minHeight)...)
 	}
-	if env.Profile.HasRelay() {
+	if env.Parts.Has(lab.RoleRelay) {
 		checks = append(checks, relayChecks(client, env, opts)...)
 	}
-	if env.Profile.HasZap() {
+	if env.Parts.Has(lab.RoleZap) {
 		checks = append(checks, zapCheck(client, env, &minHeight))
 	}
-	if env.Profile.HasWallet() {
+	if env.Parts.Has(lab.RoleWallet) {
 		checks = append(checks, nwcCheck(client, env, &minHeight))
 	}
 	return checks

@@ -3,10 +3,11 @@ package lab
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 )
 
-// Profile selects which group of Helm modules to deploy into a namespace.
+// Profile is a named list of the roles a lab fills.
 type Profile string
 
 const (
@@ -28,6 +29,21 @@ const (
 	RelayKhatru  RelayVariant = "khatru"
 )
 
+var relayVariants = []RelayVariant{RelayStrfry, RelayNostrRS, RelayKhatru}
+
+var profiles = []struct {
+	name  Profile
+	roles []Role
+}{
+	{name: ProfileNone},
+	{name: ProfileCore, roles: []Role{RoleChain, RoleCLN, RoleRelay}},
+	{name: ProfileBitcoin, roles: []Role{RoleChain}},
+	{name: ProfileNostr, roles: []Role{RoleRelay}},
+	{name: ProfileLightning, roles: []Role{RoleChain, RoleCLN, RoleLND}},
+	{name: ProfileZaps, roles: []Role{RoleChain, RoleCLN, RoleLND, RoleRelay, RoleZap}},
+	{name: ProfileNWC, roles: []Role{RoleChain, RoleCLN, RoleLND, RoleRelay, RoleWallet}},
+}
+
 var (
 	ErrUnknownProfile      = errors.New("unknown profile")
 	ErrUnknownRelayVariant = errors.New("unknown relay variant")
@@ -35,90 +51,68 @@ var (
 
 // ParseProfile validates a profile name, defaulting empty to ProfileNone.
 func ParseProfile(raw string) (Profile, error) {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "", "none":
+	name := Profile(strings.ToLower(strings.TrimSpace(raw)))
+	if name == "" {
 		return ProfileNone, nil
-	case "core":
-		return ProfileCore, nil
-	case "bitcoin":
-		return ProfileBitcoin, nil
-	case "nostr":
-		return ProfileNostr, nil
-	case "lightning":
-		return ProfileLightning, nil
-	case "zaps":
-		return ProfileZaps, nil
-	case "nwc":
-		return ProfileNWC, nil
-	default:
-		return "", fmt.Errorf("%w: %q (valid: none, core, bitcoin, nostr, lightning, zaps, nwc)", ErrUnknownProfile, raw)
 	}
-}
-
-// Components lists the manifest components the profile deploys with relay and wallet.
-func (p Profile) Components(relay RelayVariant, wallet WalletVariant) []string {
-	var out []string
-	if p.HasBitcoind() {
-		out = append(out, "bitcoind")
+	var valid []string
+	for _, profile := range profiles {
+		if profile.name == name {
+			return name, nil
+		}
+		valid = append(valid, string(profile.name))
 	}
-	if p.HasCLN() {
-		out = append(out, "cln")
-	}
-	if p.HasLND() {
-		out = append(out, "lnd")
-	}
-	if p.HasRelay() {
-		out = append(out, string(relay))
-	}
-	if p.HasZap() {
-		out = append(out, zapNode)
-	}
-	if p.HasWallet() {
-		out = append(out, string(wallet))
-	}
-	return out
+	return "", fmt.Errorf("%w: %q (valid: %s)", ErrUnknownProfile, raw, strings.Join(valid, ", "))
 }
 
 // ParseRelayVariant validates a relay variant name, defaulting empty to RelayStrfry.
 func ParseRelayVariant(raw string) (RelayVariant, error) {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "", "strfry":
+	name := RelayVariant(strings.ToLower(strings.TrimSpace(raw)))
+	if name == "" {
 		return RelayStrfry, nil
-	case "nostr-rs-relay":
-		return RelayNostrRS, nil
-	case "khatru":
-		return RelayKhatru, nil
-	default:
-		return "", fmt.Errorf("%w: %q (valid: strfry, nostr-rs-relay, khatru)", ErrUnknownRelayVariant, raw)
 	}
+	var valid []string
+	for _, relay := range relayVariants {
+		if relay == name {
+			return name, nil
+		}
+		valid = append(valid, string(relay))
+	}
+	return "", fmt.Errorf("%w: %q (valid: %s)", ErrUnknownRelayVariant, raw, strings.Join(valid, ", "))
 }
 
-// HasBitcoind reports whether the profile deploys bitcoind.
-func (p Profile) HasBitcoind() bool {
-	return p == ProfileCore || p == ProfileBitcoin || p.HasLND()
+// Has reports whether the profile fills role.
+func (p Profile) Has(role Role) bool {
+	return slices.Contains(p.roles(), role)
 }
 
-// HasCLN reports whether the profile deploys cln-alice and cln-bob.
-func (p Profile) HasCLN() bool {
-	return p == ProfileCore || p.HasLND()
+// Parts lists the parts of the profile, with relay and wallet in the roles they fill.
+func (p Profile) Parts(relay RelayVariant, wallet WalletVariant) (Parts, error) {
+	roles := p.roles()
+	if len(roles) == 0 {
+		return nil, nil
+	}
+	specs := partSpecs()
+	var names []Part
+	for _, role := range roles {
+		switch role {
+		case RoleRelay:
+			names = append(names, Part(relay))
+		case RoleWallet:
+			names = append(names, Part(wallet))
+		default:
+			i := slices.IndexFunc(specs, func(s partSpec) bool { return s.role == role })
+			names = append(names, specs[i].name)
+		}
+	}
+	return NewParts(names...)
 }
 
-// HasLND reports whether the profile deploys lnd.
-func (p Profile) HasLND() bool {
-	return p == ProfileLightning || p == ProfileZaps || p == ProfileNWC
-}
-
-// HasRelay reports whether the profile deploys nostr-relay.
-func (p Profile) HasRelay() bool {
-	return p == ProfileCore || p == ProfileNostr || p == ProfileZaps || p == ProfileNWC
-}
-
-// HasZap reports whether the profile deploys the LNURL-pay and NIP-57 zap service.
-func (p Profile) HasZap() bool {
-	return p == ProfileZaps
-}
-
-// HasWallet reports whether the profile deploys a Nostr Wallet Connect wallet service.
-func (p Profile) HasWallet() bool {
-	return p == ProfileNWC
+func (p Profile) roles() []Role {
+	for _, profile := range profiles {
+		if profile.name == p {
+			return profile.roles
+		}
+	}
+	return nil
 }

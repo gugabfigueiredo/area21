@@ -54,6 +54,7 @@ type Options struct {
 type UpOptions struct {
 	RunID         string
 	Profile       Profile
+	Parts         Parts
 	Relay         RelayVariant
 	Wallet        WalletVariant
 	RequireAuth   bool
@@ -105,6 +106,7 @@ type Env struct {
 	RunID       string
 	Namespace   string
 	Profile     Profile
+	Parts       Parts
 	Relay       RelayVariant
 	Wallet      WalletVariant
 	Kubeconfig  string
@@ -157,30 +159,14 @@ func NewManager(runner Runner, opts Options) *Manager {
 	return m
 }
 
-// Up atomically creates a labelled namespace, deploys the requested profile, and optionally starts port-forwards.
+// Up atomically creates a labelled namespace, deploys the requested parts, and optionally starts port-forwards.
 func (m *Manager) Up(ctx context.Context, opts UpOptions) (Env, error) {
 	kc, err := ValidateKubeconfig(m.opts.Kubeconfig)
 	if err != nil {
 		return Env{}, err
 	}
-	if opts.Profile == "" {
-		opts.Profile = ProfileNone
-	}
-	if opts.Relay == "" {
-		opts.Relay = RelayStrfry
-	}
-	if opts.RequireAuth && opts.Relay != RelayKhatru {
-		return Env{}, fmt.Errorf("%w: --require-auth is only supported with --relay khatru, got %q", ErrInvalidRelayOption, opts.Relay)
-	}
-	if opts.RequireAuth && (opts.Profile.HasZap() || opts.Profile.HasWallet()) {
-		return Env{}, fmt.Errorf("%w: --require-auth does not work with profile %s: its services cannot log in to a relay", ErrInvalidRelayOption, opts.Profile)
-	}
-	if opts.Profile.HasWallet() {
-		if opts.Wallet, err = ParseWalletVariant(string(opts.Wallet)); err != nil {
-			return Env{}, err
-		}
-	} else {
-		opts.Wallet = ""
+	if opts, err = resolveParts(opts); err != nil {
+		return Env{}, err
 	}
 	runID := strings.TrimSpace(opts.RunID)
 	if runID == "" {
@@ -206,7 +192,7 @@ func (m *Manager) Up(ctx context.Context, opts UpOptions) (Env, error) {
 		return Env{}, fmt.Errorf("create namespace %s: %w", ns, err)
 	}
 
-	creds, err := m.deployProfile(ctx, kc, ns, runID, opts)
+	creds, err := m.deployParts(ctx, kc, ns, runID, opts)
 	if err != nil {
 		return Env{}, m.handlePartialUpFailure(ctx, kc, ns, opts.KeepOnFailure, err)
 	}
@@ -215,6 +201,7 @@ func (m *Manager) Up(ctx context.Context, opts UpOptions) (Env, error) {
 		RunID:       runID,
 		Namespace:   ns,
 		Profile:     opts.Profile,
+		Parts:       opts.Parts,
 		Relay:       opts.Relay,
 		Wallet:      opts.Wallet,
 		Kubeconfig:  kc,
@@ -224,17 +211,64 @@ func (m *Manager) Up(ctx context.Context, opts UpOptions) (Env, error) {
 		CreatedAt:   m.opts.Now(),
 		Persistent:  opts.Persistent,
 	}
-	if opts.Profile.HasRelay() {
+	if opts.Parts.Has(RoleRelay) {
 		env.Endpoints.NostrRelayIngress = fmt.Sprintf("ws://relay-%s.localhost:21080", runID)
 	}
 
-	if opts.PortForward && opts.Profile != ProfileNone {
+	if opts.PortForward && len(opts.Parts) > 0 {
 		if err := m.startPortForwards(ctx, kc, ns, &env); err != nil {
 			_ = env.Close()
 			return Env{}, m.handlePartialUpFailure(ctx, kc, ns, opts.KeepOnFailure, err)
 		}
 	}
 	return env, nil
+}
+
+func resolveParts(opts UpOptions) (UpOptions, error) {
+	var err error
+	if len(opts.Parts) > 0 {
+		if opts.Profile != "" || opts.Relay != "" || opts.Wallet != "" {
+			return UpOptions{}, fmt.Errorf("%w: a list of parts replaces the profile, relay and wallet", ErrInvalidParts)
+		}
+		if opts.Parts, err = NewParts(opts.Parts...); err != nil {
+			return UpOptions{}, err
+		}
+		opts.Relay = RelayVariant(opts.Parts.Filling(RoleRelay))
+		opts.Wallet = WalletVariant(opts.Parts.Filling(RoleWallet))
+		if opts.RequireAuth && opts.Relay != RelayKhatru {
+			return UpOptions{}, fmt.Errorf("%w: --require-auth needs khatru among the parts, got %s", ErrInvalidRelayOption, opts.Parts)
+		}
+		return opts, checkRequireAuth(opts, "parts "+opts.Parts.String())
+	}
+
+	if opts.Profile, err = ParseProfile(string(opts.Profile)); err != nil {
+		return UpOptions{}, err
+	}
+	if opts.Relay, err = ParseRelayVariant(string(opts.Relay)); err != nil {
+		return UpOptions{}, err
+	}
+	if !opts.Profile.Has(RoleWallet) {
+		opts.Wallet = ""
+	} else if opts.Wallet, err = ParseWalletVariant(string(opts.Wallet)); err != nil {
+		return UpOptions{}, err
+	}
+	if opts.Parts, err = opts.Profile.Parts(opts.Relay, opts.Wallet); err != nil {
+		return UpOptions{}, err
+	}
+	return opts, checkRequireAuth(opts, "profile "+string(opts.Profile))
+}
+
+func checkRequireAuth(opts UpOptions, chosen string) error {
+	if !opts.RequireAuth {
+		return nil
+	}
+	if opts.Relay != RelayKhatru {
+		return fmt.Errorf("%w: --require-auth is only supported with --relay khatru, got %q", ErrInvalidRelayOption, opts.Relay)
+	}
+	if opts.Parts.Has(RoleZap) || opts.Parts.Has(RoleWallet) {
+		return fmt.Errorf("%w: --require-auth does not work with %s: its services cannot log in to a relay", ErrInvalidRelayOption, chosen)
+	}
+	return nil
 }
 
 // Down verifies area21 ownership and persistence guards before deleting a namespace.
@@ -306,7 +340,7 @@ func (m *Manager) startPortForwards(ctx context.Context, kc, ns string, env *Env
 	pf := NewPortForwarder(kc, m.opts.Context, ns)
 	env.forwarder = pf
 
-	if env.Profile.HasBitcoind() {
+	if env.Parts.Has(RoleChain) {
 		rpcPort, err := pf.Forward(ctx, "bitcoind", 18443)
 		if err != nil {
 			return err
@@ -323,7 +357,7 @@ func (m *Manager) startPortForwards(ctx context.Context, kc, ns string, env *Env
 		env.Endpoints.BitcoindZMQBlock = fmt.Sprintf("tcp://127.0.0.1:%d", zmqBlockPort)
 		env.Endpoints.BitcoindZMQTx = fmt.Sprintf("tcp://127.0.0.1:%d", zmqTxPort)
 	}
-	if env.Profile.HasCLN() {
+	if env.Parts.Has(RoleCLN) {
 		alicePort, err := pf.Forward(ctx, "cln-alice", 7171)
 		if err != nil {
 			return err
@@ -335,7 +369,7 @@ func (m *Manager) startPortForwards(ctx context.Context, kc, ns string, env *Env
 		env.Endpoints.CLNAliceREST = fmt.Sprintf("http://127.0.0.1:%d", alicePort)
 		env.Endpoints.CLNBobREST = fmt.Sprintf("http://127.0.0.1:%d", bobPort)
 	}
-	if env.Profile.HasLND() {
+	if env.Parts.Has(RoleLND) {
 		grpcPort, err := pf.Forward(ctx, "lnd", 10009)
 		if err != nil {
 			return err
@@ -347,7 +381,7 @@ func (m *Manager) startPortForwards(ctx context.Context, kc, ns string, env *Env
 		env.Endpoints.LNDGRPC = fmt.Sprintf("127.0.0.1:%d", grpcPort)
 		env.Endpoints.LNDREST = fmt.Sprintf("https://127.0.0.1:%d", restPort)
 	}
-	if env.Profile.HasRelay() {
+	if env.Parts.Has(RoleRelay) {
 		relayPort, err := pf.Forward(ctx, "nostr-relay", 7777)
 		if err != nil {
 			return err
@@ -355,7 +389,7 @@ func (m *Manager) startPortForwards(ctx context.Context, kc, ns string, env *Env
 		env.Endpoints.NostrRelayWS = fmt.Sprintf("ws://127.0.0.1:%d", relayPort)
 		env.Endpoints.NostrRelayHTTP = fmt.Sprintf("http://127.0.0.1:%d", relayPort)
 	}
-	if env.Profile.HasZap() {
+	if env.Parts.Has(RoleZap) {
 		zapPort, err := pf.Forward(ctx, zapNode, 8080)
 		if err != nil {
 			return err

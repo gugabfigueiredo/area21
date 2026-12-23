@@ -19,6 +19,7 @@ Active milestone tracking lives in the local `area21` task plan (`plan.sh show -
 
 ## Component & Runtime Constraints
 
+- **Parts and roles:** `lab/parts.go` holds one entry per part: its name (also its key in `versions.yaml`), the role it fills and the roles it needs. At most one part fills a role. A profile is a named list of roles; `--parts` (`Parts` in Go) names the parts instead and is refused, naming what is missing, before anything is deployed. LND needs CLN because its setup opens a channel to `cln-alice`.
 - **`bitcoind` (`bitcoin/bitcoin`):** non-root UID `101` (`securityContext.fsGroup: 101`), descriptor-wallet-only initialization (v28–v30+ safe), `-txindex=1`, and ZMQ (`28332` rawblock / `28333` rawtx) enabled from day 1 for LND and `electrs`.
 - **Core Lightning (`cln`):** initContainer waits for `bitcoind` height ≥ 101 before starting (avoids `offers` height-0 assert); uses `--developer --dev-bitcoind-poll=1 --dev-fast-gossip`, `--clnrest-host=0.0.0.0`, and `--grpc-port=9736` (with exported mTLS certs) for M6 SimLN.
 - **LND (`lnd`):** opt-in through `--profile lightning`, with a balanced channel to `cln-alice`. Runs `--noseedbackup --accept-keysend`; `lab.Env` exposes gRPC, REST, the TLS certificate (valid for `127.0.0.1`, `lnd` and `lnd.<namespace>.svc.cluster.local`) and the admin macaroon.

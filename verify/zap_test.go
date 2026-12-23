@@ -123,7 +123,7 @@ func TestFailComponent_Zaps(t *testing.T) {
 	for _, tc := range tt {
 		t.Run(tc.name, func(t *testing.T) {
 			var output []string
-			for _, r := range FailComponent(lab.Env{Profile: lab.ProfileZaps, Relay: lab.RelayKhatru}, Options{}, tc.component, errors.New("boom")) {
+			for _, r := range FailComponent(lab.Env{Parts: lab.Parts{"bitcoind", "cln", "lnd", "khatru", "zap"}, Relay: lab.RelayKhatru}, Options{}, tc.component, errors.New("boom")) {
 				output = append(output, r.Seam+" "+r.Check+" "+r.Variant)
 			}
 			assert.Equal(t, tc.expectedOutput, output)
@@ -137,9 +137,9 @@ func TestCatalog_CoversEveryCheck(t *testing.T) {
 		known[c.Seam+" "+c.Check+" "+c.Variant] = c.Implemented
 	}
 	for _, relay := range []lab.RelayVariant{lab.RelayStrfry, lab.RelayNostrRS, lab.RelayKhatru} {
-		envs := []lab.Env{{Profile: lab.ProfileZaps, Relay: relay}}
+		envs := []lab.Env{{Parts: lab.Parts{"bitcoind", "cln", "lnd", lab.Part(relay), "zap"}, Relay: relay}}
 		for _, wallet := range lab.WalletVariants() {
-			envs = append(envs, lab.Env{Profile: lab.ProfileNWC, Relay: relay, Wallet: wallet})
+			envs = append(envs, lab.Env{Parts: lab.Parts{"bitcoind", "cln", "lnd", lab.Part(relay), lab.Part(wallet)}, Relay: relay, Wallet: wallet})
 		}
 		var checks []contractCheck
 		for _, env := range envs {

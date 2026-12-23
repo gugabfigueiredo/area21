@@ -83,7 +83,7 @@ func TestCheckBitcoindRPC_VersionWarningsCompat(t *testing.T) {
 			defer srv.Close()
 
 			env := lab.Env{
-				Profile: lab.ProfileBitcoin,
+				Parts: lab.Parts{"bitcoind"},
 				Endpoints: lab.Endpoints{
 					BitcoindRPC:      srv.URL,
 					BitcoindZMQBlock: "tcp://" + zmqBlock.Addr().String(),
@@ -328,7 +328,7 @@ func TestRunAll_BitcoindRejectsUnprovenSeams(t *testing.T) {
 			defer srv.Close()
 
 			results := RunAll(context.Background(), lab.Env{
-				Profile: lab.ProfileBitcoin,
+				Parts: lab.Parts{"bitcoind"},
 				Endpoints: lab.Endpoints{
 					BitcoindRPC:      srv.URL,
 					BitcoindZMQBlock: "tcp://" + blockLn.Addr().String(),

@@ -3,6 +3,8 @@ package area21
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -91,6 +93,33 @@ func TestStartWithDeps(t *testing.T) {
 			assert.Equal(t, tc.expectedBitcoind, env.Manifest.Components["bitcoind"].Image())
 			require.NoError(t, teardown(context.Background()))
 			assert.Equal(t, tc.expectedRunCalled, tc.runner.RunCalledWith)
+		})
+	}
+}
+
+func TestStartWithDeps_Parts(t *testing.T) {
+	bin := t.TempDir()
+	forward := "#!/bin/sh\necho 'Forwarding from 127.0.0.1:4242 -> 7777'\nexec sleep 30\n"
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "kubectl"), []byte(forward), 0o700))
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+
+	tt := []struct {
+		name             string
+		opts             Options
+		expectedEndpoint string
+	}{
+		{name: "parts - should deploy them and forward their ports", opts: Options{Parts: lab.Parts{"khatru"}}, expectedEndpoint: "ws://127.0.0.1:4242"},
+		{name: "port-forwards turned off - should only deploy them", opts: Options{Parts: lab.Parts{"khatru"}, DisablePortForward: true}},
+	}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.opts.Kubeconfig, tc.opts.RunID = "/tmp/area21-test-kc.yaml", "test01"
+			env, _, err := startWithDeps(context.Background(), tc.opts, startDeps{runner: &runnerStub{}})
+			require.NoError(t, err)
+			defer env.Close()
+			assert.Equal(t, lab.Parts{"khatru"}, env.Parts)
+			assert.Equal(t, lab.RelayKhatru, env.Relay)
+			assert.Equal(t, tc.expectedEndpoint, env.Endpoints.NostrRelayWS)
 		})
 	}
 }

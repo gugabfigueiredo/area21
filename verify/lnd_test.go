@@ -336,7 +336,7 @@ func TestRunAll_LightningBehindTip(t *testing.T) {
 }
 
 func TestRunAll_LightningContracts(t *testing.T) {
-	env := lab.Env{Profile: lab.ProfileLightning, Endpoints: lab.Endpoints{
+	env := lab.Env{Parts: lab.Parts{"bitcoind", "cln", "lnd"}, Endpoints: lab.Endpoints{
 		BitcoindRPC: "http://127.0.0.1:1", BitcoindZMQBlock: "tcp://127.0.0.1:1", BitcoindZMQTx: "tcp://127.0.0.1:1",
 	}}
 	var output []string
@@ -386,7 +386,7 @@ func newLNDServer(t *testing.T, handler http.HandlerFunc) *httptest.Server {
 func lndEnv(srv *httptest.Server, macaroon string) lab.Env {
 	cert := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})
 	return lab.Env{
-		Profile:     lab.ProfileLightning,
+		Parts:       lab.Parts{"bitcoind", "cln", "lnd"},
 		Endpoints:   lab.Endpoints{LNDREST: srv.URL, LNDGRPC: strings.TrimPrefix(srv.URL, "https://")},
 		Credentials: lab.Credentials{LNDPubKey: "02lnd", LNDTLSCert: string(cert), LNDMacaroonHex: macaroon},
 	}

@@ -73,7 +73,7 @@ func TestRunAll_RelayContracts(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := httptest.NewServer(tc.relay)
 			defer srv.Close()
-			env := lab.Env{Profile: lab.ProfileNostr, Relay: lab.RelayKhatru, Endpoints: lab.Endpoints{
+			env := lab.Env{Parts: lab.Parts{"khatru"}, Relay: lab.RelayKhatru, Endpoints: lab.Endpoints{
 				NostrRelayHTTP: srv.URL, NostrRelayWS: "ws" + strings.TrimPrefix(srv.URL, "http"),
 			}}
 
@@ -95,7 +95,7 @@ func TestRunAll_BitcoindDown(t *testing.T) {
 		_, _ = w.Write([]byte(`{"blockheight":125,"network":"regtest","channels":[{"state":"CHANNELD_NORMAL","peer_id":"bob"}]}`))
 	}))
 	defer cln.Close()
-	env := lab.Env{Profile: lab.ProfileCore, Endpoints: lab.Endpoints{
+	env := lab.Env{Parts: lab.Parts{"bitcoind", "cln", "strfry"}, Endpoints: lab.Endpoints{
 		BitcoindRPC: "http://127.0.0.1:1", BitcoindZMQBlock: "tcp://127.0.0.1:1", BitcoindZMQTx: "tcp://127.0.0.1:1",
 		CLNAliceREST: cln.URL, CLNBobREST: cln.URL, NostrRelayHTTP: "http://127.0.0.1:1", NostrRelayWS: "ws://127.0.0.1:1",
 	}}
@@ -112,7 +112,7 @@ func TestRunAll_BitcoindDown(t *testing.T) {
 
 func TestRunAll_RecordsImages(t *testing.T) {
 	env := lab.Env{
-		Profile: lab.ProfileNostr, Relay: lab.RelayStrfry,
+		Parts: lab.Parts{"strfry"}, Relay: lab.RelayStrfry,
 		Manifest: versions.Manifest{Components: map[string]versions.Component{"strfry": {Repository: "dockurr/strfry", Tag: "1.0.4"}}},
 	}
 	var output []string
@@ -140,7 +140,7 @@ func TestFailComponent(t *testing.T) {
 	cause := errors.New("boom")
 	for _, tc := range tt {
 		t.Run(tc.name, func(t *testing.T) {
-			env := lab.Env{Profile: lab.ProfileCore, Relay: lab.RelayStrfry}
+			env := lab.Env{Parts: lab.Parts{"bitcoind", "cln", "strfry"}, Relay: lab.RelayStrfry}
 			var output []string
 			for _, r := range FailComponent(env, Options{CheckIngress: true}, tc.component, cause) {
 				output = append(output, r.Check)

@@ -30,6 +30,7 @@ type Options struct {
 	Context            string
 	RunID              string
 	Profile            lab.Profile
+	Parts              lab.Parts
 	Relay              lab.RelayVariant
 	Wallet             lab.WalletVariant
 	RequireAuth        bool
@@ -165,10 +166,11 @@ func startWithDeps(ctx context.Context, opts Options, d startDeps) (lab.Env, fun
 		Now:        d.now,
 		NewID:      d.newID,
 	})
-	portForward := !opts.DisablePortForward && opts.Profile != "" && opts.Profile != lab.ProfileNone
+	portForward := !opts.DisablePortForward && (len(opts.Parts) > 0 || (opts.Profile != "" && opts.Profile != lab.ProfileNone))
 	env, err := mgr.Up(ctx, lab.UpOptions{
 		RunID:         opts.RunID,
 		Profile:       opts.Profile,
+		Parts:         opts.Parts,
 		Relay:         opts.Relay,
 		Wallet:        opts.Wallet,
 		RequireAuth:   opts.RequireAuth,

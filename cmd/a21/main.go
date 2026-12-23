@@ -29,6 +29,8 @@ import (
 
 var errUsage = errors.New("usage")
 
+var partsUsage = "comma-separated parts instead of a profile, such as bitcoind,strfry (" + strings.Join(lab.Parts(lab.PartNames()).Components(), ", ") + ")"
+
 const usage = `usage: a21 <command> [flags]
 
 commands:
@@ -36,7 +38,7 @@ commands:
   kubeconfig  print the isolated area21 kubeconfig path
   doctor      check local k3d, kubectl, helm, and isolated cluster readiness
   versions    print pinned component image versions (supports --override)
-  up          create an isolated area21 namespace and optional profile (--profile core)
+  up          create an isolated area21 namespace and optional profile (--profile core) or parts (--parts bitcoind,strfry)
   down        delete an area21-managed Kubernetes namespace
   status      list active area21-managed Kubernetes namespaces
   verify      run cross-seam contract checks in an ephemeral namespace (supports --override)
@@ -368,6 +370,7 @@ func runUp(ctx context.Context, args []string, stdout, stderr io.Writer, d deps)
 	profileRaw := fs.String("profile", "none", "module profile (none, core, bitcoin, nostr, lightning, zaps, nwc)")
 	relayRaw := fs.String("relay", "strfry", "nostr relay variant (strfry, nostr-rs-relay, khatru)")
 	walletRaw := fs.String("wallet", "", "wallet service for profile nwc (default alby-hub)")
+	partsRaw := fs.String("parts", "", partsUsage)
 	requireAuth := fs.Bool("require-auth", false, "require NIP-42 AUTH on khatru relay")
 	persist := fs.Bool("persist", false, "mark namespace as persistent staging")
 	keepOnFailure := fs.Bool("keep-on-failure", false, "keep namespace if deployment fails")
@@ -381,15 +384,7 @@ func runUp(ctx context.Context, args []string, stdout, stderr io.Writer, d deps)
 		return err
 	}
 
-	profile, err := lab.ParseProfile(*profileRaw)
-	if err != nil {
-		return err
-	}
-	relay, err := lab.ParseRelayVariant(*relayRaw)
-	if err != nil {
-		return err
-	}
-	wallet, err := parseWallet(*walletRaw, profile)
+	chosen, err := chooseParts(fs, *profileRaw, *relayRaw, *walletRaw, *partsRaw)
 	if err != nil {
 		return err
 	}
@@ -409,9 +404,10 @@ func runUp(ctx context.Context, args []string, stdout, stderr io.Writer, d deps)
 	})
 	env, err := mgr.Up(ctx, lab.UpOptions{
 		RunID:         *runID,
-		Profile:       profile,
-		Relay:         relay,
-		Wallet:        wallet,
+		Profile:       chosen.profile,
+		Relay:         chosen.relay,
+		Wallet:        chosen.wallet,
+		Parts:         chosen.parts,
 		RequireAuth:   *requireAuth,
 		Persistent:    *persist,
 		KeepOnFailure: *keepOnFailure,
@@ -421,17 +417,21 @@ func runUp(ctx context.Context, args []string, stdout, stderr io.Writer, d deps)
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(stdout, "namespace=%s run_id=%s profile=%s relay=%s persistent=%t\n", env.Namespace, env.RunID, env.Profile, env.Relay, env.Persistent)
-	if env.Profile.HasBitcoind() {
+	if env.Profile == "" {
+		fmt.Fprintf(stdout, "namespace=%s run_id=%s parts=%s persistent=%t\n", env.Namespace, env.RunID, env.Parts, env.Persistent)
+	} else {
+		fmt.Fprintf(stdout, "namespace=%s run_id=%s profile=%s relay=%s persistent=%t\n", env.Namespace, env.RunID, env.Profile, env.Relay, env.Persistent)
+	}
+	if env.Parts.Has(lab.RoleChain) {
 		fmt.Fprintf(stdout, "bitcoind_rpc_user=%s bitcoind_rpc_pass=%s\n", env.Credentials.BitcoindRPCUser, env.Credentials.BitcoindRPCPass)
 		fmt.Fprintf(stdout, "port_forward_bitcoind=kubectl --kubeconfig %s -n %s port-forward svc/bitcoind :18443 :28332 :28333\n", env.Kubeconfig, env.Namespace)
 	}
-	if env.Profile.HasCLN() {
+	if env.Parts.Has(lab.RoleCLN) {
 		fmt.Fprintf(stdout, "cln_alice_pubkey=%s cln_alice_rune=%s\n", env.Credentials.CLNAlicePubKey, env.Credentials.CLNAliceRune)
 		fmt.Fprintf(stdout, "cln_bob_pubkey=%s cln_bob_rune=%s\n", env.Credentials.CLNBobPubKey, env.Credentials.CLNBobRune)
 		fmt.Fprintf(stdout, "port_forward_cln=kubectl --kubeconfig %s -n %s port-forward svc/cln-alice :7171\n", env.Kubeconfig, env.Namespace)
 	}
-	if env.Profile.HasLND() {
+	if env.Parts.Has(lab.RoleLND) {
 		fmt.Fprintf(stdout, "lnd_pubkey=%s\n", env.Credentials.LNDPubKey)
 		fmt.Fprintf(stdout, "lnd_macaroon_hex=kubectl --kubeconfig %s -n %s exec deploy/lnd -- cat /root/.lnd/data/chain/bitcoin/regtest/admin.macaroon | od -An -v -tx1 | tr -d ' \\n'\n", env.Kubeconfig, env.Namespace)
 		fmt.Fprintf(stdout, "lnd_tls_cert=kubectl --kubeconfig %s -n %s exec deploy/lnd -- cat /root/.lnd/tls.cert\n", env.Kubeconfig, env.Namespace)
@@ -441,19 +441,61 @@ func runUp(ctx context.Context, args []string, stdout, stderr io.Writer, d deps)
 		fmt.Fprintf(stdout, "relay_ingress=%s\n", env.Endpoints.NostrRelayIngress)
 		fmt.Fprintf(stdout, "port_forward_relay=kubectl --kubeconfig %s -n %s port-forward svc/nostr-relay :7777\n", env.Kubeconfig, env.Namespace)
 	}
-	if env.Profile.HasZap() {
+	if env.Parts.Has(lab.RoleZap) {
 		fmt.Fprintf(stdout, "zap_nostr_pubkey=%s zap_lnurlp_path=/.well-known/lnurlp/%s zap_relay=%s\n", env.Credentials.ZapNostrPubKey, lab.ZapUser, lab.RelayClusterURL)
 		fmt.Fprintf(stdout, "port_forward_zap=kubectl --kubeconfig %s -n %s port-forward svc/zap :8080\n", env.Kubeconfig, env.Namespace)
 	}
-	if env.Profile.HasWallet() {
+	if env.Parts.Has(lab.RoleWallet) {
 		fmt.Fprintf(stdout, "wallet=%s wallet_budget_sat=%d\n", env.Wallet, lab.WalletBudgetSat)
 		fmt.Fprintf(stdout, "wallet_payer_uri=%s\nwallet_reader_uri=%s\n", env.Credentials.WalletPayerURI, env.Credentials.WalletReaderURI)
 	}
 	return nil
 }
 
+type partChoice struct {
+	name     string
+	profile  lab.Profile
+	relay    lab.RelayVariant
+	wallet   lab.WalletVariant
+	parts    lab.Parts
+	deployed lab.Parts
+}
+
+func chooseParts(fs *flag.FlagSet, profileRaw, relayRaw, walletRaw, partsRaw string) (partChoice, error) {
+	if flagWasSet(fs, "parts") {
+		for _, name := range []string{"profile", "relay", "wallet"} {
+			if flagWasSet(fs, name) {
+				return partChoice{}, fmt.Errorf("%w: --parts already names every part; drop --%s", errUsage, name)
+			}
+		}
+		parts, err := lab.ParseParts(partsRaw)
+		if err != nil {
+			return partChoice{}, err
+		}
+		return partChoice{name: "--parts " + parts.String(), parts: parts, deployed: parts}, nil
+	}
+
+	profile, err := lab.ParseProfile(profileRaw)
+	if err != nil {
+		return partChoice{}, err
+	}
+	relay, err := lab.ParseRelayVariant(relayRaw)
+	if err != nil {
+		return partChoice{}, err
+	}
+	wallet, err := parseWallet(walletRaw, profile)
+	if err != nil {
+		return partChoice{}, err
+	}
+	deployed, err := profile.Parts(relay, wallet)
+	if err != nil {
+		return partChoice{}, err
+	}
+	return partChoice{name: "profile " + string(profile), profile: profile, relay: relay, wallet: wallet, deployed: deployed}, nil
+}
+
 func parseWallet(raw string, profile lab.Profile) (lab.WalletVariant, error) {
-	if !profile.HasWallet() {
+	if !profile.Has(lab.RoleWallet) {
 		if raw != "" {
 			return "", fmt.Errorf("%w: --wallet has no effect: profile %s deploys no wallet service", errUsage, profile)
 		}
@@ -538,6 +580,7 @@ func runVerify(ctx context.Context, args []string, stdout, stderr io.Writer, d d
 	profileRaw := fs.String("profile", "core", "module profile to verify (core, bitcoin, nostr, lightning, zaps, nwc)")
 	relayRaw := fs.String("relay", "strfry", "nostr relay variant (strfry, nostr-rs-relay, khatru)")
 	walletRaw := fs.String("wallet", "", "wallet service for profile nwc (default alby-hub)")
+	partsRaw := fs.String("parts", "", partsUsage)
 	requireAuth := fs.Bool("require-auth", false, "verify NIP-42 AUTH enforcement on khatru relay")
 	checkIngress := fs.Bool("check-ingress", true, "verify local k3d Traefik ingress routing on 127.0.0.1:21080")
 	keepOnFailure := fs.Bool("keep-on-failure", false, "keep namespace when a contract check fails")
@@ -554,20 +597,12 @@ func runVerify(ctx context.Context, args []string, stdout, stderr io.Writer, d d
 		return err
 	}
 
-	profile, err := lab.ParseProfile(*profileRaw)
+	chosen, err := chooseParts(fs, *profileRaw, *relayRaw, *walletRaw, *partsRaw)
 	if err != nil {
 		return err
 	}
-	if profile == lab.ProfileNone {
+	if len(chosen.deployed) == 0 {
 		return fmt.Errorf("%w: verify requires a profile with modules (core, bitcoin, nostr, lightning, zaps, nwc)", errUsage)
-	}
-	relay, err := lab.ParseRelayVariant(*relayRaw)
-	if err != nil {
-		return err
-	}
-	wallet, err := parseWallet(*walletRaw, profile)
-	if err != nil {
-		return err
 	}
 	kc, err := resolveKubeconfig(*kubeconfig)
 	if err != nil {
@@ -585,10 +620,10 @@ func runVerify(ctx context.Context, args []string, stdout, stderr io.Writer, d d
 		}
 	}
 
-	deployed := profile.Components(relay, wallet)
+	deployed := chosen.deployed.Components()
 	for name := range overrides {
 		if !slices.Contains(deployed, name) {
-			return fmt.Errorf("%w: --override %s has no effect: profile %s deploys only %s", errUsage, name, profile, strings.Join(deployed, ", "))
+			return fmt.Errorf("%w: --override %s has no effect: %s deploys only %s", errUsage, name, chosen.name, strings.Join(deployed, ", "))
 		}
 	}
 	target, err := metricsTargetFor(*metricsTarget, m, deployed)
@@ -610,9 +645,10 @@ func runVerify(ctx context.Context, args []string, stdout, stderr io.Writer, d d
 		NewID:      d.newID,
 	})
 	env, err := mgr.Up(ctx, lab.UpOptions{
-		Profile:       profile,
-		Relay:         relay,
-		Wallet:        wallet,
+		Profile:       chosen.profile,
+		Relay:         chosen.relay,
+		Wallet:        chosen.wallet,
+		Parts:         chosen.parts,
 		RequireAuth:   *requireAuth,
 		KeepOnFailure: *keepOnFailure,
 		PortForward:   true,
@@ -628,7 +664,13 @@ func runVerify(ctx context.Context, args []string, stdout, stderr io.Writer, d d
 			fmt.Fprintln(stderr, "a21: no component could be blamed; scorecard not updated")
 			return err
 		}
-		failed := verify.FailComponent(lab.Env{Profile: profile, Relay: relay, Wallet: wallet, Manifest: m}, verifyOpts, deployErr.Component, deployErr.Err)
+		wanted := lab.Env{
+			Parts:    chosen.deployed,
+			Relay:    lab.RelayVariant(chosen.deployed.Filling(lab.RoleRelay)),
+			Wallet:   lab.WalletVariant(chosen.deployed.Filling(lab.RoleWallet)),
+			Manifest: m,
+		}
+		failed := verify.FailComponent(wanted, verifyOpts, deployErr.Component, deployErr.Err)
 		printVerifyResults(stdout, failed)
 		fmt.Fprintf(stderr, "a21: %s did not come up; contracts not listed above did not run\n", deployErr.Component)
 		return errors.Join(err, publish(failed))

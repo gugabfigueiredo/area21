@@ -502,6 +502,11 @@ func TestRunVerify_MisleadingFlags(t *testing.T) {
 			expectedError: errors.New("usage: --wallet has no effect: profile nostr deploys no wallet service"),
 		},
 		{
+			name:          "profile that deploys nothing - should refuse",
+			args:          []string{"--profile", "none"},
+			expectedError: errors.New("usage: verify requires a profile with modules (core, bitcoin, nostr, lightning, zaps, nwc)"),
+		},
+		{
 			name:          "unknown wallet - should list the valid ones",
 			args:          []string{"--profile", "nwc", "--wallet", "lnbits"},
 			expectedError: errors.New(`unknown wallet variant: "lnbits" (valid: alby-hub)`),
@@ -515,6 +520,77 @@ func TestRunVerify_MisleadingFlags(t *testing.T) {
 			err := run(context.Background(), args, io.Discard, io.Discard, deps{labRun: runner})
 			require.EqualError(t, err, tc.expectedError.Error())
 			assert.Empty(t, runner.RunCalledWith)
+		})
+	}
+}
+
+func TestRunVerify_Parts(t *testing.T) {
+	kc := filepath.Join(t.TempDir(), "area21.yaml")
+	tt := []struct {
+		name          string
+		args          []string
+		expectedError string
+	}{
+		{name: "parts next to a profile - should refuse", args: []string{"--parts", "strfry", "--profile", "nostr"}, expectedError: "usage: --parts already names every part; drop --profile"},
+		{name: "parts next to a relay - should refuse", args: []string{"--parts", "strfry", "--relay", "strfry"}, expectedError: "usage: --parts already names every part; drop --relay"},
+		{name: "parts next to a wallet - should refuse", args: []string{"--parts", "strfry", "--wallet", "alby-hub"}, expectedError: "usage: --parts already names every part; drop --wallet"},
+		{name: "empty list - should refuse", args: []string{"--parts", ""}, expectedError: "invalid parts: the list is empty"},
+		{name: "something missing - should name it", args: []string{"--parts", "bitcoind,lnd"}, expectedError: "invalid parts: lnd needs cln"},
+		{name: "override of a part not listed - should refuse", args: []string{"--parts", "bitcoind,strfry", "--override", "lnd=v1"}, expectedError: "usage: --override lnd has no effect: --parts bitcoind,strfry deploys only bitcoind, strfry"},
+		{name: "required login without khatru - should refuse", args: []string{"--parts", "bitcoind,strfry", "--require-auth"}, expectedError: "invalid relay option: --require-auth needs khatru among the parts, got bitcoind,strfry"},
+	}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			runner := &labRunnerStub{}
+			err := run(context.Background(), append([]string{"verify", "--kubeconfig", kc}, tc.args...), io.Discard, io.Discard, deps{labRun: runner})
+			require.EqualError(t, err, tc.expectedError)
+			assert.Empty(t, runner.RunCalledWith)
+		})
+	}
+}
+
+func TestRunUp_Parts(t *testing.T) {
+	kc := filepath.Join(t.TempDir(), "area21.yaml")
+	runner := &labRunnerStub{}
+	var stdout bytes.Buffer
+	err := run(context.Background(), []string{"up", "--kubeconfig", kc, "--run-id", "demo1", "--parts", "KHATRU"}, &stdout, io.Discard, deps{labRun: runner})
+	require.NoError(t, err)
+	assert.Equal(t, "namespace=a21-demo1 run_id=demo1 parts=khatru persistent=false\n"+
+		"relay_ingress=ws://relay-demo1.localhost:21080\n"+
+		"port_forward_relay=kubectl --kubeconfig "+kc+" -n a21-demo1 port-forward svc/nostr-relay :7777\n", stdout.String())
+	assert.Contains(t, strings.Join(runner.RunCalledWith, "\n"), "variant=khatru")
+}
+
+func TestRunVerify_PartsFail(t *testing.T) {
+	kc := filepath.Join(t.TempDir(), "area21.yaml")
+	tt := []struct {
+		name           string
+		parts          string
+		expectedOutput []string
+	}{
+		{name: "chain fails next to a relay - should fail only what needs the chain", parts: "khatru,bitcoind", expectedOutput: []string{"rpc-and-mine", "zmq-endpoints"}},
+		{name: "relay fails - should name the relay in its rows", parts: "khatru", expectedOutput: []string{"nip11-info/khatru", "nip01-roundtrip/khatru"}},
+		{
+			name:  "chain fails under a wallet - should name the wallet and relay in its row",
+			parts: "bitcoind,cln,lnd,khatru,alby-hub",
+			expectedOutput: []string{
+				"rpc-and-mine", "zmq-endpoints", "sync-and-channel", "bolt11-payment", "rpc-and-sync", "cross-impl-payment", "nip47-pay-invoice/alby-hub/khatru",
+			},
+		},
+	}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			var stdout bytes.Buffer
+			err := run(context.Background(), []string{"verify", "--no-metrics", "--check-ingress=false", "--kubeconfig", kc, "--parts", tc.parts},
+				&stdout, io.Discard, deps{labRun: &failingHelmStub{err: errors.New("refused"), onHelm: func() {}}, newID: func() (string, error) { return "demo1", nil }})
+			require.ErrorContains(t, err, ": refused")
+			var output []string
+			for line := range strings.Lines(stdout.String()) {
+				if fields := strings.Fields(line); len(fields) > 2 && fields[0] == "[FAIL]" {
+					output = append(output, fields[2])
+				}
+			}
+			assert.Equal(t, tc.expectedOutput, output)
 		})
 	}
 }

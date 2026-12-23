@@ -28,12 +28,12 @@ func (e *DeployError) Error() string { return e.Err.Error() }
 // Unwrap returns the underlying failure.
 func (e *DeployError) Unwrap() error { return e.Err }
 
-func (m *Manager) deployProfile(ctx context.Context, kc, ns, runID string, opts UpOptions) (Credentials, error) {
-	if opts.Profile == "" || opts.Profile == ProfileNone {
+func (m *Manager) deployParts(ctx context.Context, kc, ns, runID string, opts UpOptions) (Credentials, error) {
+	if len(opts.Parts) == 0 {
 		return Credentials{}, nil
 	}
 	if opts.ChartsFS == nil {
-		return Credentials{}, fmt.Errorf("deploy profile %s: charts filesystem is required", opts.Profile)
+		return Credentials{}, fmt.Errorf("deploy %s: charts filesystem is required", opts.Parts)
 	}
 
 	chartRoot, cleanupCharts, err := extractCharts(opts.ChartsFS)
@@ -48,7 +48,7 @@ func (m *Manager) deployProfile(ctx context.Context, kc, ns, runID string, opts 
 	}
 
 	var bitcoind podInstance
-	if opts.Profile.HasBitcoind() {
+	if opts.Parts.Has(RoleChain) {
 		if err := m.installBitcoind(ctx, kc, ns, chartRoot, opts.Manifest); err != nil {
 			return Credentials{}, m.deployFailure(ctx, kc, ns, bitcoind, "bitcoind", err)
 		}
@@ -58,7 +58,7 @@ func (m *Manager) deployProfile(ctx context.Context, kc, ns, runID string, opts 
 		bitcoind = m.runningInstance(ctx, kc, ns, "bitcoind")
 	}
 
-	if opts.Profile.HasCLN() {
+	if opts.Parts.Has(RoleCLN) {
 		if err := m.installCLNPair(ctx, kc, ns, chartRoot, opts.Manifest); err != nil {
 			return Credentials{}, m.deployFailure(ctx, kc, ns, bitcoind, "cln", err)
 		}
@@ -72,7 +72,7 @@ func (m *Manager) deployProfile(ctx context.Context, kc, ns, runID string, opts 
 		creds.CLNBobPubKey = clnCreds.CLNBobPubKey
 	}
 
-	if opts.Profile.HasLND() {
+	if opts.Parts.Has(RoleLND) {
 		if err := m.installLND(ctx, kc, ns, chartRoot, opts.Manifest); err != nil {
 			return Credentials{}, m.deployFailure(ctx, kc, ns, bitcoind, "lnd", err)
 		}
@@ -81,13 +81,13 @@ func (m *Manager) deployProfile(ctx context.Context, kc, ns, runID string, opts 
 		}
 	}
 
-	if opts.Profile.HasRelay() {
+	if opts.Parts.Has(RoleRelay) {
 		if err := m.installRelay(ctx, kc, ns, runID, chartRoot, opts.Relay, opts.RequireAuth, opts.Manifest); err != nil {
 			return Credentials{}, m.deployFailure(ctx, kc, ns, bitcoind, string(opts.Relay), err)
 		}
 	}
 
-	if opts.Profile.HasZap() {
+	if opts.Parts.Has(RoleZap) {
 		if err := m.createZapSecret(ctx, kc, ns, &creds); err != nil {
 			return Credentials{}, m.deployFailure(ctx, kc, ns, bitcoind, lndNode, err)
 		}
@@ -96,7 +96,7 @@ func (m *Manager) deployProfile(ctx context.Context, kc, ns, runID string, opts 
 		}
 	}
 
-	if opts.Profile.HasWallet() {
+	if opts.Parts.Has(RoleWallet) {
 		t := walletTarget{kc: kc, ns: ns, chartRoot: chartRoot, manifest: opts.Manifest}
 		if err := m.deployWallet(ctx, opts.Wallet, t, &creds); err != nil {
 			return Credentials{}, m.deployFailure(ctx, kc, ns, bitcoind, string(opts.Wallet), err)

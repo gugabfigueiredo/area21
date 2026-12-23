@@ -30,7 +30,7 @@ func TestManager_DeployWallet(t *testing.T) {
 	}}
 	replies := maps.Clone(lightningReplies)
 	replies[bakeWalletMacaroon] = "0304\n"
-	opts := UpOptions{Profile: ProfileNWC, Relay: RelayStrfry, Wallet: WalletAlbyHub, Manifest: manifest, ChartsFS: fstest.MapFS{}}
+	opts := UpOptions{Parts: Parts{"bitcoind", "cln", "lnd", "strfry", "alby-hub"}, Relay: RelayStrfry, Wallet: WalletAlbyHub, Manifest: manifest, ChartsFS: fstest.MapFS{}}
 	deploy := func(runner *execRunnerStub, hub *hubStub, opts UpOptions, reachErr error) (Credentials, bool, error) {
 		srv := httptest.NewServer(hub)
 		defer srv.Close()
@@ -40,7 +40,7 @@ func TestManager_DeployWallet(t *testing.T) {
 			assert.Equal(t, []any{"a21-demo", "alby-hub", 8080}, []any{ns, svc, port})
 			return srv.URL, func() { closed = true }, reachErr
 		}
-		creds, err := m.deployProfile(context.Background(), "/tmp/kc.yaml", "a21-demo", "demo", opts)
+		creds, err := m.deployParts(context.Background(), "/tmp/kc.yaml", "a21-demo", "demo", opts)
 		return creds, closed, err
 	}
 
@@ -114,7 +114,7 @@ func TestManager_DeployWallet(t *testing.T) {
 	}
 	for _, tc := range tt {
 		t.Run(tc.name, func(t *testing.T) {
-			if tc.opts.Profile == "" {
+			if tc.opts.Parts == nil {
 				tc.opts = opts
 			}
 			if tc.replies == nil {
