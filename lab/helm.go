@@ -17,9 +17,11 @@ import (
 
 const probeTimeout = 20 * time.Second
 
-// DeployError names the component, or the seam between two components, whose installation or bootstrap failed.
+// DeployError names the component, or the seam between two components, whose installation or bootstrap failed,
+// and the images the lab was using.
 type DeployError struct {
 	Component string
+	Manifest  versions.Manifest
 	Err       error
 }
 
@@ -82,7 +84,7 @@ func (m *Manager) deployParts(ctx context.Context, kc, ns, runID string, opts Up
 	}
 
 	if opts.Parts.Has(RoleRelay) {
-		if err := m.installRelay(ctx, kc, ns, runID, chartRoot, opts.Relay, opts.RequireAuth, opts.Manifest); err != nil {
+		if err := m.installRelay(ctx, kc, ns, runID, chartRoot, opts); err != nil {
 			return Credentials{}, m.deployFailure(ctx, kc, ns, bitcoind, string(opts.Relay), err)
 		}
 	}
@@ -233,21 +235,34 @@ func (m *Manager) installCLN(ctx context.Context, kc, ns, chartRoot, nodeName, a
 	return nil
 }
 
-func (m *Manager) installRelay(ctx context.Context, kc, ns, runID, chartRoot string, variant RelayVariant, requireAuth bool, manifest versions.Manifest) error {
-	compKey := string(variant)
-	comp, ok := manifest.Components[compKey]
+func (m *Manager) installRelay(ctx context.Context, kc, ns, runID, chartRoot string, opts UpOptions) error {
+	compKey := string(opts.Relay)
+	comp, ok := opts.Manifest.Components[compKey]
 	if !ok {
 		return fmt.Errorf("install nostr-relay: component %q missing from manifest", compKey)
 	}
 	args := m.helmArgs(kc, ns, "nostr-relay", filepath.Join(chartRoot, "charts", "nostr-relay"),
-		"--set-string", "variant="+string(variant),
+		"--set-string", "variant="+string(opts.Relay),
 		"--set-string", "runID="+runID,
 		"--set-string", "image.repository="+comp.Repository,
 		"--set-string", "image.tag="+comp.Tag,
 		"--set-string", "image.digest="+comp.Digest,
-		"--set", "khatru.requireAuth="+strconv.FormatBool(requireAuth),
+		"--set", "khatru.requireAuth="+strconv.FormatBool(opts.RequireAuth),
 	)
-	if err := m.installRelease(ctx, kc, ns, "nostr-relay", args); err != nil {
+	for _, part := range opts.Parts.Outside() {
+		values, err := part.chartValues()
+		if err != nil {
+			return fmt.Errorf("encode chart values of %s: %w", part.Name, err)
+		}
+		args = append(args, "--set-string", "image.pullPolicy=Never", "--set-json", "outside="+string(values))
+	}
+	err := m.installRelease(ctx, kc, ns, "nostr-relay", args)
+	for _, part := range opts.Parts.Outside() {
+		if err != nil && !errors.Is(err, ErrLabFault) && m.runsUnready(ctx, kc, ns, "nostr-relay") {
+			err = fmt.Errorf("%s runs, but never answered on %s: %w", part.Name, part.readiness(), err)
+		}
+	}
+	if err != nil {
 		return fmt.Errorf("helm install nostr-relay: %w", err)
 	}
 	return nil

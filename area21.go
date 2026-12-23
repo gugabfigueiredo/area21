@@ -30,7 +30,7 @@ type Options struct {
 	Context            string
 	RunID              string
 	Profile            lab.Profile
-	Parts              lab.Parts
+	Parts              []string
 	Relay              lab.RelayVariant
 	Wallet             lab.WalletVariant
 	RequireAuth        bool
@@ -152,6 +152,13 @@ func startWithDeps(ctx context.Context, opts Options, d startDeps) (lab.Env, fun
 		}
 	}
 
+	var parts lab.Parts
+	if opts.Parts != nil {
+		if parts, err = lab.NewParts(opts.Parts...); err != nil {
+			return lab.Env{}, nil, fmt.Errorf("area21: %w", err)
+		}
+	}
+
 	kc := opts.Kubeconfig
 	if kc == "" {
 		kc, err = lab.DefaultKubeconfig()
@@ -166,11 +173,11 @@ func startWithDeps(ctx context.Context, opts Options, d startDeps) (lab.Env, fun
 		Now:        d.now,
 		NewID:      d.newID,
 	})
-	portForward := !opts.DisablePortForward && (len(opts.Parts) > 0 || (opts.Profile != "" && opts.Profile != lab.ProfileNone))
+	portForward := !opts.DisablePortForward && (len(parts) > 0 || (opts.Profile != "" && opts.Profile != lab.ProfileNone))
 	env, err := mgr.Up(ctx, lab.UpOptions{
 		RunID:         opts.RunID,
 		Profile:       opts.Profile,
-		Parts:         opts.Parts,
+		Parts:         parts,
 		Relay:         opts.Relay,
 		Wallet:        opts.Wallet,
 		RequireAuth:   opts.RequireAuth,

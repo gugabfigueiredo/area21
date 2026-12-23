@@ -30,7 +30,7 @@ func TestManager_DeployWallet(t *testing.T) {
 	}}
 	replies := maps.Clone(lightningReplies)
 	replies[bakeWalletMacaroon] = "0304\n"
-	opts := UpOptions{Parts: Parts{"bitcoind", "cln", "lnd", "strfry", "alby-hub"}, Relay: RelayStrfry, Wallet: WalletAlbyHub, Manifest: manifest, ChartsFS: fstest.MapFS{}}
+	opts := UpOptions{Parts: mustParts("bitcoind", "cln", "lnd", "strfry", "alby-hub"), Relay: RelayStrfry, Wallet: WalletAlbyHub, Manifest: manifest, ChartsFS: fstest.MapFS{}}
 	deploy := func(runner *execRunnerStub, hub *hubStub, opts UpOptions, reachErr error) (Credentials, bool, error) {
 		srv := httptest.NewServer(hub)
 		defer srv.Close()

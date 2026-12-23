@@ -108,8 +108,8 @@ func TestStartWithDeps_Parts(t *testing.T) {
 		opts             Options
 		expectedEndpoint string
 	}{
-		{name: "parts - should deploy them and forward their ports", opts: Options{Parts: lab.Parts{"khatru"}}, expectedEndpoint: "ws://127.0.0.1:4242"},
-		{name: "port-forwards turned off - should only deploy them", opts: Options{Parts: lab.Parts{"khatru"}, DisablePortForward: true}},
+		{name: "parts - should deploy them and forward their ports", opts: Options{Parts: []string{"khatru"}}, expectedEndpoint: "ws://127.0.0.1:4242"},
+		{name: "port-forwards turned off - should only deploy them", opts: Options{Parts: []string{"khatru"}, DisablePortForward: true}},
 	}
 	for _, tc := range tt {
 		t.Run(tc.name, func(t *testing.T) {
@@ -117,9 +117,33 @@ func TestStartWithDeps_Parts(t *testing.T) {
 			env, _, err := startWithDeps(context.Background(), tc.opts, startDeps{runner: &runnerStub{}})
 			require.NoError(t, err)
 			defer env.Close()
-			assert.Equal(t, lab.Parts{"khatru"}, env.Parts)
+			assert.Equal(t, "khatru", env.Parts.String())
 			assert.Equal(t, lab.RelayKhatru, env.Relay)
 			assert.Equal(t, tc.expectedEndpoint, env.Endpoints.NostrRelayWS)
+		})
+	}
+}
+
+func TestStartWithDeps_RefusedParts(t *testing.T) {
+	tt := []struct {
+		name          string
+		opts          Options
+		expectedError string
+	}{
+		{name: "empty list - should refuse instead of giving an empty lab", opts: Options{Parts: []string{}}, expectedError: "area21: invalid parts: the list is empty"},
+		{name: "parts next to a profile - should refuse", opts: Options{Profile: lab.ProfileCore, Parts: []string{"strfry"}}, expectedError: "area21: invalid parts: a list of parts replaces the profile, relay and wallet"},
+		{name: "parts next to a relay - should refuse", opts: Options{Relay: lab.RelayKhatru, Parts: []string{"strfry"}}, expectedError: "area21: invalid parts: a list of parts replaces the profile, relay and wallet"},
+		{name: "something missing - should name it", opts: Options{Parts: []string{"cln"}}, expectedError: "area21: invalid parts: cln needs bitcoind"},
+	}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.opts.Kubeconfig = "/tmp/area21-test-kc.yaml"
+			runner := &runnerStub{}
+			env, teardown, err := startWithDeps(context.Background(), tc.opts, startDeps{runner: runner})
+			require.EqualError(t, err, tc.expectedError)
+			assert.Equal(t, lab.Env{}, env)
+			assert.Nil(t, teardown)
+			assert.Empty(t, runner.RunCalledWith)
 		})
 	}
 }

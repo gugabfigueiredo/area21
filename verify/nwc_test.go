@@ -164,7 +164,7 @@ func TestFailComponent_NWC(t *testing.T) {
 	for _, tc := range tt {
 		t.Run(tc.name, func(t *testing.T) {
 			var output []string
-			for _, r := range FailComponent(lab.Env{Parts: lab.Parts{"bitcoind", "cln", "lnd", "khatru", "alby-hub"}, Relay: lab.RelayKhatru, Wallet: lab.WalletAlbyHub}, Options{}, tc.component, errors.New("boom")) {
+			for _, r := range FailComponent(lab.Env{Parts: mustParts("bitcoind", "cln", "lnd", "khatru", "alby-hub"), Relay: lab.RelayKhatru, Wallet: lab.WalletAlbyHub}, Options{}, tc.component, errors.New("boom")) {
 				output = append(output, r.Seam+" "+r.Check+" "+r.Variant)
 			}
 			assert.Equal(t, tc.expectedOutput, output)

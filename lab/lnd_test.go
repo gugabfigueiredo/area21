@@ -142,7 +142,7 @@ func TestManager_DeployLightning(t *testing.T) {
 		"lnd":      {Repository: "lightninglabs/lnd", Tag: "v0.18.5-beta"},
 	}}
 	output, err := NewManager(runner, Options{}).deployParts(context.Background(), "/tmp/kc.yaml", "a21-demo", "demo",
-		UpOptions{Parts: Parts{"bitcoind", "cln", "lnd"}, Manifest: manifest, ChartsFS: fstest.MapFS{}})
+		UpOptions{Parts: mustParts("bitcoind", "cln", "lnd"), Manifest: manifest, ChartsFS: fstest.MapFS{}})
 	require.NoError(t, err)
 	assert.Equal(t, Credentials{
 		BitcoindRPCUser: DefaultBitcoindUser, BitcoindRPCPass: DefaultBitcoindPass,
@@ -161,7 +161,7 @@ func TestManager_DeployLightning(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			failing := &execRunnerStub{replies: runner.replies, failOn: tc.failOn}
 			output, err := NewManager(failing, Options{}).deployParts(context.Background(), "/tmp/kc.yaml", "a21-demo", "demo",
-				UpOptions{Parts: Parts{"bitcoind", "cln", "lnd"}, Manifest: manifest, ChartsFS: fstest.MapFS{}})
+				UpOptions{Parts: mustParts("bitcoind", "cln", "lnd"), Manifest: manifest, ChartsFS: fstest.MapFS{}})
 			var deployErr *DeployError
 			require.ErrorAs(t, err, &deployErr)
 			assert.Equal(t, tc.expectedBlame, deployErr.Component)

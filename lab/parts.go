@@ -3,12 +3,16 @@ package lab
 import (
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 )
 
-// Part names one thing a lab can deploy; it is also the name of its component in versions.yaml.
-type Part string
+// Part is one thing a lab can deploy. Its name is also its component in versions.yaml and on the scorecard.
+type Part struct {
+	Name    string
+	Role    Role
+	Needs   []Role
+	Outside *OutsidePart
+}
 
 // Role is what a part does in a lab. At most one part fills each role.
 type Role string
@@ -22,27 +26,23 @@ const (
 	RoleWallet Role = "wallet"
 )
 
+var deployOrder = []Role{RoleChain, RoleCLN, RoleLND, RoleRelay, RoleZap, RoleWallet}
+
 // ErrInvalidParts reports a list of parts that cannot form a lab.
 var ErrInvalidParts = errors.New("invalid parts")
 
-type partSpec struct {
-	name  Part
-	role  Role
-	needs []Role
-}
-
-func partSpecs() []partSpec {
-	specs := []partSpec{
-		{name: "bitcoind", role: RoleChain},
-		{name: "cln", role: RoleCLN, needs: []Role{RoleChain}},
-		{name: lndNode, role: RoleLND, needs: []Role{RoleChain, RoleCLN}},
+func partSpecs() []Part {
+	specs := []Part{
+		{Name: "bitcoind", Role: RoleChain},
+		{Name: "cln", Role: RoleCLN, Needs: []Role{RoleChain}},
+		{Name: lndNode, Role: RoleLND, Needs: []Role{RoleChain, RoleCLN}},
 	}
 	for _, relay := range relayVariants {
-		specs = append(specs, partSpec{name: Part(relay), role: RoleRelay})
+		specs = append(specs, Part{Name: string(relay), Role: RoleRelay})
 	}
-	specs = append(specs, partSpec{name: zapNode, role: RoleZap, needs: []Role{RoleLND, RoleRelay}})
+	specs = append(specs, Part{Name: zapNode, Role: RoleZap, Needs: []Role{RoleLND, RoleRelay}})
 	for _, wallet := range WalletVariants() {
-		specs = append(specs, partSpec{name: Part(wallet), role: RoleWallet, needs: []Role{RoleLND, RoleRelay}})
+		specs = append(specs, Part{Name: string(wallet), Role: RoleWallet, Needs: []Role{RoleLND, RoleRelay}})
 	}
 	return specs
 }
@@ -51,37 +51,37 @@ func partSpecs() []partSpec {
 type Parts []Part
 
 // NewParts checks that names can form a lab and puts them in the order they are deployed.
-func NewParts(names ...Part) (Parts, error) {
+// A name is a part area21 ships, image:<image>, build:<folder> or the path of a part file.
+func NewParts(names ...string) (Parts, error) {
 	if len(names) == 0 {
 		return nil, fmt.Errorf("%w: the list is empty", ErrInvalidParts)
 	}
-	specs := partSpecs()
 	filled := make(map[Role]Part, len(names))
 	for _, name := range names {
-		i := slices.IndexFunc(specs, func(s partSpec) bool { return s.name == name })
-		if i < 0 {
-			return nil, fmt.Errorf("%w: unknown part %q (valid: %s)", ErrInvalidParts, name, joinParts(PartNames()))
+		part, err := findPart(name)
+		if err != nil {
+			return nil, err
 		}
-		role := specs[i].role
-		if other, taken := filled[role]; taken {
-			if other == name {
-				return nil, fmt.Errorf("%w: %s is listed twice", ErrInvalidParts, name)
+		if other, taken := filled[part.Role]; taken {
+			if other.Name == part.Name {
+				return nil, fmt.Errorf("%w: %s is listed twice", ErrInvalidParts, part.Name)
 			}
-			return nil, fmt.Errorf("%w: %s and %s both fill the %s role", ErrInvalidParts, other, name, role)
+			return nil, fmt.Errorf("%w: %s and %s both fill the %s role", ErrInvalidParts, other.Name, part.Name, part.Role)
 		}
-		filled[role] = name
+		filled[part.Role] = part
 	}
 
 	var parts Parts
 	var missing []string
-	for _, spec := range specs {
-		if filled[spec.role] != spec.name {
+	for _, role := range deployOrder {
+		part, ok := filled[role]
+		if !ok {
 			continue
 		}
-		parts = append(parts, spec.name)
-		for _, need := range spec.needs {
+		parts = append(parts, part)
+		for _, need := range part.Needs {
 			if _, ok := filled[need]; !ok {
-				missing = append(missing, fmt.Sprintf("%s needs %s", spec.name, describeRole(specs, need)))
+				missing = append(missing, fmt.Sprintf("%s needs %s", part.Name, describeRole(need)))
 			}
 		}
 	}
@@ -91,33 +91,42 @@ func NewParts(names ...Part) (Parts, error) {
 	return parts, nil
 }
 
-// ParseParts reads a comma-separated list of part names.
+func findPart(raw string) (Part, error) {
+	raw = strings.TrimSpace(raw)
+	if isOutsideReference(raw) {
+		outside, err := parseOutsidePart(raw)
+		if err != nil {
+			return Part{}, err
+		}
+		return Part{Name: outside.Name, Role: outside.Role, Outside: &outside}, nil
+	}
+	name := strings.ToLower(raw)
+	for _, spec := range partSpecs() {
+		if spec.Name == name {
+			return spec, nil
+		}
+	}
+	return Part{}, fmt.Errorf("%w: unknown part %q (valid: %s, %s)", ErrInvalidParts, raw, strings.Join(PartNames(), ", "), referenceForms)
+}
+
+// ParseParts reads a comma-separated list of parts, each as NewParts takes it.
 func ParseParts(raw string) (Parts, error) {
 	if strings.TrimSpace(raw) == "" {
 		return NewParts()
 	}
-	var names []Part
-	for name := range strings.SplitSeq(raw, ",") {
-		names = append(names, Part(strings.ToLower(strings.TrimSpace(name))))
-	}
-	return NewParts(names...)
+	return NewParts(strings.Split(raw, ",")...)
 }
 
-// PartNames lists every part a lab can deploy.
-func PartNames() []Part {
-	specs := partSpecs()
-	names := make([]Part, 0, len(specs))
-	for _, spec := range specs {
-		names = append(names, spec.name)
-	}
-	return names
+// PartNames lists every part area21 ships.
+func PartNames() []string {
+	return Parts(partSpecs()).Components()
 }
 
-// Filling returns the part that fills role, or "" when none does.
-func (p Parts) Filling(role Role) Part {
-	for _, spec := range partSpecs() {
-		if spec.role == role && slices.Contains(p, spec.name) {
-			return spec.name
+// Filling returns the name of the part that fills role, or "" when none does.
+func (p Parts) Filling(role Role) string {
+	for _, part := range p {
+		if part.Role == role {
+			return part.Name
 		}
 	}
 	return ""
@@ -128,11 +137,22 @@ func (p Parts) Has(role Role) bool {
 	return p.Filling(role) != ""
 }
 
-// Components lists the names of the parts as they appear in versions.yaml.
+// Outside lists the parts that area21 does not ship.
+func (p Parts) Outside() []OutsidePart {
+	var out []OutsidePart
+	for _, part := range p {
+		if part.Outside != nil {
+			out = append(out, *part.Outside)
+		}
+	}
+	return out
+}
+
+// Components lists the names of the parts.
 func (p Parts) Components() []string {
 	var out []string
-	for _, name := range p {
-		out = append(out, string(name))
+	for _, part := range p {
+		out = append(out, part.Name)
 	}
 	return out
 }
@@ -141,19 +161,15 @@ func (p Parts) String() string {
 	return strings.Join(p.Components(), ",")
 }
 
-func describeRole(specs []partSpec, role Role) string {
-	var fits []Part
-	for _, spec := range specs {
-		if spec.role == role {
-			fits = append(fits, spec.name)
+func describeRole(role Role) string {
+	var fits []string
+	for _, spec := range partSpecs() {
+		if spec.Role == role {
+			fits = append(fits, spec.Name)
 		}
 	}
 	if len(fits) == 1 {
-		return string(fits[0])
+		return fits[0]
 	}
-	return fmt.Sprintf("a %s (%s)", role, joinParts(fits))
-}
-
-func joinParts(names []Part) string {
-	return strings.Join(Parts(names).Components(), ", ")
+	return fmt.Sprintf("a %s (%s)", role, strings.Join(fits, ", "))
 }

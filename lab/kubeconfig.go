@@ -119,6 +119,25 @@ func KubeconfigOwnedByCluster(path, clusterName string) (bool, error) {
 	return true, nil
 }
 
+func localClusterName(path, context string) (string, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", fmt.Errorf("read kubeconfig: %w", err)
+	}
+	var cfg kubeconfigDoc
+	if err := yaml.Unmarshal(data, &cfg); err != nil {
+		return "", fmt.Errorf("decode kubeconfig %s: %w", path, err)
+	}
+	if context == "" {
+		context = cfg.CurrentContext
+	}
+	name, isK3d := strings.CutPrefix(context, "k3d-")
+	if !isK3d || ValidateClusterName(name) != nil {
+		return "", fmt.Errorf("a part of your own needs a local k3d cluster, and context %q is not one", context)
+	}
+	return name, nil
+}
+
 type kubeconfigDoc struct {
 	CurrentContext string `yaml:"current-context"`
 	Clusters       []struct {

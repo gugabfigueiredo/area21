@@ -324,7 +324,7 @@ func TestManager_DeployCore_Blame(t *testing.T) {
 				}
 			}
 			output, err := NewManager(runner, Options{}).deployParts(context.Background(), "/tmp/kc.yaml", "a21-demo", "demo",
-				UpOptions{Parts: Parts{"bitcoind", "cln", "strfry"}, Relay: RelayStrfry, Manifest: manifest, ChartsFS: fstest.MapFS{}})
+				UpOptions{Parts: mustParts("bitcoind", "cln", "strfry"), Relay: RelayStrfry, Manifest: manifest, ChartsFS: fstest.MapFS{}})
 			var deployErr *DeployError
 			require.ErrorAs(t, err, &deployErr)
 			assert.Equal(t, tc.expectedBlame, deployErr.Component)

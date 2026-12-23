@@ -183,6 +183,10 @@ func (m *Manager) Up(ctx context.Context, opts UpOptions) (Env, error) {
 		return Env{}, fmt.Errorf("%w: %q is reserved for the observability stack", ErrInvalidRunID, runID)
 	}
 
+	if opts, err = m.prepareOutsideParts(ctx, kc, opts); err != nil {
+		return Env{}, err
+	}
+
 	ns := NamespacePrefix + runID
 	manifest, err := namespaceManifest(ns, runID, !opts.Persistent)
 	if err != nil {
@@ -194,6 +198,10 @@ func (m *Manager) Up(ctx context.Context, opts UpOptions) (Env, error) {
 
 	creds, err := m.deployParts(ctx, kc, ns, runID, opts)
 	if err != nil {
+		var deployErr *DeployError
+		if errors.As(err, &deployErr) {
+			deployErr.Manifest = opts.Manifest
+		}
 		return Env{}, m.handlePartialUpFailure(ctx, kc, ns, opts.KeepOnFailure, err)
 	}
 
@@ -230,12 +238,9 @@ func resolveParts(opts UpOptions) (UpOptions, error) {
 		if opts.Profile != "" || opts.Relay != "" || opts.Wallet != "" {
 			return UpOptions{}, fmt.Errorf("%w: a list of parts replaces the profile, relay and wallet", ErrInvalidParts)
 		}
-		if opts.Parts, err = NewParts(opts.Parts...); err != nil {
-			return UpOptions{}, err
-		}
 		opts.Relay = RelayVariant(opts.Parts.Filling(RoleRelay))
 		opts.Wallet = WalletVariant(opts.Parts.Filling(RoleWallet))
-		if opts.RequireAuth && opts.Relay != RelayKhatru {
+		if opts.RequireAuth && !canRequireAuth(opts) {
 			return UpOptions{}, fmt.Errorf("%w: --require-auth needs khatru among the parts, got %s", ErrInvalidRelayOption, opts.Parts)
 		}
 		return opts, checkRequireAuth(opts, "parts "+opts.Parts.String())
@@ -255,14 +260,21 @@ func resolveParts(opts UpOptions) (UpOptions, error) {
 	if opts.Parts, err = opts.Profile.Parts(opts.Relay, opts.Wallet); err != nil {
 		return UpOptions{}, err
 	}
+	if relay := opts.Parts.Filling(RoleRelay); relay != "" {
+		opts.Relay = RelayVariant(relay)
+	}
 	return opts, checkRequireAuth(opts, "profile "+string(opts.Profile))
+}
+
+func canRequireAuth(opts UpOptions) bool {
+	return opts.Relay == RelayKhatru || len(opts.Parts.Outside()) > 0
 }
 
 func checkRequireAuth(opts UpOptions, chosen string) error {
 	if !opts.RequireAuth {
 		return nil
 	}
-	if opts.Relay != RelayKhatru {
+	if !canRequireAuth(opts) {
 		return fmt.Errorf("%w: --require-auth is only supported with --relay khatru, got %q", ErrInvalidRelayOption, opts.Relay)
 	}
 	if opts.Parts.Has(RoleZap) || opts.Parts.Has(RoleWallet) {

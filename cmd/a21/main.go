@@ -29,7 +29,9 @@ import (
 
 var errUsage = errors.New("usage")
 
-var partsUsage = "comma-separated parts instead of a profile, such as bitcoind,strfry (" + strings.Join(lab.Parts(lab.PartNames()).Components(), ", ") + ")"
+var partsUsage = "comma-separated parts instead of a profile, such as bitcoind,strfry (" + strings.Join(lab.PartNames(), ", ") + ", or your own as in --relay)"
+
+const relayUsage = "nostr relay: strfry, nostr-rs-relay, khatru, or your own as image:<image>, build:<folder> or a part file such as ./my-relay.yaml"
 
 const usage = `usage: a21 <command> [flags]
 
@@ -368,10 +370,10 @@ func runUp(ctx context.Context, args []string, stdout, stderr io.Writer, d deps)
 	kubeCtx := fs.String("context", "", "kubernetes context")
 	runID := fs.String("run-id", "", "explicit run id (defaults to random)")
 	profileRaw := fs.String("profile", "none", "module profile (none, core, bitcoin, nostr, lightning, zaps, nwc)")
-	relayRaw := fs.String("relay", "strfry", "nostr relay variant (strfry, nostr-rs-relay, khatru)")
+	relayRaw := fs.String("relay", "strfry", relayUsage)
 	walletRaw := fs.String("wallet", "", "wallet service for profile nwc (default alby-hub)")
 	partsRaw := fs.String("parts", "", partsUsage)
-	requireAuth := fs.Bool("require-auth", false, "require NIP-42 AUTH on khatru relay")
+	requireAuth := fs.Bool("require-auth", false, "require NIP-42 login: khatru, or your own relay when its settings demand it")
 	persist := fs.Bool("persist", false, "mark namespace as persistent staging")
 	keepOnFailure := fs.Bool("keep-on-failure", false, "keep namespace if deployment fails")
 	file := fs.String("file", "", "path to versions.yaml (defaults to embedded manifest)")
@@ -402,6 +404,7 @@ func runUp(ctx context.Context, args []string, stdout, stderr io.Writer, d deps)
 		Context:    *kubeCtx,
 		NewID:      d.newID,
 	})
+	announceOutside(stderr, chosen.deployed)
 	env, err := mgr.Up(ctx, lab.UpOptions{
 		RunID:         *runID,
 		Profile:       chosen.profile,
@@ -494,6 +497,20 @@ func chooseParts(fs *flag.FlagSet, profileRaw, relayRaw, walletRaw, partsRaw str
 	return partChoice{name: "profile " + string(profile), profile: profile, relay: relay, wallet: wallet, deployed: deployed}, nil
 }
 
+func announceOutside(stderr io.Writer, parts lab.Parts) {
+	for _, part := range parts.Outside() {
+		fmt.Fprintf(stderr, "a21: preparing %s from %s; a first build or pull can take minutes\n", part.Name, part.Source())
+	}
+}
+
+func outsideNames(parts lab.Parts) []string {
+	var names []string
+	for _, part := range parts.Outside() {
+		names = append(names, part.Name)
+	}
+	return names
+}
+
 func parseWallet(raw string, profile lab.Profile) (lab.WalletVariant, error) {
 	if !profile.Has(lab.RoleWallet) {
 		if raw != "" {
@@ -578,7 +595,7 @@ func runVerify(ctx context.Context, args []string, stdout, stderr io.Writer, d d
 	kubeconfig := fs.String("kubeconfig", "", "path to isolated kubeconfig")
 	kubeCtx := fs.String("context", "", "kubernetes context")
 	profileRaw := fs.String("profile", "core", "module profile to verify (core, bitcoin, nostr, lightning, zaps, nwc)")
-	relayRaw := fs.String("relay", "strfry", "nostr relay variant (strfry, nostr-rs-relay, khatru)")
+	relayRaw := fs.String("relay", "strfry", relayUsage)
 	walletRaw := fs.String("wallet", "", "wallet service for profile nwc (default alby-hub)")
 	partsRaw := fs.String("parts", "", partsUsage)
 	requireAuth := fs.Bool("require-auth", false, "verify NIP-42 AUTH enforcement on khatru relay")
@@ -597,12 +614,12 @@ func runVerify(ctx context.Context, args []string, stdout, stderr io.Writer, d d
 		return err
 	}
 
+	if profile, err := lab.ParseProfile(*profileRaw); err == nil && profile == lab.ProfileNone && !flagWasSet(fs, "parts") {
+		return fmt.Errorf("%w: verify requires a profile with modules (core, bitcoin, nostr, lightning, zaps, nwc)", errUsage)
+	}
 	chosen, err := chooseParts(fs, *profileRaw, *relayRaw, *walletRaw, *partsRaw)
 	if err != nil {
 		return err
-	}
-	if len(chosen.deployed) == 0 {
-		return fmt.Errorf("%w: verify requires a profile with modules (core, bitcoin, nostr, lightning, zaps, nwc)", errUsage)
 	}
 	kc, err := resolveKubeconfig(*kubeconfig)
 	if err != nil {
@@ -626,7 +643,7 @@ func runVerify(ctx context.Context, args []string, stdout, stderr io.Writer, d d
 			return fmt.Errorf("%w: --override %s has no effect: %s deploys only %s", errUsage, name, chosen.name, strings.Join(deployed, ", "))
 		}
 	}
-	target, err := metricsTargetFor(*metricsTarget, m, deployed)
+	target, err := metricsTargetFor(*metricsTarget, m, deployed, outsideNames(chosen.deployed))
 	if err != nil {
 		return err
 	}
@@ -644,6 +661,7 @@ func runVerify(ctx context.Context, args []string, stdout, stderr io.Writer, d d
 		Context:    *kubeCtx,
 		NewID:      d.newID,
 	})
+	announceOutside(stderr, chosen.deployed)
 	env, err := mgr.Up(ctx, lab.UpOptions{
 		Profile:       chosen.profile,
 		Relay:         chosen.relay,
@@ -668,7 +686,7 @@ func runVerify(ctx context.Context, args []string, stdout, stderr io.Writer, d d
 			Parts:    chosen.deployed,
 			Relay:    lab.RelayVariant(chosen.deployed.Filling(lab.RoleRelay)),
 			Wallet:   lab.WalletVariant(chosen.deployed.Filling(lab.RoleWallet)),
-			Manifest: m,
+			Manifest: deployErr.Manifest,
 		}
 		failed := verify.FailComponent(wanted, verifyOpts, deployErr.Component, deployErr.Err)
 		printVerifyResults(stdout, failed)
@@ -732,18 +750,18 @@ func publishVerifyResults(ctx context.Context, stdout, stderr io.Writer, cfg ver
 	return nil
 }
 
-func metricsTargetFor(requested string, m versions.Manifest, components []string) (string, error) {
+func metricsTargetFor(requested string, m versions.Manifest, components, outside []string) (string, error) {
 	pinned, err := area21.DefaultManifest()
 	if err != nil {
 		return "", err
 	}
-	actual := verify.TargetFor(pinned, m, components)
+	actual := verify.TargetFor(pinned, m, components, outside)
 	requested = strings.TrimSpace(requested)
 	if requested == "" {
 		return actual, nil
 	}
 	if requested == baselineTarget && actual != baselineTarget {
-		return "", fmt.Errorf("%w: --target baseline is only for the pinned versions; this run is %s", errUsage, actual)
+		return "", fmt.Errorf("%w: --target baseline is only for the parts and versions area21 pins; this run is %s", errUsage, actual)
 	}
 	if strings.HasPrefix(requested, "override:") && requested != actual {
 		return "", fmt.Errorf("%w: --target %s names versions this run does not use; this run is %s", errUsage, requested, actual)

@@ -18,7 +18,7 @@ const (
 )
 
 var (
-	imagePullFailures = []string{"ErrImagePull", "ImagePullBackOff", "InvalidImageName"}
+	imagePullFailures = []string{"ErrImagePull", "ImagePullBackOff", "InvalidImageName", "ErrImageNeverPull"}
 	notYetCreated     = []string{"ContainerCreating", "PodInitializing"}
 	registryRefusals  = []string{
 		"not found", "manifest unknown", "name unknown", "does not exist", "denied", "unauthorized", "invalid reference", "no match for platform",
@@ -134,6 +134,16 @@ func (m *Manager) neverStarted(ctx context.Context, kc, ns, release string) stri
 		}
 	}
 	return ""
+}
+
+func (m *Manager) runsUnready(ctx context.Context, kc, ns, release string) bool {
+	pods, err := m.releasePods(ctx, kc, ns, release)
+	if err != nil {
+		return false
+	}
+	return slices.ContainsFunc(pods, func(pod releasePod) bool {
+		return slices.ContainsFunc(pod.Status.Main, func(c containerStatus) bool { return !c.Ready && !c.State.Running.StartedAt.IsZero() })
+	})
 }
 
 func (m *Manager) releasePods(ctx context.Context, kc, ns, release string) ([]releasePod, error) {

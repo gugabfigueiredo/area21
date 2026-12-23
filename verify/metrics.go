@@ -72,10 +72,13 @@ func TargetLabel(overrides map[string]string) string {
 	return "override:" + strings.Join(parts, ",")
 }
 
-// TargetFor labels a run by how the images of components in m differ from the pinned ones in base.
-func TargetFor(base, m versions.Manifest, components []string) string {
+// TargetFor labels a run by its outside parts and by how the images of the other components in m differ from the pinned ones in base.
+func TargetFor(base, m versions.Manifest, components, outside []string) string {
 	changed := make(map[string]string)
 	for _, name := range components {
+		if slices.Contains(outside, name) {
+			continue
+		}
 		c, pinned := m.Components[name], base.Components[name]
 		if c.Image() == pinned.Image() {
 			continue
@@ -85,7 +88,14 @@ func TargetFor(base, m versions.Manifest, components []string) string {
 			changed[name] = c.Tag
 		}
 	}
-	return TargetLabel(changed)
+	if len(outside) == 0 {
+		return TargetLabel(changed)
+	}
+	target := strings.Join(outside, "+")
+	if len(changed) > 0 {
+		target += "+" + TargetLabel(changed)
+	}
+	return target
 }
 
 // PushgatewayReady reports whether the configured Pushgateway responds HTTP 200 on /-/ready.
@@ -158,6 +168,9 @@ func removeOutdated(ctx context.Context, cfg PushConfig, m versions.Manifest, ex
 	for key, prev := range existing {
 		contract := key
 		contract.Target = ""
+		if isOutsideTarget(key.Target) && MilestoneFor(key.Seam, key.Check) == key.Milestone {
+			continue
+		}
 		if known[contract] && (prev.planned || !overrideOutdated(m, key.Target, prev.images)) {
 			continue
 		}
@@ -172,6 +185,10 @@ func removeOutdated(ctx context.Context, cfg PushConfig, m versions.Manifest, ex
 		delete(existing, key)
 	}
 	return nil
+}
+
+func isOutsideTarget(target string) bool {
+	return target != defaultMetricsTarget && !strings.HasPrefix(target, "override:")
 }
 
 func overrideOutdated(m versions.Manifest, target, images string) bool {

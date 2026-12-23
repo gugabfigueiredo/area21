@@ -44,6 +44,28 @@ func TestTargetLabel(t *testing.T) {
 	}
 }
 
+func TestTargetFor(t *testing.T) {
+	base := versions.Manifest{Components: map[string]versions.Component{"bitcoind": {Repository: "bitcoin/bitcoin", Tag: "28.1"}, "strfry": {Repository: "dockurr/strfry", Tag: "1.0.4"}}}
+	newer := versions.Manifest{Components: map[string]versions.Component{"bitcoind": {Repository: "bitcoin/bitcoin", Tag: "29.0"}, "my-relay": {Repository: "a21-part/my-relay", Tag: "1"}}}
+	tt := []struct {
+		name           string
+		manifest       versions.Manifest
+		components     []string
+		outside        []string
+		expectedOutput string
+	}{
+		{name: "pinned images - should be the baseline", manifest: base, components: []string{"bitcoind", "strfry"}, expectedOutput: "baseline"},
+		{name: "another version - should name it", manifest: newer, components: []string{"bitcoind"}, expectedOutput: "override:bitcoind=29.0"},
+		{name: "outside part next to pinned images - should be named after the part", manifest: base, components: []string{"bitcoind", "my-relay"}, outside: []string{"my-relay"}, expectedOutput: "my-relay"},
+		{name: "outside part next to another version - should name both", manifest: newer, components: []string{"bitcoind", "my-relay"}, outside: []string{"my-relay"}, expectedOutput: "my-relay+override:bitcoind=29.0"},
+	}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.expectedOutput, TargetFor(base, tc.manifest, tc.components, tc.outside))
+		})
+	}
+}
+
 func TestSeedCatalogAndPublishResults(t *testing.T) {
 	type pushedEntry struct {
 		Path string
@@ -251,6 +273,7 @@ func TestSeedCatalog_OutdatedResults(t *testing.T) {
 		status           string
 		images           string
 		check            string
+		variant          string
 		tag              string
 		reset            bool
 		expectedRequests []string
@@ -280,6 +303,14 @@ func TestSeedCatalog_OutdatedResults(t *testing.T) {
 			expectedRequests: []string{"DELETE area21_contracts baseline M1 nostr-relay nip99-gone strfry", "PUT area21_contracts baseline M1 nostr-relay nip11-info strfry"},
 		},
 		{
+			name: "result of a part area21 does not ship - should keep it", target: "my-relay", variant: "my-relay", status: "1", images: "my-relay=a21-part/my-relay:1", tag: "1.0.5",
+			expectedRequests: []string{"PUT area21_contracts my-relay M1 nostr-relay nip11-info strfry"},
+		},
+		{
+			name: "contract of such a part that is no longer in the catalog - should remove the result", target: "my-relay", variant: "my-relay", check: "nip99-gone", status: "1", images: "my-relay=a21-part/my-relay:1", tag: "1.0.4",
+			expectedRequests: []string{"DELETE area21_contracts my-relay M1 nostr-relay nip99-gone my-relay", "PUT area21_contracts my-relay M1 nostr-relay nip11-info strfry"},
+		},
+		{
 			name: "reset - should drop the metrics too", target: "baseline", status: "1", images: proven, tag: "1.0.4", reset: true,
 			expectedRequests: []string{"PUT area21_contracts baseline M1 nostr-relay nip11-info strfry", "DELETE area21_components baseline nostr-relay strfry"},
 		},
@@ -291,7 +322,7 @@ func TestSeedCatalog_OutdatedResults(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Method == http.MethodGet {
 					_ = json.NewEncoder(w).Encode(map[string]any{"data": []map[string]any{{
-						"labels":                 map[string]string{"job": pushJobName, "target": tc.target, "milestone": "M1", "seam": "nostr-relay", "check": cmp.Or(tc.check, "nip11-info"), "variant": "strfry"},
+						"labels":                 map[string]string{"job": pushJobName, "target": tc.target, "milestone": "M1", "seam": "nostr-relay", "check": cmp.Or(tc.check, "nip11-info"), "variant": cmp.Or(tc.variant, "strfry")},
 						"area21_contract_status": map[string]any{"metrics": []map[string]any{{"value": tc.status}}},
 						"area21_contract_images": map[string]any{"metrics": []map[string]any{{"labels": map[string]string{"images": tc.images}}}},
 					}}})

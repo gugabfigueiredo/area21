@@ -80,7 +80,7 @@ func TestParseRelayVariant(t *testing.T) {
 		{
 			name:          "unknown relay variant - should return validation error",
 			input:         "unknown",
-			expectedError: errors.New(`unknown relay variant: "unknown" (valid: strfry, nostr-rs-relay, khatru)`),
+			expectedError: errors.New(`unknown relay variant: "unknown" (valid: strfry, nostr-rs-relay, khatru, image:<image>, build:<folder> or a part file such as ./my-relay.yaml)`),
 		},
 	}
 
@@ -100,15 +100,15 @@ func TestParseRelayVariant(t *testing.T) {
 func TestProfile_Parts(t *testing.T) {
 	tt := []struct {
 		profile        Profile
-		expectedOutput Parts
+		expectedOutput []string
 	}{
 		{profile: ProfileNone},
-		{profile: ProfileBitcoin, expectedOutput: Parts{"bitcoind"}},
-		{profile: ProfileNostr, expectedOutput: Parts{"khatru"}},
-		{profile: ProfileCore, expectedOutput: Parts{"bitcoind", "cln", "khatru"}},
-		{profile: ProfileLightning, expectedOutput: Parts{"bitcoind", "cln", "lnd"}},
-		{profile: ProfileNWC, expectedOutput: Parts{"bitcoind", "cln", "lnd", "khatru", "alby-hub"}},
-		{profile: ProfileZaps, expectedOutput: Parts{"bitcoind", "cln", "lnd", "khatru", "zap"}},
+		{profile: ProfileBitcoin, expectedOutput: []string{"bitcoind"}},
+		{profile: ProfileNostr, expectedOutput: []string{"khatru"}},
+		{profile: ProfileCore, expectedOutput: []string{"bitcoind", "cln", "khatru"}},
+		{profile: ProfileLightning, expectedOutput: []string{"bitcoind", "cln", "lnd"}},
+		{profile: ProfileNWC, expectedOutput: []string{"bitcoind", "cln", "lnd", "khatru", "alby-hub"}},
+		{profile: ProfileZaps, expectedOutput: []string{"bitcoind", "cln", "lnd", "khatru", "zap"}},
 	}
 	var covered []Profile
 	for _, tc := range tt {
@@ -116,7 +116,7 @@ func TestProfile_Parts(t *testing.T) {
 		t.Run(string(tc.profile)+" profile - should list exactly what it deploys", func(t *testing.T) {
 			output, err := tc.profile.Parts(RelayKhatru, WalletAlbyHub)
 			require.NoError(t, err)
-			assert.Equal(t, tc.expectedOutput, output)
+			assert.Equal(t, tc.expectedOutput, output.Components())
 		})
 	}
 	var known []Profile

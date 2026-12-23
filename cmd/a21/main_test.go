@@ -484,7 +484,7 @@ func TestRunVerify_MisleadingFlags(t *testing.T) {
 		{
 			name:          "baseline target with another version - should refuse",
 			args:          []string{"--override", "strfry=1.0.5", "--target", "baseline"},
-			expectedError: errors.New("usage: --target baseline is only for the pinned versions; this run is override:strfry=1.0.5"),
+			expectedError: errors.New("usage: --target baseline is only for the parts and versions area21 pins; this run is override:strfry=1.0.5"),
 		},
 		{
 			name:          "target names a version the run does not use - should refuse",
@@ -503,7 +503,7 @@ func TestRunVerify_MisleadingFlags(t *testing.T) {
 		},
 		{
 			name:          "profile that deploys nothing - should refuse",
-			args:          []string{"--profile", "none"},
+			args:          []string{"--profile", "none", "--relay", "nope"},
 			expectedError: errors.New("usage: verify requires a profile with modules (core, bitcoin, nostr, lightning, zaps, nwc)"),
 		},
 		{
@@ -561,6 +561,15 @@ func TestRunUp_Parts(t *testing.T) {
 	assert.Contains(t, strings.Join(runner.RunCalledWith, "\n"), "variant=khatru")
 }
 
+func TestRunUp_OutsideRelay(t *testing.T) {
+	kc := filepath.Join(t.TempDir(), "area21.yaml")
+	require.NoError(t, os.WriteFile(kc, []byte("current-context: k3d-area21\n"), 0o600))
+	var stderr bytes.Buffer
+	err := run(context.Background(), []string{"up", "--kubeconfig", kc, "--parts", "image:me/my-relay:1"}, io.Discard, &stderr, deps{labRun: &outsideRelayStub{}})
+	require.ErrorContains(t, err, "helm install nostr-relay: crashed")
+	assert.Equal(t, "a21: preparing my-relay from image:me/my-relay:1; a first build or pull can take minutes\n", stderr.String())
+}
+
 func TestRunVerify_PartsFail(t *testing.T) {
 	kc := filepath.Join(t.TempDir(), "area21.yaml")
 	tt := []struct {
@@ -593,6 +602,42 @@ func TestRunVerify_PartsFail(t *testing.T) {
 			assert.Equal(t, tc.expectedOutput, output)
 		})
 	}
+}
+
+func TestRunVerify_OutsideRelayFails(t *testing.T) {
+	kc := filepath.Join(t.TempDir(), "area21.yaml")
+	require.NoError(t, os.WriteFile(kc, []byte("current-context: k3d-area21\n"), 0o600))
+	var output []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPut {
+			return
+		}
+		labels := strings.Split(r.URL.Path, "/")
+		row := map[string]string{}
+		for i, l := range labels {
+			if name, ok := strings.CutSuffix(l, "@base64"); ok {
+				row[name] = decodeLabel(t, labels[i+1])
+			}
+		}
+		body, _ := io.ReadAll(r.Body)
+		_, images, _ := strings.Cut(string(body), `images="`)
+		images, _, _ = strings.Cut(images, `"`)
+		output = append(output, row["target"]+" "+row["check"]+" "+row["variant"]+" "+images)
+	}))
+	defer srv.Close()
+
+	var stderr bytes.Buffer
+	err := run(context.Background(), []string{"verify", "--profile", "nostr", "--relay", "image:me/my-relay:1", "--check-ingress=false", "--kubeconfig", kc, "--pushgateway", srv.URL},
+		io.Discard, &stderr, deps{labRun: &outsideRelayStub{}, newID: func() (string, error) { return "demo1", nil }})
+	require.ErrorContains(t, err, "helm install nostr-relay: crashed")
+	assert.Contains(t, stderr.String(), "a21: preparing my-relay from image:me/my-relay:1; a first build or pull can take minutes\n")
+	assert.Equal(t, []string{
+		"my-relay nip11-info my-relay my-relay=a21-part/my-relay:0123456789abcdef",
+		"my-relay nip01-roundtrip my-relay my-relay=a21-part/my-relay:0123456789abcdef",
+	}, output)
+
+	err = run(context.Background(), []string{"verify", "--profile", "nostr", "--relay", "image:me/my-relay:1", "--target", "baseline", "--kubeconfig", kc}, io.Discard, io.Discard, deps{labRun: &outsideRelayStub{}})
+	require.EqualError(t, err, "usage: --target baseline is only for the parts and versions area21 pins; this run is my-relay")
 }
 
 func TestRunObsUp_Target(t *testing.T) {
@@ -824,5 +869,26 @@ func (r *failingHelmStub) Run(_ context.Context, name string, _ ...string) ([]by
 }
 
 func (r *failingHelmStub) RunInput(context.Context, []byte, string, ...string) ([]byte, error) {
+	return nil, nil
+}
+
+type outsideRelayStub struct{ lab.Runner }
+
+func (outsideRelayStub) Run(_ context.Context, name string, args ...string) ([]byte, error) {
+	call := name + " " + strings.Join(args, " ")
+	switch {
+	case name == "helm":
+		return nil, errors.New("crashed")
+	case strings.HasPrefix(call, "docker image inspect"):
+		return []byte(`[{"Id":"sha256:0123456789abcdef0123","Config":{"ExposedPorts":{"7000/tcp":{}}}}]`), nil
+	case strings.HasPrefix(call, "k3d node list"):
+		return []byte(`[{"name":"n0","role":"server","runtimeLabels":{"k3d.cluster":"area21"}}]`), nil
+	case strings.HasPrefix(call, "docker exec n0"):
+		return []byte("docker.io/a21-part/my-relay:0123456789abcdef\n"), nil
+	}
+	return nil, nil
+}
+
+func (outsideRelayStub) RunInput(context.Context, []byte, string, ...string) ([]byte, error) {
 	return nil, nil
 }

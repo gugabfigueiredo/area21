@@ -66,7 +66,11 @@ func ParseProfile(raw string) (Profile, error) {
 }
 
 // ParseRelayVariant validates a relay variant name, defaulting empty to RelayStrfry.
+// A reference to a relay of the user's own is returned as it is.
 func ParseRelayVariant(raw string) (RelayVariant, error) {
+	if ref := strings.TrimSpace(raw); isOutsideReference(ref) {
+		return RelayVariant(ref), nil
+	}
 	name := RelayVariant(strings.ToLower(strings.TrimSpace(raw)))
 	if name == "" {
 		return RelayStrfry, nil
@@ -78,7 +82,7 @@ func ParseRelayVariant(raw string) (RelayVariant, error) {
 		}
 		valid = append(valid, string(relay))
 	}
-	return "", fmt.Errorf("%w: %q (valid: %s)", ErrUnknownRelayVariant, raw, strings.Join(valid, ", "))
+	return "", fmt.Errorf("%w: %q (valid: %s, %s)", ErrUnknownRelayVariant, raw, strings.Join(valid, ", "), referenceForms)
 }
 
 // Has reports whether the profile fills role.
@@ -89,20 +93,23 @@ func (p Profile) Has(role Role) bool {
 // Parts lists the parts of the profile, with relay and wallet in the roles they fill.
 func (p Profile) Parts(relay RelayVariant, wallet WalletVariant) (Parts, error) {
 	roles := p.roles()
+	if isOutsideReference(string(relay)) && !p.Has(RoleRelay) {
+		return nil, fmt.Errorf("%w: profile %s has no relay, so %s would not be used", ErrInvalidParts, p, relay)
+	}
 	if len(roles) == 0 {
 		return nil, nil
 	}
 	specs := partSpecs()
-	var names []Part
+	var names []string
 	for _, role := range roles {
 		switch role {
 		case RoleRelay:
-			names = append(names, Part(relay))
+			names = append(names, string(relay))
 		case RoleWallet:
-			names = append(names, Part(wallet))
+			names = append(names, string(wallet))
 		default:
-			i := slices.IndexFunc(specs, func(s partSpec) bool { return s.role == role })
-			names = append(names, specs[i].name)
+			i := slices.IndexFunc(specs, func(s Part) bool { return s.Role == role })
+			names = append(names, specs[i].Name)
 		}
 	}
 	return NewParts(names...)

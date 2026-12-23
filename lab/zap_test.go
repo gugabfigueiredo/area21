@@ -26,7 +26,7 @@ func TestManager_DeployZaps(t *testing.T) {
 	}}
 	replies := maps.Clone(lightningReplies)
 	replies[readInvoiceMacaroon] = "\x03\x04"
-	opts := UpOptions{Parts: Parts{"bitcoind", "cln", "lnd", "strfry", "zap"}, Relay: RelayStrfry, Manifest: manifest, ChartsFS: fstest.MapFS{}}
+	opts := UpOptions{Parts: mustParts("bitcoind", "cln", "lnd", "strfry", "zap"), Relay: RelayStrfry, Manifest: manifest, ChartsFS: fstest.MapFS{}}
 
 	t.Run("everything answers - should give the service its own key and only the invoice macaroon", func(t *testing.T) {
 		runner := &execRunnerStub{replies: replies}

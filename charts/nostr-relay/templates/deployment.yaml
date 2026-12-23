@@ -13,7 +13,12 @@ spec:
       app.kubernetes.io/name: nostr-relay
   template:
     metadata:
-      {{- if eq .Values.variant "khatru" }}
+      {{- if .Values.outside.metrics }}
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: {{ .Values.outside.port | quote }}
+        prometheus.io/path: {{ .Values.outside.metrics | quote }}
+      {{- else if eq .Values.variant "khatru" }}
       annotations:
         prometheus.io/scrape: "true"
         prometheus.io/port: "7777"
@@ -30,11 +35,44 @@ spec:
         runAsGroup: 1000
         fsGroup: 1000
       {{- end }}
+      {{- if .Values.outside.name }}
+      enableServiceLinks: false
+      {{- end }}
       containers:
         - name: relay
           image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}{{ if .Values.image.digest }}@{{ .Values.image.digest }}{{ end }}"
           imagePullPolicy: {{ .Values.image.pullPolicy }}
-          {{- if eq .Values.variant "nostr-rs-relay" }}
+          {{- if .Values.outside.name }}
+          {{- with .Values.outside.args }}
+          args: {{ toJson . }}
+          {{- end }}
+          ports:
+            - name: ws
+              containerPort: {{ .Values.outside.port }}
+          {{- with .Values.outside.env }}
+          env:
+            {{- range $name, $value := . }}
+            - name: {{ $name }}
+              value: {{ toJson $value }}
+            {{- end }}
+          {{- end }}
+          {{- with .Values.outside.data }}
+          volumeMounts:
+            - name: data
+              mountPath: {{ toJson . }}
+          {{- end }}
+          readinessProbe:
+            {{- if .Values.outside.health }}
+            httpGet:
+              path: {{ toJson .Values.outside.health }}
+              port: ws
+            {{- else }}
+            tcpSocket:
+              port: ws
+            {{- end }}
+            initialDelaySeconds: 1
+            periodSeconds: 2
+          {{- else if eq .Values.variant "nostr-rs-relay" }}
           ports:
             - name: ws
               containerPort: 8080
@@ -80,7 +118,7 @@ spec:
             initialDelaySeconds: 1
             periodSeconds: 2
           {{- end }}
-      {{- if ne .Values.variant "khatru" }}
+      {{- if or .Values.outside.data (and (not .Values.outside.name) (ne .Values.variant "khatru")) }}
       volumes:
         - name: data
           emptyDir: {}

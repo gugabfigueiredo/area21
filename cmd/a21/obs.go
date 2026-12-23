@@ -118,7 +118,7 @@ func runObsUp(ctx context.Context, args []string, stdout, stderr io.Writer, d de
 
 	promURL, promHost := resolveEndpoint(kc, *prometheusURL, localPrometheusHost)
 	grafURL, grafHost := resolveEndpoint(kc, *grafanaURL, localGrafanaHost)
-	target, err := metricsTargetFor("", m, lab.ObservabilityComponents())
+	target, err := metricsTargetFor("", m, lab.ObservabilityComponents(), nil)
 	if err != nil {
 		return err
 	}
@@ -285,7 +285,7 @@ func runObsVerify(ctx context.Context, args []string, stdout, stderr io.Writer, 
 			if err != nil {
 				return err
 			}
-			target, err := metricsTargetFor(*requested, deployed, lab.ObservabilityComponents())
+			target, err := metricsTargetFor(*requested, deployed, lab.ObservabilityComponents(), nil)
 			if err != nil {
 				return err
 			}
