@@ -10,9 +10,9 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"fiatjaf.com/nostr"
 	"github.com/gorilla/websocket"
 	"github.com/gugabfigueiredo/area21/lab"
-	"github.com/nbd-wtf/go-nostr"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )

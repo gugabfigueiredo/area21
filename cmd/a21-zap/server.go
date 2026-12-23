@@ -13,8 +13,8 @@ import (
 	"sync"
 	"time"
 
+	"fiatjaf.com/nostr"
 	"github.com/gorilla/websocket"
-	"github.com/nbd-wtf/go-nostr"
 )
 
 const (
@@ -52,12 +52,8 @@ type payParams struct {
 	NostrPubKey string `json:"nostrPubkey"`
 }
 
-func newZapServer(ctx context.Context, cfg config, lnd invoicer, log *slog.Logger) (*zapServer, error) {
-	pub, err := nostr.GetPublicKey(cfg.NostrKey)
-	if err != nil {
-		return nil, fmt.Errorf("derive nostr public key: %w", err)
-	}
-	return &zapServer{ctx: ctx, cfg: cfg, pubKey: pub, lnd: lnd, log: log}, nil
+func newZapServer(ctx context.Context, cfg config, lnd invoicer, log *slog.Logger) *zapServer {
+	return &zapServer{ctx: ctx, cfg: cfg, pubKey: cfg.NostrKey.Public().Hex(), lnd: lnd, log: log}
 }
 
 func (s *zapServer) handler() http.Handler {
@@ -146,7 +142,7 @@ func (s *zapServer) answerInvoice(w http.ResponseWriter, r *http.Request, amount
 }
 
 func (s *zapServer) sendReceiptWhenPaid(request nostr.Event, raw string, inv invoice) {
-	log := s.log.With("paymentHash", inv.Hash, "zapRequest", request.ID)
+	log := s.log.With("paymentHash", inv.Hash, "zapRequest", request.ID.Hex())
 	settled, err := s.waitSettled(inv.Hash)
 	if err != nil {
 		log.Warn("stopped waiting for a zap payment, no receipt will be sent", "error", err)
@@ -164,7 +160,7 @@ func (s *zapServer) sendReceiptWhenPaid(request nostr.Event, raw string, inv inv
 				log.Error("publish zap receipt", "relay", relay, "error", err)
 				return
 			}
-			log.Info("published zap receipt", "relay", relay, "receipt", receipt.ID)
+			log.Info("published zap receipt", "relay", relay, "receipt", receipt.ID.Hex())
 		})
 	}
 	publishing.Wait()
@@ -211,6 +207,7 @@ func (s *zapServer) publish(relayURL string, receipt nostr.Event) error {
 	return err
 }
 
+// WHY: the library can report a failure for an event the relay accepted when the relay hangs up after its OK https://pkg.go.dev/fiatjaf.com/nostr#Relay.Publish
 func publishOnce(ctx context.Context, relayURL string, receipt nostr.Event) error {
 	ctx, cancel := context.WithTimeout(ctx, publishTimeout)
 	defer cancel()
@@ -230,7 +227,7 @@ func publishOnce(ctx context.Context, relayURL string, receipt nostr.Event) erro
 		if err := conn.ReadJSON(&frame); err != nil {
 			return fmt.Errorf("relay did not confirm the receipt: %w", err)
 		}
-		if accepted, reason, ok := relayAnswer(frame, receipt.ID); ok && accepted {
+		if accepted, reason, ok := relayAnswer(frame, receipt.ID.Hex()); ok && accepted {
 			return nil
 		} else if ok {
 			return fmt.Errorf("relay refused the receipt: %s", reason)

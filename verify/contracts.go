@@ -13,9 +13,10 @@ import (
 	"strings"
 	"time"
 
+	"fiatjaf.com/nostr"
 	"github.com/gorilla/websocket"
+	"github.com/gugabfigueiredo/area21/internal/nostrwire"
 	"github.com/gugabfigueiredo/area21/lab"
-	"github.com/nbd-wtf/go-nostr"
 )
 
 const (
@@ -857,18 +858,13 @@ func checkRelayNIP01(ctx context.Context, wsURL, relayName string) (string, []Me
 	_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
 	_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
 
-	sk := nostr.GeneratePrivateKey()
-	pk, err := nostr.GetPublicKey(sk)
-	if err != nil {
-		return "", nil, err
-	}
+	sk := nostr.Generate()
 	ev := nostr.Event{
-		PubKey:    pk,
 		CreatedAt: nostr.Now(),
 		Kind:      nostr.KindTextNote,
 		Content:   "area21 nip01 contract check",
 	}
-	if err := ev.Sign(sk); err != nil {
+	if err := nostrwire.Sign(&ev, sk); err != nil {
 		return "", nil, err
 	}
 
@@ -883,7 +879,7 @@ func checkRelayNIP01(ctx context.Context, wsURL, relayName string) (string, []Me
 	pubDur := time.Since(pubStart)
 
 	reqStart := time.Now()
-	if err := conn.WriteJSON([]any{"REQ", "nip01-sub", nostr.Filter{IDs: []string{ev.ID}}}); err != nil {
+	if err := conn.WriteJSON([]any{"REQ", "nip01-sub", nostr.Filter{IDs: []nostr.ID{ev.ID}}}); err != nil {
 		return "", nil, fmt.Errorf("query event: %w", err)
 	}
 	got, err := readSubscribedEvent(conn, "nip01-sub")
@@ -892,7 +888,7 @@ func checkRelayNIP01(ctx context.Context, wsURL, relayName string) (string, []Me
 	}
 	reqDur := time.Since(reqStart)
 	if got.ID != ev.ID || got.Content != ev.Content {
-		return "", nil, fmt.Errorf("unexpected query result id=%q content=%q", got.ID, got.Content)
+		return "", nil, fmt.Errorf("unexpected query result id=%q content=%q", got.ID.Hex(), got.Content)
 	}
 
 	badSigRejected, err := verifyBadSigRejected(conn, ev)
@@ -905,7 +901,7 @@ func checkRelayNIP01(ctx context.Context, wsURL, relayName string) (string, []Me
 		{Component: "nostr-relay", Variant: relayName, Name: "area21_nostr_req_query_seconds", Help: "NIP-01 REQ query to EVENT+EOSE latency.", Value: reqDur.Seconds()},
 		{Component: "nostr-relay", Variant: relayName, Name: "area21_nostr_bad_sig_rejected", Help: "Whether the relay rejected a forged/tampered event signature (1=yes).", Value: badSigRejected},
 	}
-	return fmt.Sprintf("published+queried id=%.12s bad_sig_rejected=%v", ev.ID, badSigRejected == 1), samples, nil
+	return fmt.Sprintf("published+queried id=%.12s bad_sig_rejected=%v", ev.ID.Hex(), badSigRejected == 1), samples, nil
 }
 
 func checkRelayNIP42(ctx context.Context, wsURL, relayName string) (string, []MetricSample, error) {
@@ -928,13 +924,9 @@ func checkRelayNIP42(ctx context.Context, wsURL, relayName string) (string, []Me
 		return "", nil, fmt.Errorf("expected AUTH challenge, got verb=%q", verb)
 	}
 
-	sk := nostr.GeneratePrivateKey()
-	pk, err := nostr.GetPublicKey(sk)
-	if err != nil {
-		return "", nil, err
-	}
-	note := nostr.Event{PubKey: pk, CreatedAt: nostr.Now(), Kind: nostr.KindTextNote, Content: "nip42 contract"}
-	if err := note.Sign(sk); err != nil {
+	sk := nostr.Generate()
+	note := nostr.Event{CreatedAt: nostr.Now(), Kind: nostr.KindTextNote, Content: "nip42 contract"}
+	if err := nostrwire.Sign(&note, sk); err != nil {
 		return "", nil, err
 	}
 
@@ -946,7 +938,7 @@ func checkRelayNIP42(ctx context.Context, wsURL, relayName string) (string, []Me
 		return "", nil, fmt.Errorf("expected auth-required EVENT rejection, got ok=%t msg=%q err=%v", ok, msg, err)
 	}
 
-	if err := conn.WriteJSON([]any{"REQ", "unauth-sub", nostr.Filter{IDs: []string{note.ID}}}); err != nil {
+	if err := conn.WriteJSON([]any{"REQ", "unauth-sub", nostr.Filter{IDs: []nostr.ID{note.ID}}}); err != nil {
 		return "", nil, err
 	}
 	closedMsg, err := readClosed(conn, "unauth-sub")
@@ -955,12 +947,11 @@ func checkRelayNIP42(ctx context.Context, wsURL, relayName string) (string, []Me
 	}
 
 	authEv := nostr.Event{
-		PubKey:    pk,
 		CreatedAt: nostr.Now(),
 		Kind:      nostr.KindClientAuthentication,
 		Tags:      nostr.Tags{{"relay", wsURL}, {"challenge", challenge}},
 	}
-	if err := authEv.Sign(sk); err != nil {
+	if err := nostrwire.Sign(&authEv, sk); err != nil {
 		return "", nil, err
 	}
 	authStart := time.Now()
@@ -984,12 +975,12 @@ func checkRelayNIP42(ctx context.Context, wsURL, relayName string) (string, []Me
 	pubDur := time.Since(pubStart)
 
 	reqStart := time.Now()
-	if err := conn.WriteJSON([]any{"REQ", "authed-sub", nostr.Filter{IDs: []string{note.ID}}}); err != nil {
+	if err := conn.WriteJSON([]any{"REQ", "authed-sub", nostr.Filter{IDs: []nostr.ID{note.ID}}}); err != nil {
 		return "", nil, err
 	}
 	got, err := readSubscribedEvent(conn, "authed-sub")
 	if err != nil || got.ID != note.ID {
-		return "", nil, fmt.Errorf("authenticated REQ query failed: got=%q err=%v", got.ID, err)
+		return "", nil, fmt.Errorf("authenticated REQ query failed: got=%q err=%v", got.ID.Hex(), err)
 	}
 	reqDur := time.Since(reqStart)
 
@@ -1005,13 +996,13 @@ func checkRelayNIP42(ctx context.Context, wsURL, relayName string) (string, []Me
 		{Component: "nostr-relay", Variant: relayName, Name: "area21_nostr_nip42_unauth_rejected", Help: "Whether the relay rejected unauthenticated EVENT and REQ before NIP-42 AUTH (1=yes).", Value: 1},
 		{Component: "nostr-relay", Variant: relayName, Name: "area21_nostr_nip42_auth_latency_seconds", Help: "NIP-42 AUTH handshake confirmation latency.", Value: authDur.Seconds()},
 	}
-	return fmt.Sprintf("rejected-unauth-event+req + authed-roundtrip id=%.12s bad_sig_rejected=%v", note.ID, badSigRejected == 1), samples, nil
+	return fmt.Sprintf("rejected-unauth-event+req + authed-roundtrip id=%.12s bad_sig_rejected=%v", note.ID.Hex(), badSigRejected == 1), samples, nil
 }
 
 func verifyBadSigRejected(conn *websocket.Conn, valid nostr.Event) (float64, error) {
 	tampered := valid
 	tampered.Content = valid.Content + " [tampered]"
-	tampered.ID = tampered.GetID()
+	tampered.ID = nostrwire.EventID(tampered)
 	if err := conn.WriteJSON([]any{"EVENT", tampered}); err != nil {
 		return 0, fmt.Errorf("send forged event: %w", err)
 	}
@@ -1084,12 +1075,13 @@ func readSubscribedEvent(conn *websocket.Conn, wantSub string) (nostr.Event, err
 		switch verb {
 		case "EVENT":
 			if len(frame) >= 3 {
-				if err := json.Unmarshal(frame[2], &found); err != nil {
+				var err error
+				if found, err = nostrwire.DecodeEvent(frame[2]); err != nil {
 					return nostr.Event{}, err
 				}
 			}
 		case "EOSE":
-			if found.ID == "" {
+			if found.ID == nostr.ZeroID {
 				return nostr.Event{}, fmt.Errorf("received EOSE without matching event")
 			}
 			return found, nil

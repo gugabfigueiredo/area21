@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -19,8 +20,9 @@ import (
 	"syscall"
 	"time"
 
+	"fiatjaf.com/nostr"
 	"github.com/gorilla/websocket"
-	"github.com/nbd-wtf/go-nostr"
+	"github.com/gugabfigueiredo/area21/internal/nostrwire"
 )
 
 const (
@@ -42,7 +44,7 @@ type relayServer struct {
 
 	mu     sync.RWMutex
 	events []nostr.Event
-	seen   map[string]struct{}
+	seen   map[nostr.ID]struct{}
 	conns  map[*clientConn]struct{}
 
 	activeConns     atomic.Int64
@@ -58,8 +60,8 @@ type clientConn struct {
 	ws        *websocket.Conn
 	writeMu   sync.Mutex
 	challenge string
-	authed    string
-	subs      map[string]nostr.Filters
+	authed    bool
+	subs      map[string][]eventFilter
 }
 
 type delivery struct {
@@ -129,7 +131,7 @@ func newRelayServer(cfg relayConfig, log *slog.Logger) *relayServer {
 		upgrader: websocket.Upgrader{
 			CheckOrigin: func(*http.Request) bool { return true },
 		},
-		seen:  make(map[string]struct{}),
+		seen:  make(map[nostr.ID]struct{}),
 		conns: make(map[*clientConn]struct{}),
 	}
 }
@@ -191,7 +193,7 @@ func (s *relayServer) handleRoot(w http.ResponseWriter, r *http.Request) {
 			"description":    "area21 programmable Nostr testlab relay",
 			"supported_nips": []int{1, 11, 42},
 			"software":       "github.com/gugabfigueiredo/area21/cmd/a21-relay",
-			"version":        "0.1.0",
+			"version":        "0.2.0",
 		})
 		return
 	}
@@ -208,7 +210,7 @@ func (s *relayServer) handleWS(w http.ResponseWriter, r *http.Request) {
 	c := &clientConn{
 		ws:        ws,
 		challenge: randomChallenge(),
-		subs:      make(map[string]nostr.Filters),
+		subs:      make(map[string][]eventFilter),
 	}
 	s.mu.Lock()
 	s.conns[c] = struct{}{}
@@ -261,24 +263,23 @@ func (s *relayServer) handleMessage(c *clientConn, raw []byte) {
 }
 
 func (s *relayServer) handleAuth(c *clientConn, raw json.RawMessage) {
-	var ev nostr.Event
-	if err := json.Unmarshal(raw, &ev); err != nil {
+	ev, err := nostrwire.DecodeEvent(raw)
+	if err != nil {
 		s.authFailed.Add(1)
-		_ = c.send([]any{"OK", "", false, "invalid: malformed auth event"})
+		_ = c.send([]any{"OK", nostrwire.SentID(raw), false, "invalid: " + err.Error()})
 		return
 	}
-	ok, err := ev.CheckSignature()
-	if err != nil || !ok || ev.Kind != nostr.KindClientAuthentication {
+	if !nostrwire.Verify(ev) || ev.Kind != nostr.KindClientAuthentication {
 		s.authFailed.Add(1)
 		_ = c.send([]any{"OK", ev.ID, false, "invalid: bad auth signature or kind"})
 		return
 	}
-	if tag := ev.Tags.GetFirst([]string{"challenge"}); tag == nil || tag.Value() != c.challenge {
+	if firstTag(ev, "challenge") != c.challenge {
 		s.authFailed.Add(1)
 		_ = c.send([]any{"OK", ev.ID, false, "restricted: challenge mismatch"})
 		return
 	}
-	if tag := ev.Tags.GetFirst([]string{"relay"}); tag == nil || strings.TrimSpace(tag.Value()) == "" {
+	if strings.TrimSpace(firstTag(ev, "relay")) == "" {
 		s.authFailed.Add(1)
 		_ = c.send([]any{"OK", ev.ID, false, "invalid: missing relay tag"})
 		return
@@ -289,16 +290,16 @@ func (s *relayServer) handleAuth(c *clientConn, raw json.RawMessage) {
 		_ = c.send([]any{"OK", ev.ID, false, "invalid: auth timestamp outside allowed window"})
 		return
 	}
-	c.authed = ev.PubKey
+	c.authed = true
 	s.authSuccess.Add(1)
 	_ = c.send([]any{"OK", ev.ID, true, ""})
 }
 
 func (s *relayServer) handleEvent(c *clientConn, raw json.RawMessage) {
-	var ev nostr.Event
-	if err := json.Unmarshal(raw, &ev); err != nil {
+	ev, err := nostrwire.DecodeEvent(raw)
+	if err != nil {
 		s.eventsRejected.Add(1)
-		_ = c.send([]any{"OK", "", false, "invalid: malformed event"})
+		_ = c.send([]any{"OK", nostrwire.SentID(raw), false, "invalid: " + err.Error()})
 		return
 	}
 	if ev.Kind == nostr.KindClientAuthentication {
@@ -306,15 +307,14 @@ func (s *relayServer) handleEvent(c *clientConn, raw json.RawMessage) {
 		_ = c.send([]any{"OK", ev.ID, false, "invalid: kind 22242 cannot be published as EVENT"})
 		return
 	}
-	if s.cfg.RequireAuth && c.authed == "" {
+	if s.cfg.RequireAuth && !c.authed {
 		s.eventsRejected.Add(1)
 		_ = c.send([]any{"OK", ev.ID, false, "auth-required: NIP-42 authentication required"})
 		return
 	}
-	ok, err := ev.CheckSignature()
-	if err != nil || !ok {
+	if !nostrwire.Verify(ev) {
 		s.eventsRejected.Add(1)
-		_ = c.send([]any{"OK", ev.ID, false, "invalid: bad event signature"})
+		_ = c.send([]any{"OK", ev.ID, false, "invalid: bad event id or signature"})
 		return
 	}
 
@@ -326,7 +326,7 @@ func (s *relayServer) handleEvent(c *clientConn, raw json.RawMessage) {
 		s.events = append(s.events, ev)
 		for peer := range s.conns {
 			for subID, filters := range peer.subs {
-				if filters.Match(&ev) {
+				if slices.ContainsFunc(filters, func(f eventFilter) bool { return f.matches(ev) }) {
 					targets = append(targets, delivery{peer: peer, subID: subID})
 				}
 			}
@@ -351,15 +351,15 @@ func (s *relayServer) handleReq(c *clientConn, rest []json.RawMessage) {
 	if err := json.Unmarshal(rest[0], &subID); err != nil || subID == "" {
 		return
 	}
-	if s.cfg.RequireAuth && c.authed == "" {
+	if s.cfg.RequireAuth && !c.authed {
 		_ = c.send([]any{"CLOSED", subID, "auth-required: NIP-42 authentication required"})
 		return
 	}
-	filters := make(nostr.Filters, 0, len(rest)-1)
+	filters := make([]eventFilter, 0, len(rest)-1)
 	for _, rawF := range rest[1:] {
-		var f nostr.Filter
-		if err := json.Unmarshal(rawF, &f); err != nil {
-			_ = c.send([]any{"CLOSED", subID, "invalid: malformed filter"})
+		f, err := decodeFilter(rawF)
+		if err != nil {
+			_ = c.send([]any{"CLOSED", subID, "invalid: " + err.Error()})
 			return
 		}
 		filters = append(filters, f)
@@ -378,14 +378,14 @@ func (s *relayServer) handleReq(c *clientConn, rest []json.RawMessage) {
 			}
 			return 1
 		}
-		return strings.Compare(a.ID, b.ID)
+		return bytes.Compare(a.ID[:], b.ID[:])
 	})
 
-	sent := make(map[string]struct{})
+	sent := make(map[nostr.ID]struct{})
 	for _, f := range filters {
 		count := 0
 		for i := range snapshot {
-			if !f.Matches(&snapshot[i]) {
+			if !f.matches(snapshot[i]) {
 				continue
 			}
 			if _, ok := sent[snapshot[i].ID]; ok {
@@ -410,6 +410,15 @@ func (s *relayServer) handleClose(c *clientConn, raw json.RawMessage) {
 	s.mu.Lock()
 	delete(c.subs, subID)
 	s.mu.Unlock()
+}
+
+func firstTag(ev nostr.Event, name string) string {
+	for _, tag := range ev.Tags {
+		if len(tag) > 0 && tag[0] == name {
+			return strings.Join(tag[1:min(len(tag), 2)], "")
+		}
+	}
+	return ""
 }
 
 func (c *clientConn) send(v any) error {

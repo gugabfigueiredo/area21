@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
@@ -9,32 +8,36 @@ import (
 	"slices"
 	"strconv"
 
-	"github.com/nbd-wtf/go-nostr"
+	"fiatjaf.com/nostr"
+	"github.com/gugabfigueiredo/area21/internal/nostrwire"
 )
 
 const maxReceiptRelays = 10
 
-var eventCoordinate = regexp.MustCompile(`^[0-9]+:[0-9a-f]{64}:`)
+var (
+	hex32           = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	eventCoordinate = regexp.MustCompile(`^[0-9]+:[0-9a-f]{64}:`)
+)
 
 // WHY: the checks and their order follow NIP-57 Appendix D https://github.com/nostr-protocol/nips/blob/master/57.md
 func parseZapRequest(raw string, amountMsat int64, receiptPubKey string) (nostr.Event, error) {
-	var ev nostr.Event
-	if err := json.Unmarshal([]byte(raw), &ev); err != nil {
-		return nostr.Event{}, errors.New("zap request is not a nostr event")
+	ev, err := nostrwire.DecodeEvent([]byte(raw))
+	if err != nil {
+		return nostr.Event{}, fmt.Errorf("zap request is not a nostr event: %w", err)
 	}
 	if ev.Kind != nostr.KindZapRequest {
 		return nostr.Event{}, fmt.Errorf("zap request has kind %d, want %d", ev.Kind, nostr.KindZapRequest)
 	}
-	if ok, err := ev.CheckSignature(); err != nil || !ok || !ev.CheckID() {
+	if !nostrwire.Verify(ev) {
 		return nostr.Event{}, errors.New("zap request signature is not valid")
 	}
 	if n := len(tagValues(ev, "p")); n != 1 {
 		return nostr.Event{}, fmt.Errorf("zap request has %d p tags, want 1", n)
 	}
-	if !nostr.IsValid32ByteHex(tagValue(ev, "p")) {
+	if !hex32.MatchString(tagValue(ev, "p")) {
 		return nostr.Event{}, errors.New("zap request p tag is not a public key")
 	}
-	if events := tagValues(ev, "e"); len(events) > 1 || (len(events) == 1 && !nostr.IsValid32ByteHex(events[0])) {
+	if events := tagValues(ev, "e"); len(events) > 1 || (len(events) == 1 && !hex32.MatchString(events[0])) {
 		return nostr.Event{}, errors.New("zap request must have at most one valid e tag")
 	}
 	if len(relaysOf(ev)) == 0 {
@@ -54,8 +57,8 @@ func parseZapRequest(raw string, amountMsat int64, receiptPubKey string) (nostr.
 	return ev, nil
 }
 
-func newZapReceipt(request nostr.Event, rawRequest string, inv invoice, settled invoiceState, key string) (nostr.Event, error) {
-	tags := nostr.Tags{{"p", tagValue(request, "p")}, {"P", request.PubKey}}
+func newZapReceipt(request nostr.Event, rawRequest string, inv invoice, settled invoiceState, key nostr.SecretKey) (nostr.Event, error) {
+	tags := nostr.Tags{{"p", tagValue(request, "p")}, {"P", request.PubKey.Hex()}}
 	for _, name := range []string{"e", "a", "k"} {
 		if value := tagValue(request, name); value != "" {
 			tags = append(tags, nostr.Tag{name, value})
@@ -67,7 +70,7 @@ func newZapReceipt(request nostr.Event, rawRequest string, inv invoice, settled 
 		nostr.Tag{"preimage", settled.Preimage},
 	)
 	receipt := nostr.Event{Kind: nostr.KindZap, CreatedAt: nostr.Timestamp(settled.SettledAt), Tags: tags}
-	if err := receipt.Sign(key); err != nil {
+	if err := nostrwire.Sign(&receipt, key); err != nil {
 		return nostr.Event{}, fmt.Errorf("sign zap receipt: %w", err)
 	}
 	return receipt, nil

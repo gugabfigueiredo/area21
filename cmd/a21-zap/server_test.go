@@ -20,8 +20,8 @@ import (
 	"testing/synctest"
 	"time"
 
+	"fiatjaf.com/nostr"
 	"github.com/gorilla/websocket"
-	"github.com/nbd-wtf/go-nostr"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -51,7 +51,7 @@ func TestZapServer_PayParams(t *testing.T) {
 func TestZapServer_Callback(t *testing.T) {
 	request := signed(t, nostr.KindZapRequest, nostr.Tags{{"relays", testRelay}, {"p", recipient}, {"amount", "21000"}}).String()
 	commented := nostr.Event{Kind: nostr.KindZapRequest, CreatedAt: 1700000000, Content: "+1 great post ;)", Tags: nostr.Tags{{"relays", testRelay}, {"p", recipient}}}
-	require.NoError(t, commented.Sign(senderKey))
+	require.NoError(t, commented.Sign(nostr.MustSecretKeyFromHex(senderKey)))
 	punctuated := commented.String()
 	const priced = `{"pr":"lnbcrt1","routes":[]}`
 	const outOfRange = `{"status":"ERROR","reason":"amount must be between 1000 and 100000000 millisatoshis"}`
@@ -72,7 +72,7 @@ func TestZapServer_Callback(t *testing.T) {
 		{name: "amount above the maximum - should be refused", query: url.Values{"amount": {"100000001"}}, expectedOutput: outOfRange},
 		{name: "no amount - should be refused", expectedOutput: outOfRange},
 		{name: "unknown user - should be refused", user: "bob", query: url.Values{"amount": {"21000"}}, expectedOutput: `{"status":"ERROR","reason":"unknown user"}`},
-		{name: "empty zap request - should be refused, not treated as a plain payment", query: url.Values{"amount": {"21000"}, "nostr": {""}}, expectedOutput: `{"status":"ERROR","reason":"zap request is not a nostr event"}`},
+		{name: "empty zap request - should be refused, not treated as a plain payment", query: url.Values{"amount": {"21000"}, "nostr": {""}}, expectedOutput: `{"status":"ERROR","reason":"zap request is not a nostr event: event is not a JSON object"}`},
 		{name: "comment with a raw semicolon - should still be a zap", rawQuery: "amount=21000&nostr=" + strings.ReplaceAll(url.QueryEscape(punctuated), "%3B", ";"), expectedOutput: priced, expectedDescriptions: []string{punctuated}},
 		{name: "comment with a raw plus sign - should still be a zap", rawQuery: "amount=21000&nostr=" + strings.NewReplacer("+", "%20", "%2B", "+").Replace(url.QueryEscape(punctuated)), expectedOutput: priced, expectedDescriptions: []string{punctuated}},
 		{name: "broken escape in the zap request - should be refused, not treated as a plain payment", rawQuery: "amount=21000&nostr=%zz", expectedOutput: `{"status":"ERROR","reason":"query is not valid"}`},
@@ -245,9 +245,10 @@ func TestLoadConfig(t *testing.T) {
 		expectedOutput config
 		expectedError  error
 	}{
-		{name: "everything set - should load", expectedOutput: config{Listen: ":8080", User: "alice", LNDURL: "https://lnd:8080", LNDCert: []byte("PEM"), LNDMacaroon: "0201", NostrKey: serviceKey}},
+		{name: "everything set - should load", expectedOutput: config{Listen: ":8080", User: "alice", LNDURL: "https://lnd:8080", LNDCert: []byte("PEM"), LNDMacaroon: "0201", NostrKey: nostr.MustSecretKeyFromHex(serviceKey)}},
 		{name: "no user - should name the variable", unset: "A21_ZAP_USER", expectedError: errors.New("A21_ZAP_USER is required")},
 		{name: "empty macaroon - should name the secret", secret: "lnd.macaroon.hex", value: " \n", expectedError: errors.New("secret lnd.macaroon.hex is empty")},
+		{name: "nostr key is too short - should refuse to start", secret: "nostr.key", value: serviceKey[1:], expectedError: errors.New("secret nostr.key is not a 32-byte hex key")},
 		{name: "malformed nostr key - should refuse to start", secret: "nostr.key", value: "nsec1", expectedError: errors.New("secret nostr.key is not a 32-byte hex key")},
 	}
 	for _, tc := range tt {
@@ -274,8 +275,7 @@ func TestLoadConfig(t *testing.T) {
 
 func newTestServer(t *testing.T, lnd invoicer) *zapServer {
 	t.Helper()
-	s, err := newZapServer(t.Context(), config{User: "alice", NostrKey: serviceKey}, lnd, slog.New(slog.DiscardHandler))
-	require.NoError(t, err)
+	s := newZapServer(t.Context(), config{User: "alice", NostrKey: nostr.MustSecretKeyFromHex(serviceKey)}, lnd, slog.New(slog.DiscardHandler))
 	return s
 }
 

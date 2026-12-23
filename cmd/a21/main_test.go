@@ -151,20 +151,20 @@ func TestRun(t *testing.T) {
 			name:           "relay build - should build Dockerfile.relay and import into k3d",
 			args:           []string{"relay", "build", "--dir", "/tmp/repo", "--cluster", "area21"},
 			runner:         &labRunnerStub{},
-			expectedOutput: "image=ghcr.io/gugabfigueiredo/area21-relay:0.1.0 cluster=area21\n",
+			expectedOutput: "image=ghcr.io/gugabfigueiredo/area21-relay:0.2.0 cluster=area21\n",
 			expectedRunCalled: []string{
-				"docker build -f /tmp/repo/Dockerfile.relay -t ghcr.io/gugabfigueiredo/area21-relay:0.1.0 /tmp/repo",
-				"k3d image import ghcr.io/gugabfigueiredo/area21-relay:0.1.0 -c area21",
+				"docker build -f /tmp/repo/Dockerfile.relay -t ghcr.io/gugabfigueiredo/area21-relay:0.2.0 /tmp/repo",
+				"k3d image import ghcr.io/gugabfigueiredo/area21-relay:0.2.0 -c area21",
 			},
 		},
 		{
 			name:           "zap build - should build Dockerfile.zap and import into k3d",
 			args:           []string{"zap", "build", "--dir", "/tmp/repo", "--cluster", "area21"},
 			runner:         &labRunnerStub{},
-			expectedOutput: "image=ghcr.io/gugabfigueiredo/area21-zap:0.1.0 cluster=area21\n",
+			expectedOutput: "image=ghcr.io/gugabfigueiredo/area21-zap:0.2.0 cluster=area21\n",
 			expectedRunCalled: []string{
-				"docker build -f /tmp/repo/Dockerfile.zap -t ghcr.io/gugabfigueiredo/area21-zap:0.1.0 /tmp/repo",
-				"k3d image import ghcr.io/gugabfigueiredo/area21-zap:0.1.0 -c area21",
+				"docker build -f /tmp/repo/Dockerfile.zap -t ghcr.io/gugabfigueiredo/area21-zap:0.2.0 /tmp/repo",
+				"k3d image import ghcr.io/gugabfigueiredo/area21-zap:0.2.0 -c area21",
 			},
 		},
 		{

@@ -24,7 +24,7 @@ components:
     milestone: M1
   khatru:
     repository: ghcr.io/gugabfigueiredo/area21-relay
-    tag: "0.1.0"
+    tag: "0.2.0"
     milestone: M1
   prometheus:
     repository: prom/prometheus
@@ -44,7 +44,7 @@ components:
     milestone: M3
   zap:
     repository: ghcr.io/gugabfigueiredo/area21-zap
-    tag: "0.1.0"
+    tag: "0.2.0"
     milestone: M3
   mailpit:
     repository: axllent/mailpit

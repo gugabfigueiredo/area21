@@ -8,8 +8,8 @@ import (
 	"fmt"
 	"path/filepath"
 
+	"fiatjaf.com/nostr"
 	"github.com/gugabfigueiredo/area21/versions"
-	"github.com/nbd-wtf/go-nostr"
 )
 
 const (
@@ -28,11 +28,7 @@ func (m *Manager) createZapSecret(ctx context.Context, kc, ns string, creds *Cre
 	if err != nil {
 		return err
 	}
-	key := nostr.GeneratePrivateKey()
-	pub, err := nostr.GetPublicKey(key)
-	if err != nil {
-		return fmt.Errorf("%w: derive zap nostr key: %w", ErrLabFault, err)
-	}
+	key := nostr.Generate()
 	secret, err := json.Marshal(map[string]any{
 		"apiVersion": "v1",
 		"kind":       "Secret",
@@ -40,7 +36,7 @@ func (m *Manager) createZapSecret(ctx context.Context, kc, ns string, creds *Cre
 		"stringData": map[string]string{
 			"lnd.cert":         creds.LNDTLSCert,
 			"lnd.macaroon.hex": hex.EncodeToString(macaroon),
-			"nostr.key":        key,
+			"nostr.key":        key.Hex(),
 		},
 	})
 	if err != nil {
@@ -49,7 +45,7 @@ func (m *Manager) createZapSecret(ctx context.Context, kc, ns string, creds *Cre
 	if _, err := m.runner.RunInput(ctx, secret, "kubectl", m.kubectlArgs(kc, "create", "-f", "-")...); err != nil {
 		return fmt.Errorf("%w: create zap secret: %w", ErrLabFault, err)
 	}
-	creds.ZapNostrPubKey = pub
+	creds.ZapNostrPubKey = key.Public().Hex()
 	return nil
 }
 

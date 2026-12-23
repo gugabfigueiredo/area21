@@ -15,9 +15,10 @@ import (
 	"strings"
 	"time"
 
+	"fiatjaf.com/nostr"
 	"github.com/gorilla/websocket"
+	"github.com/gugabfigueiredo/area21/internal/nostrwire"
 	"github.com/gugabfigueiredo/area21/lab"
-	"github.com/nbd-wtf/go-nostr"
 )
 
 const (
@@ -85,7 +86,7 @@ func checkZap(ctx context.Context, client *http.Client, env lab.Env) (string, []
 	}
 	delivery := time.Since(start)
 	if err := checkZapReceipt(receipt, zap); err != nil {
-		return "", nil, fmt.Errorf("zap receipt %.12s: %w", receipt.ID, err)
+		return "", nil, fmt.Errorf("zap receipt %.12s: %w", receipt.ID.Hex(), err)
 	}
 	if err := requireSingleReceipt(ctx, env.Endpoints.NostrRelayWS, request); err != nil {
 		return "", nil, err
@@ -95,7 +96,7 @@ func checkZap(ctx context.Context, client *http.Client, env lab.Env) (string, []
 		{Component: "zap", Variant: relay, Name: "area21_zap_settle_seconds", Help: "Time for cln-alice to pay a zap invoice.", Value: settle.Seconds()},
 		{Component: "zap", Variant: relay, Name: "area21_zap_receipt_seconds", Help: "Time from a paid zap invoice to its receipt on the relay.", Value: delivery.Seconds()},
 	}
-	return fmt.Sprintf("receipt=%.12s amount_msat=%d signature+preimage verified, forged and malformed requests refused", receipt.ID, zapAmountMsat), samples, nil
+	return fmt.Sprintf("receipt=%.12s amount_msat=%d signature+preimage verified, forged and malformed requests refused", receipt.ID.Hex(), zapAmountMsat), samples, nil
 }
 
 func fetchPayParams(ctx context.Context, client *http.Client, env lab.Env) (lnurlPayParams, error) {
@@ -152,7 +153,7 @@ func badZapRequests() ([]badZapRequest, error) {
 	staleID := valid
 	staleID.Content = "changed after signing"
 	foreignSignature := staleID
-	foreignSignature.ID = foreignSignature.GetID()
+	foreignSignature.ID = nostrwire.EventID(foreignSignature)
 	bad := []badZapRequest{
 		{name: "content changed after signing", request: staleID, amount: zapAmountMsat},
 		{name: "a signature for other content", request: foreignSignature, amount: zapAmountMsat},
@@ -166,9 +167,9 @@ func badZapRequests() ([]badZapRequest, error) {
 		change func(nostr.Tags) nostr.Tags
 	}{
 		{name: "no tags", change: func(nostr.Tags) nostr.Tags { return nostr.Tags{} }},
-		{name: "two recipients", change: add("p", valid.PubKey)},
-		{name: "two notes", change: add("e", valid.ID)},
-		{name: "a foreign P tag", change: add("P", valid.PubKey)},
+		{name: "two recipients", change: add("p", valid.PubKey.Hex())},
+		{name: "two notes", change: add("e", valid.ID.Hex())},
+		{name: "a foreign P tag", change: add("P", valid.PubKey.Hex())},
 		{name: "a malformed address", change: func(tags nostr.Tags) nostr.Tags {
 			return append(slices.DeleteFunc(tags, func(tag nostr.Tag) bool { return tag[0] == "a" }), nostr.Tag{"a", "area21"})
 		}},
@@ -326,11 +327,11 @@ func pollZapReceipts(ctx context.Context, wsURL string, request nostr.Event, wit
 
 // WHY: receipt rules are NIP-57 Appendix E and F https://github.com/nostr-protocol/nips/blob/master/57.md
 func checkZapReceipt(receipt nostr.Event, zap paidZap) error {
-	if ok, err := receipt.CheckSignature(); err != nil || !ok || !receipt.CheckID() {
+	if !nostrwire.Verify(receipt) {
 		return errors.New("signature is not valid")
 	}
-	if receipt.PubKey != zap.signer {
-		return fmt.Errorf("signed by %q, not by the announced key %q", receipt.PubKey, zap.signer)
+	if receipt.PubKey.Hex() != zap.signer {
+		return fmt.Errorf("signed by %q, not by the announced key %q", receipt.PubKey.Hex(), zap.signer)
 	}
 	if int64(receipt.CreatedAt) != zap.paidAt {
 		return fmt.Errorf("created_at is %d, but the invoice was paid at %d", receipt.CreatedAt, zap.paidAt)
@@ -342,7 +343,7 @@ func checkZapReceipt(receipt nostr.Event, zap paidZap) error {
 		{"p", zap.request.Tags.Find("p")[1]},
 		{"e", zap.request.Tags.Find("e")[1]},
 		{"a", zap.request.Tags.Find("a")[1]},
-		{"P", zap.request.PubKey},
+		{"P", zap.request.PubKey.Hex()},
 		{"bolt11", zap.bolt11},
 		{"description", zap.raw},
 		{"preimage", zap.preimage},
@@ -359,10 +360,7 @@ func checkZapReceipt(receipt nostr.Event, zap paidZap) error {
 }
 
 func newZapRequest(change func(nostr.Tags) nostr.Tags) (nostr.Event, error) {
-	recipient, err := nostr.GetPublicKey(nostr.GeneratePrivateKey())
-	if err != nil {
-		return nostr.Event{}, err
-	}
+	recipient := nostr.Generate().Public().Hex()
 	note := sha256.Sum256([]byte(recipient))
 	request := nostr.Event{
 		Kind:      nostr.KindZapRequest,
@@ -379,7 +377,7 @@ func newZapRequest(change func(nostr.Tags) nostr.Tags) (nostr.Event, error) {
 	if change != nil {
 		request.Tags = change(request.Tags)
 	}
-	if err := request.Sign(nostr.GeneratePrivateKey()); err != nil {
+	if err := nostrwire.Sign(&request, nostr.Generate()); err != nil {
 		return nostr.Event{}, fmt.Errorf("sign zap request: %w", err)
 	}
 	return request, nil
@@ -463,7 +461,7 @@ func findZapReceipts(ctx context.Context, wsURL string, request nostr.Event) ([]
 	defer conn.Close()
 	_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
 	_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
-	filter := nostr.Filter{Kinds: []int{nostr.KindZap}, Tags: nostr.TagMap{"p": {request.Tags.Find("p")[1]}}}
+	filter := nostr.Filter{Kinds: []nostr.Kind{nostr.KindZap}, Tags: nostr.TagMap{"p": {request.Tags.Find("p")[1]}}}
 	if err := conn.WriteJSON([]any{"REQ", sub, filter}); err != nil {
 		return nil, fmt.Errorf("query zap receipts: %w", err)
 	}
@@ -480,8 +478,8 @@ func findZapReceipts(ctx context.Context, wsURL string, request nostr.Event) ([]
 		_ = json.Unmarshal(frame[0], &verb)
 		switch {
 		case verb == "EVENT" && len(frame) == 3:
-			var ev nostr.Event
-			if err := json.Unmarshal(frame[2], &ev); err != nil {
+			ev, err := nostrwire.DecodeEvent(frame[2])
+			if err != nil {
 				return nil, fmt.Errorf("decode zap receipt: %w", err)
 			}
 			receipts = append(receipts, ev)

@@ -9,10 +9,10 @@ import (
 	"strings"
 	"testing"
 
+	"fiatjaf.com/nostr"
 	"github.com/gorilla/websocket"
 	"github.com/gugabfigueiredo/area21/lab"
 	"github.com/gugabfigueiredo/area21/versions"
-	"github.com/nbd-wtf/go-nostr"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -43,6 +43,17 @@ func TestRunAll_RelayContracts(t *testing.T) {
 			name:           "forged signature is accepted - should fail nip01-roundtrip",
 			relay:          fakeRelay{acceptsForged: true},
 			expectedOutput: map[string]string{"nip11-info": "", "nip01-roundtrip": `relay accepted forged event signature: msg=""`},
+		},
+		{
+			name:           "relay returns a kind that only looks right in 16 bits - should fail nip01-roundtrip",
+			relay:          fakeRelay{wire: swapText(`"kind":1,`, `"kind":65537,`)},
+			expectedOutput: map[string]string{"nip11-info": "", "nip01-roundtrip": "query event: kind must be a number from 0 to 65535"},
+		},
+		{
+			name:           "auth relay returns a malformed id - should fail nip42-auth",
+			requireAuth:    true,
+			relay:          fakeRelay{auth: true, wire: swapText(`"id":"`, `"id":"p`)},
+			expectedOutput: map[string]string{"nip11-info": "", "nip42-auth": `authenticated REQ query failed: got="` + strings.Repeat("0", 64) + `" err=id must be 64 lowercase hex digits`},
 		},
 		{
 			name:           "auth relay that enforces nip42 - should pass nip42-auth",
@@ -147,6 +158,7 @@ type fakeRelay struct {
 	acceptsForged bool
 	auth          bool
 	unguarded     bool
+	wire          func(string) string
 }
 
 func (f fakeRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -168,7 +180,7 @@ func (f fakeRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = conn.WriteJSON([]any{"AUTH", "challenge"})
 	}
 	guarded := f.auth && !f.unguarded
-	stored := make(map[string]nostr.Event)
+	stored := make(map[nostr.ID]nostr.Event)
 	for {
 		var frame []json.RawMessage
 		if err := conn.ReadJSON(&frame); err != nil {
@@ -183,7 +195,7 @@ func (f fakeRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case "EVENT":
 			var ev nostr.Event
 			_ = json.Unmarshal(frame[1], &ev)
-			valid, _ := ev.CheckSignature()
+			valid := ev.VerifySignature()
 			switch {
 			case guarded:
 				_ = conn.WriteJSON([]any{"OK", ev.ID, false, "auth-required: log in"})
@@ -202,7 +214,11 @@ func (f fakeRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			var filter nostr.Filter
 			_ = json.Unmarshal(frame[2], &filter)
 			if ev, ok := stored[filter.IDs[0]]; ok && !f.forgetful {
-				_ = conn.WriteJSON([]any{"EVENT", sub, ev})
+				raw := ev.String()
+				if f.wire != nil {
+					raw = f.wire(raw)
+				}
+				_ = conn.WriteMessage(websocket.TextMessage, []byte(`["EVENT","`+sub+`",`+raw+`]`))
 			}
 			_ = conn.WriteJSON([]any{"EOSE", sub})
 		}

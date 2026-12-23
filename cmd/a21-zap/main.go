@@ -13,7 +13,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/nbd-wtf/go-nostr"
+	"fiatjaf.com/nostr"
 )
 
 type config struct {
@@ -22,7 +22,7 @@ type config struct {
 	LNDURL      string
 	LNDCert     []byte
 	LNDMacaroon string
-	NostrKey    string
+	NostrKey    nostr.SecretKey
 }
 
 func main() {
@@ -45,10 +45,7 @@ func run() error {
 	defer stop()
 
 	log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
-	s, err := newZapServer(ctx, cfg, lnd, log)
-	if err != nil {
-		return err
-	}
+	s := newZapServer(ctx, cfg, lnd, log)
 	srv := &http.Server{Addr: cfg.Listen, Handler: s.handler(), ReadHeaderTimeout: 10 * time.Second}
 	stopped := make(chan struct{})
 	go func() {
@@ -95,9 +92,10 @@ func loadConfig(getenv func(string) string) (config, error) {
 	if err := errors.Join(certErr, macaroonErr, keyErr); err != nil {
 		return config{}, err
 	}
-	if !nostr.IsValid32ByteHex(key) {
+	nostrKey, err := nostr.SecretKeyFromHex(key)
+	if err != nil || !hex32.MatchString(key) {
 		return config{}, errors.New("secret nostr.key is not a 32-byte hex key")
 	}
-	cfg.LNDCert, cfg.LNDMacaroon, cfg.NostrKey = []byte(cert), macaroon, key
+	cfg.LNDCert, cfg.LNDMacaroon, cfg.NostrKey = []byte(cert), macaroon, nostrKey
 	return cfg, nil
 }

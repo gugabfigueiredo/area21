@@ -15,9 +15,9 @@ import (
 	"testing"
 	"time"
 
+	"fiatjaf.com/nostr"
 	"github.com/gorilla/websocket"
 	"github.com/gugabfigueiredo/area21/lab"
-	"github.com/nbd-wtf/go-nostr"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -29,11 +29,9 @@ const (
 )
 
 func TestCheckZap(t *testing.T) {
-	pub, err := nostr.GetPublicKey(zapServiceKey)
-	require.NoError(t, err)
-	otherKey := nostr.GeneratePrivateKey()
-	otherPub, err := nostr.GetPublicKey(otherKey)
-	require.NoError(t, err)
+	pub := nostr.MustSecretKeyFromHex(zapServiceKey).Public().Hex()
+	otherKey := nostr.Generate()
+	otherPub := otherKey.Public().Hex()
 
 	tt := []struct {
 		name          string
@@ -66,6 +64,9 @@ func TestCheckZap(t *testing.T) {
 		{name: "two different receipts - should fail", world: &zapWorld{twice: true}, expectedError: "relay holds 2 receipts for one zap"},
 		{name: "receipt is signed by another key - should fail", world: &zapWorld{signKey: otherKey}, expectedError: `signed by "` + otherPub + `", not by the announced key "` + pub + `"`},
 		{name: "receipt changed after signing - should fail", world: &zapWorld{tamper: func(ev *nostr.Event) { ev.Content = "forged" }}, expectedError: "signature is not valid"},
+		{name: "receipt kind only looks right in 16 bits - should fail", world: &zapWorld{wire: swapText(`"kind":9735`, `"kind":75271`)}, expectedError: "decode zap receipt: kind must be a number from 0 to 65535"},
+		{name: "receipt has its key in capitals - should fail", world: &zapWorld{wire: swapText(`"pubkey":"`+pub, `"pubkey":"`+strings.ToUpper(pub))}, expectedError: "decode zap receipt: pubkey must be 64 lowercase hex digits"},
+		{name: "receipt id has a letter outside hex - should fail", world: &zapWorld{wire: swapText(`"id":"`, `"id":"p`)}, expectedError: "decode zap receipt: id must be 64 lowercase hex digits"},
 		{name: "receipt has another date - should fail", world: &zapWorld{receipt: func(ev *nostr.Event) { ev.CreatedAt++ }}, expectedError: "created_at is 1700000001, but the invoice was paid at 1700000000"},
 		{name: "receipt has content - should fail", world: &zapWorld{receipt: func(ev *nostr.Event) { ev.Content = "hi" }}, expectedError: `content is not empty: "hi"`},
 		{name: "receipt names another note - should fail", world: &zapWorld{receipt: setTag("e", "other")}, expectedError: `e tag is ["other"], want`},
@@ -171,9 +172,10 @@ type zapWorld struct {
 	payStatus     string
 	payPreimage   string
 	invoiceState  string
-	signKey       string
+	signKey       nostr.SecretKey
 	receipt       func(*nostr.Event)
 	tamper        func(*nostr.Event)
+	wire          func(string) string
 
 	mu       sync.Mutex
 	request  string
@@ -215,8 +217,7 @@ func (w *zapWorld) start(t *testing.T) (*http.Client, lab.Env) {
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 
-	pub, err := nostr.GetPublicKey(zapServiceKey)
-	require.NoError(t, err)
+	pub := nostr.MustSecretKeyFromHex(zapServiceKey).Public().Hex()
 	env := lndEnv(lnd, "0201")
 	env.Relay = lab.RelayStrfry
 	env.Credentials.ZapNostrPubKey = pub
@@ -232,7 +233,7 @@ func (w *zapWorld) serveParams(rw http.ResponseWriter, r *http.Request) {
 		_, _ = rw.Write([]byte("down"))
 		return
 	}
-	pub, _ := nostr.GetPublicKey(zapServiceKey)
+	pub := nostr.MustSecretKeyFromHex(zapServiceKey).Public().Hex()
 	p := lnurlPayParams{
 		Callback: "http://" + r.Host + "/callback?user=alice", MinSendable: 1000, MaxSendable: 100000,
 		Metadata: plainMetadata, Tag: "payRequest", AllowsNostr: true, NostrPubKey: pub,
@@ -280,7 +281,7 @@ func brokenRule(ev nostr.Event, amount string) string {
 		}
 		return out
 	}
-	signed, _ := ev.CheckSignature()
+	signed := ev.VerifySignature()
 	switch {
 	case !ev.CheckID():
 		return "content changed after signing"
@@ -330,12 +331,12 @@ func (w *zapWorld) publish(preimage string) {
 	defer w.mu.Unlock()
 	var request nostr.Event
 	_ = json.Unmarshal([]byte(w.request), &request)
-	key := zapServiceKey
-	if w.signKey != "" {
+	key := nostr.MustSecretKeyFromHex(zapServiceKey)
+	if w.signKey != (nostr.SecretKey{}) {
 		key = w.signKey
 	}
 	receipt := nostr.Event{Kind: nostr.KindZap, CreatedAt: zapPaidAt, Tags: nostr.Tags{
-		{"p", request.Tags.Find("p")[1]}, {"e", request.Tags.Find("e")[1]}, {"a", request.Tags.Find("a")[1]}, {"P", request.PubKey},
+		{"p", request.Tags.Find("p")[1]}, {"e", request.Tags.Find("e")[1]}, {"a", request.Tags.Find("a")[1]}, {"P", request.PubKey.Hex()},
 		{"bolt11", "lnbcrt-zap"}, {"description", w.request}, {"preimage", preimage},
 	}}
 	if w.receipt != nil {
@@ -359,7 +360,7 @@ func (w *zapWorld) addLateReceipt() {
 	}
 	second := w.receipts[0]
 	second.Content = "again"
-	_ = second.Sign(zapServiceKey)
+	_ = second.Sign(nostr.MustSecretKeyFromHex(zapServiceKey))
 	w.receipts = append(w.receipts, second)
 }
 
@@ -382,7 +383,15 @@ func (w *zapWorld) serveRelay(rw http.ResponseWriter, r *http.Request) {
 	}
 	defer w.addLateReceipt()
 	for _, ev := range w.receipts {
-		_ = conn.WriteJSON([]any{"EVENT", sub, ev})
+		raw := ev.String()
+		if w.wire != nil {
+			raw = w.wire(raw)
+		}
+		_ = conn.WriteMessage(websocket.TextMessage, []byte(`["EVENT","`+sub+`",`+raw+`]`))
 	}
 	_ = conn.WriteJSON([]any{"EOSE", sub})
+}
+
+func swapText(from, to string) func(string) string {
+	return func(raw string) string { return strings.Replace(raw, from, to, 1) }
 }
