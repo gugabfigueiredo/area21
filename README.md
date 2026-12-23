@@ -39,6 +39,8 @@ a21 add demo strfry
 a21 add demo strfry --name strfry-2       # another relay, at ws://strfry-2:7777
 a21 add demo alby-hub --relay strfry,strfry-2   # a wallet is told its relays (needs lnd)
 a21 rm demo strfry              # remove one part and its data; the rest keeps running
+a21 stop demo lnd               # switch one part off; its address and data stay
+a21 start demo lnd              # and on again; returns when it is ready
 a21 status                      # which parts each lab has
 a21 mine <namespace> 6
 a21 fund <namespace> <bech32-addr> 1.5
@@ -78,6 +80,8 @@ a21 cluster destroy --force  # deletes the cluster with the scorecard and every 
 ```
 
 A lab can hold any number of relays and one of every other part. Each relay has its own address: `ws://<name>:7777` inside the lab and `ws://<name>.<run-id>.localhost:21080` from this machine. `up` starts at most one relay, `add` brings the others. A wallet gets its relays when you add it and keeps that list; with one relay in the lab you can leave `--relay` out. The zap service needs no list, because each payer names the relays for the receipt. To put another relay behind an address that is in use, remove the old one and give its name to the new one: `a21 add demo khatru --name strfry`. It starts empty. area21 does not repair what the parts make of that: Alby Hub, for one, announces itself only when it starts, so apps on the new relay cannot find it. Removing `bitcoind` or `lnd` leaves the parts that use it running without it. They cannot use a new one, so `add` refuses until you remove them. A relay added with `local:` stays in the lab until you press Ctrl-C.
+
+`stop` and `start` show what the other parts make of an outage; area21 does not restart or repair them for it. CLN, for one, ends itself after about a minute without `bitcoind`, and Kubernetes then retries it with pauses that grow to five minutes; `a21 stop demo cln` and `a21 start demo cln` skip the pause. Every part with data has a volume that lasts until `rm` or `down`, so the data also survives a pod that Kubernetes replaces. khatru, the zap service and a relay of your own without `data:` keep everything in memory and come back empty. `start` returns when that part is ready; the others may need some seconds more to reconnect, as Alby Hub does after LND returns. It refuses while something the part needs is stopped, except for a relay. A `local:` relay you stop and start yourself.
 
 Inside `area21/`, `.mise.toml` automatically scopes `KUBECONFIG` to `~/.config/area21/kubeconfig.yaml`. Outside `area21/`:
 

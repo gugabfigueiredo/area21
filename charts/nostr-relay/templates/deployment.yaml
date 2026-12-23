@@ -8,6 +8,8 @@ metadata:
     area21.dev/relay-variant: {{ .Values.variant | quote }}
 spec:
   replicas: 1
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       app.kubernetes.io/name: {{ .Values.name | quote }}
@@ -123,7 +125,8 @@ spec:
       {{- if or .Values.outside.data (and (not .Values.outside.name) (ne .Values.variant "khatru")) }}
       volumes:
         - name: data
-          emptyDir: {}
+          persistentVolumeClaim:
+            claimName: {{ .Values.name }}-data
         {{- if eq .Values.variant "strfry" }}
         - name: config
           configMap:

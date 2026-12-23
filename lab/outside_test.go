@@ -441,7 +441,7 @@ func TestNostrRelayChart_Outside(t *testing.T) {
 			`prometheus.io/scrape: "true" prometheus.io/port: "9" prometheus.io/path: "/m"`,
 			"area21.dev/relay-variant: \"my-relay\"", "enableServiceLinks: false", "imagePullPolicy: Never",
 			`args: ["--a=1,2","b c"]`, "containerPort: 9", `- name: "A" value: "x,y={\"z\"} \\ é"`,
-			`- name: data mountPath: "/data"`, `httpGet: path: "/up" port: ws`, "volumes: - name: data emptyDir: {}",
+			`- name: data mountPath: "/data"`, `httpGet: path: "/up" port: ws`, "volumes: - name: data persistentVolumeClaim: claimName: my-relay-data", "strategy: type: Recreate",
 		} {
 			assert.Contains(t, output, expected)
 		}

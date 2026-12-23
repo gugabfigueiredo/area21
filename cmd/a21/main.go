@@ -44,6 +44,8 @@ commands:
   up          create an isolated area21 namespace, empty or with a profile (--profile core) or parts (--parts bitcoind,strfry)
   add         add one part to a running lab (add <lab> <part>)
   rm          remove one part of a running lab with its data (rm <lab> <part>)
+  stop        stop one part and keep its address and data (stop <lab> <part>)
+  start       bring a stopped part back (start <lab> <part>)
   down        delete an area21-managed Kubernetes namespace
   status      list active area21-managed Kubernetes namespaces and their parts
   verify      run cross-seam contract checks in an ephemeral namespace (supports --override)
@@ -101,6 +103,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, d deps) e
 		return runAdd(ctx, args[1:], stdout, stderr, d)
 	case "rm":
 		return runRemove(ctx, args[1:], stdout, stderr, d)
+	case "stop", "start":
+		return runStopStart(ctx, args[0], args[1:], stdout, stderr, d)
 	case "down":
 		return runDown(ctx, args[1:], stdout, stderr, d)
 	case "status":
@@ -572,6 +576,45 @@ func runRemove(ctx context.Context, args []string, stdout, stderr io.Writer, d d
 		return nil
 	}
 	fmt.Fprintf(stderr, "a21: still running without %s: %s; a new %s cannot take its place, so remove them before you add one\n", removed.Part, users, removed.Part)
+	return nil
+}
+
+func runStopStart(ctx context.Context, action string, args []string, stdout, stderr io.Writer, d deps) error {
+	fs := flag.NewFlagSet(action, flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	kubeconfig := fs.String("kubeconfig", "", "path to isolated kubeconfig")
+	kubeCtx := fs.String("context", "", "kubernetes context")
+	rest, err := parseMixed(fs, args)
+	if err != nil {
+		return err
+	}
+	if len(rest) != 2 {
+		return fmt.Errorf("%w: %s takes <lab> <part>", errUsage, action)
+	}
+	kc, err := resolveKubeconfig(*kubeconfig)
+	if err != nil {
+		return err
+	}
+	mgr := lab.NewManager(d.labRun, lab.Options{Kubeconfig: kc, Context: *kubeCtx, Notice: notice(stderr)})
+	ns := labNamespace(rest[0])
+	if action == "start" {
+		if err := mgr.Start(ctx, ns, rest[1]); err != nil {
+			return err
+		}
+		fmt.Fprintf(stdout, "started %s in %s\n", strings.TrimSpace(rest[1]), ns)
+		return nil
+	}
+	stopped, err := mgr.Stop(ctx, ns, rest[1])
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(stdout, "stopped %s in %s\n", stopped.Part, ns)
+	if len(stopped.UsedBy) > 0 {
+		fmt.Fprintf(stderr, "a21: still running without %s: %s\n", stopped.Part, strings.Join(stopped.UsedBy, " and "))
+	}
+	if stopped.Forgets {
+		fmt.Fprintf(stderr, "a21: %s keeps its data in memory only, so it comes back without it\n", stopped.Part)
+	}
 	return nil
 }
 

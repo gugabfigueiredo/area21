@@ -47,6 +47,13 @@ func (f podFailure) isImageRefused() bool {
 
 // WHY: helm --wait only reports a timeout after 3m, so a container that cannot start is detected here instead.
 func (m *Manager) installRelease(ctx context.Context, kc, ns, release string, helmArgs []string) error {
+	return m.watched(ctx, kc, ns, release, func(ctx context.Context) error {
+		_, err := m.runner.Run(ctx, "helm", helmArgs...)
+		return err
+	})
+}
+
+func (m *Manager) watched(ctx context.Context, kc, ns, release string, rollout func(context.Context) error) error {
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 
@@ -58,7 +65,7 @@ func (m *Manager) installRelease(ctx context.Context, kc, ns, release string, he
 			cancel(err)
 		}
 	}()
-	_, err := m.runner.Run(ctx, "helm", helmArgs...)
+	err := rollout(ctx)
 	close(done)
 	<-watched
 

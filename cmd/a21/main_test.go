@@ -1165,6 +1165,16 @@ func TestRunAddRemove(t *testing.T) {
 			name: "chain under nodes - should say it cannot be replaced", args: []string{"rm", "--kubeconfig", kc, "demo", "bitcoind"}, running: []string{deployment("bitcoind", ""), deployment("cln-bob", ""), deployment("lnd", "")},
 			expectedOutput: "removed bitcoind from a21-demo\n", expectedStderr: "a21: still running without bitcoind: cln and lnd; a new bitcoind cannot take its place, so remove them before you add one\n",
 		},
+		{
+			name: "stop a relay without a volume - should say it forgets", args: []string{"stop", "--kubeconfig", kc, "demo", "khatru"}, running: []string{deployment("khatru", "khatru")},
+			expectedOutput: "stopped khatru in a21-demo\n", expectedStderr: "a21: khatru keeps its data in memory only, so it comes back without it\n",
+		},
+		{
+			name: "stop the chain under nodes - should name them", args: []string{"stop", "--kubeconfig", kc, "demo", "bitcoind"}, running: []string{strings.Replace(deployment("bitcoind", ""), `}}}}}`, `}},"spec":{"volumes":[{"name":"data","persistentVolumeClaim":{}}]}}}}`, 1), deployment("lnd", "")},
+			expectedOutput: "stopped bitcoind in a21-demo\n", expectedStderr: "a21: still running without bitcoind: lnd\n",
+		},
+		{name: "start - should confirm", args: []string{"start", "demo", "khatru", "--kubeconfig", kc}, running: []string{deployment("khatru", "khatru")}, expectedOutput: "started khatru in a21-demo\n"},
+		{name: "start without a part - should explain the form", args: []string{"start", "demo"}, expectedError: "usage: start takes <lab> <part>"},
 		{name: "nothing named - should explain the form", args: []string{"rm", "demo"}, expectedError: "usage: rm takes <lab> <part>"},
 	}
 	for _, tc := range tt {

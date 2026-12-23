@@ -22,7 +22,7 @@ const (
 	cliPrefix        = "bitcoin-cli -regtest -rpcuser=area21 -rpcpassword=area21pass "
 	blockCountCall   = cliPrefix + "getblockcount"
 	walletsCall      = cliPrefix + "listwallets"
-	createWalletCall = cliPrefix + "createwallet default false false  false true"
+	createWalletCall = cliPrefix + "createwallet default false false  false true true"
 
 	membersKC      = "/tmp/area21-kc.yaml"
 	membersCall    = "kubectl --kubeconfig " + membersKC + " -n a21-demo get deployments -o json"
@@ -79,6 +79,9 @@ func TestManager_Add_Refusals(t *testing.T) {
 		{name: "needs are missing - should name them all", running: []string{bitcoind}, part: "zap", expectedError: "invalid parts: zap needs lnd and a relay (strfry, nostr-rs-relay, khatru), which a21-demo does not have; add it first"},
 		{name: "new chain under old nodes - should refuse", running: []string{alice, bob, lnd}, part: "bitcoind", expectedError: "invalid parts: cln and lnd in a21-demo still depend on the bitcoind that was removed and cannot use a new one; remove them first"},
 		{name: "new lnd under an old wallet - should refuse", running: []string{bitcoind, strfry, hub}, part: "lnd", expectedError: "invalid parts: alby-hub in a21-demo still depend on the lnd that was removed and cannot use a new one; remove them first"},
+		{name: "wallet while lnd is stopped - should refuse", running: []string{bitcoind, stoppedJSON(lnd), strfry}, part: "alby-hub", expectedError: "part is stopped: cannot add alby-hub while lnd in a21-demo is stopped; start it first"},
+		{name: "lnd while the cln it opens a channel with is stopped - should refuse", running: []string{bitcoind, stoppedJSON(alice), bob}, part: "lnd", expectedError: "part is stopped: cannot add lnd while cln in a21-demo is stopped; start it first"},
+		{name: "cln while the lnd it gets a channel from is stopped - should refuse", running: []string{bitcoind, stoppedJSON(lnd)}, part: "cln", expectedError: "part is stopped: cannot add cln while lnd in a21-demo is stopped; start it first"},
 		{name: "program on this machine in a persistent lab - should refuse", namespace: stagingLab, part: "local:7777", expectedError: "invalid part: local-relay runs on this machine, so it cannot join a persistent lab"},
 		{name: "login on another relay - should refuse", part: "strfry", requireAuth: true, expectedError: "invalid relay option: --require-auth is only supported with khatru, got strfry"},
 		{name: "login on the only relay of a zap service - should refuse", running: []string{bitcoind, lnd, zap}, part: "khatru", requireAuth: true, expectedError: "invalid relay option: zap cannot log in to a relay, and a21-demo would have no relay without --require-auth"},
@@ -228,7 +231,7 @@ func TestManager_Add(t *testing.T) {
 	}{
 		{
 			name: "bitcoind lost its chain - should blame bitcoind before installing", replies: map[string]string{blockCountCall: "0"}, expectedComponent: "bitcoind",
-			expectedError: "add lnd: the running bitcoind lost its chain (0 blocks, a lab starts with 101), as when its pod is replaced; remove it and the parts that use it, then add them again",
+			expectedError: "add lnd: the running bitcoind lost its chain (0 blocks, a lab starts with 101); remove it and the parts that use it, then add them again",
 		},
 		{name: "running cln does not answer - should blame cln", replies: map[string]string{"lightning-cli --network=regtest getinfo": "{}"}, expectedComponent: "cln", expectedError: "add lnd: read the running cln: cln-alice getinfo returned no id"},
 	} {
@@ -327,9 +330,10 @@ func TestManager_WalletGetsItsRelays(t *testing.T) {
 	for _, name := range PartNames() {
 		manifest.Components[name] = versions.Component{Repository: name, Tag: "1"}
 	}
+	strfryJSON := deploymentJSON("a21-demo", "strfry", "strfry", "x:1")
 	running := func(more ...string) string {
 		return deploymentList(append(more, deploymentJSON("a21-demo", "bitcoind", "", "bitcoin/bitcoin:29.0"), deploymentJSON("a21-demo", "lnd", "", "x:1"),
-			deploymentJSON("a21-demo", "strfry", "strfry", "x:1"))...)
+			strfryJSON)...)
 	}
 	khatru := deploymentJSON("a21-demo", "khatru", "khatru", "x:1")
 	add := func(deployments string, relays ...string) error {
@@ -341,6 +345,10 @@ func TestManager_WalletGetsItsRelays(t *testing.T) {
 
 	t.Run("one relay in the lab - should use it", func(t *testing.T) {
 		require.NoError(t, add(running()))
+		assert.Equal(t, []string{"ws://strfry:7777"}, output)
+	})
+	t.Run("its relay is stopped - should still use it", func(t *testing.T) {
+		require.NoError(t, add(strings.Replace(running(), strfryJSON, stoppedJSON(strfryJSON), 1)))
 		assert.Equal(t, []string{"ws://strfry:7777"}, output)
 	})
 	t.Run("relays named - should use those in that order", func(t *testing.T) {

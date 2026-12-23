@@ -71,6 +71,9 @@ type member struct {
 	local       bool
 	requireAuth bool
 	relays      []string
+	stopped     bool
+	keepsData   bool
+	scratchData bool
 }
 
 type members []member
@@ -89,6 +92,9 @@ func (ms members) labels() []string {
 		label := m.name
 		if m.component != m.name {
 			label += "(" + m.component + ")"
+		}
+		if m.stopped {
+			label += ":stopped"
 		}
 		out = append(out, label)
 	}
@@ -229,38 +235,47 @@ func (m *Manager) Add(ctx context.Context, namespace string, opts AddOptions) (E
 
 // Remove deletes one part of a running lab with its data. The other parts keep running.
 func (m *Manager) Remove(ctx context.Context, namespace, name string, opts RemoveOptions) (Removal, error) {
+	var out Removal
+	err := m.withPart(ctx, namespace, name, func(kc, ns string, present members, part member) error {
+		if part.local && !opts.Force {
+			return fmt.Errorf("%w: press Ctrl-C there to remove %s, or pass --force when that command is gone", ErrPartHeld, part.name)
+		}
+		if err := m.uninstall(ctx, kc, ns, part.role, part.name); err != nil {
+			if ctx.Err() != nil {
+				return fmt.Errorf("remove %s: interrupted, so it may be gone or still ending: %w", part.name, ctx.Err())
+			}
+			return fmt.Errorf("remove %s: %w", part.name, err)
+		}
+		out = Removal{Part: part.name, Role: part.role, UsedBy: present.usersOf(part), Replaceable: replaceable(part.role)}
+		return nil
+	})
+	return out, err
+}
+
+func (m *Manager) withPart(ctx context.Context, namespace, name string, change func(kc, ns string, present members, part member) error) error {
 	kc, ns, err := m.labTarget(namespace)
 	if err != nil {
-		return Removal{}, err
+		return err
 	}
 	unlock, err := m.lockLab(ctx, ns)
 	if err != nil {
-		return Removal{}, err
+		return err
 	}
 	defer unlock()
 
 	if err := m.requireManagedNamespace(ctx, kc, ns); err != nil {
-		return Removal{}, err
+		return err
 	}
 	present, err := m.labMembers(ctx, kc, ns)
 	if err != nil {
-		return Removal{}, err
+		return err
 	}
 	name = strings.TrimSpace(name)
 	part, ok := present.named(name)
 	if !ok {
-		return Removal{}, fmt.Errorf("%w: %q (%s has: %s)", ErrPartNotFound, name, ns, describeMembers(present))
+		return fmt.Errorf("%w: %q (%s has: %s)", ErrPartNotFound, name, ns, describeMembers(present))
 	}
-	if part.local && !opts.Force {
-		return Removal{}, fmt.Errorf("%w: press Ctrl-C there to remove %s, or pass --force when that command is gone", ErrPartHeld, name)
-	}
-	if err := m.uninstall(ctx, kc, ns, part.role, name); err != nil {
-		if ctx.Err() != nil {
-			return Removal{}, fmt.Errorf("remove %s: interrupted, so it may be gone or still ending: %w", name, ctx.Err())
-		}
-		return Removal{}, fmt.Errorf("remove %s: %w", name, err)
-	}
-	return Removal{Part: name, Role: part.role, UsedBy: present.usersOf(part), Replaceable: replaceable(part.role)}, nil
+	return change(kc, ns, present, part)
 }
 
 func (m *Manager) labTarget(namespace string) (kc, ns string, err error) {
@@ -306,14 +321,11 @@ func checkAddition(ns string, present members, part Part, persistent bool) error
 	if other, taken := present.filling(part.Role); taken && part.Role != RoleRelay {
 		return fmt.Errorf("%w: %s already fills the %s role in %s; remove it first", ErrInvalidParts, other.name, part.Role, ns)
 	}
-	var missing []string
-	for _, need := range part.Needs {
-		if _, ok := present.filling(need); !ok {
-			missing = append(missing, describeRole(need))
-		}
-	}
-	if len(missing) > 0 {
+	if missing := missingRoles(present, part.Needs); len(missing) > 0 {
 		return fmt.Errorf("%w: %s needs %s, which %s does not have; add it first", ErrInvalidParts, part.Name, strings.Join(missing, " and "), ns)
+	}
+	if err := checkRunning(ns, present, "add "+part.Name, slices.Concat(part.Needs, channelPeers(part.Role))); err != nil {
+		return err
 	}
 	if replaceable(part.Role) {
 		return checkLocalLab(part, persistent)
@@ -420,7 +432,7 @@ func (m *Manager) reviveBitcoind(ctx context.Context, kc, ns string) error {
 		return err
 	}
 	if height < initialBlocks {
-		return fmt.Errorf("the running bitcoind lost its chain (%d blocks, a lab starts with %d), as when its pod is replaced; remove it and the parts that use it, then add them again", height, initialBlocks)
+		return fmt.Errorf("the running bitcoind lost its chain (%d blocks, a lab starts with %d); remove it and the parts that use it, then add them again", height, initialBlocks)
 	}
 	return m.ensureDescriptorWallet(ctx, kc, ns)
 }
@@ -576,6 +588,10 @@ func (m *Manager) uninstall(ctx context.Context, kc, ns string, role Role, name 
 			return fmt.Errorf("delete secret %s: %w", secret, err)
 		}
 	}
+	return m.waitPodsGone(ctx, kc, ns, releases)
+}
+
+func (m *Manager) waitPodsGone(ctx context.Context, kc, ns string, releases []string) error {
 	selector := nameLabel + " in (" + strings.Join(releases, ",") + ")"
 	if _, err := m.runner.Run(ctx, "kubectl", m.kubectlArgs(kc, "-n", ns, "wait", "--for=delete", "pod", "-l", selector, "--timeout="+removeTimeout.String())...); err != nil {
 		return fmt.Errorf("wait for the pods of %s to end: %w", strings.Join(releases, " "), err)
@@ -621,7 +637,11 @@ func decodeMembers(raw []byte) (map[string]members, error) {
 	for _, item := range list.Items {
 		found, ok := item.member()
 		ns := item.Metadata.Namespace
-		if _, seen := byLab[ns].named(found.name); !ok || seen {
+		if !ok {
+			continue
+		}
+		if i := slices.IndexFunc(byLab[ns], func(m member) bool { return m.name == found.name }); i >= 0 {
+			byLab[ns][i].stopped = byLab[ns][i].stopped || found.stopped
 			continue
 		}
 		byLab[ns] = append(byLab[ns], found)
@@ -640,6 +660,7 @@ type k8sDeployment struct {
 		Namespace string `json:"namespace"`
 	} `json:"metadata"`
 	Spec struct {
+		Replicas *int `json:"replicas"`
 		Template struct {
 			Metadata struct {
 				Labels map[string]string `json:"labels"`
@@ -652,6 +673,10 @@ type k8sDeployment struct {
 						Value string `json:"value"`
 					} `json:"env"`
 				} `json:"containers"`
+				Volumes []struct {
+					Name  string    `json:"name"`
+					Claim *struct{} `json:"persistentVolumeClaim"`
+				} `json:"volumes"`
 			} `json:"spec"`
 		} `json:"template"`
 	} `json:"spec"`
@@ -677,6 +702,12 @@ func (d k8sDeployment) member() (member, bool) {
 	}
 	if out.role == "" {
 		return member{}, false
+	}
+	out.stopped = d.Spec.Replicas != nil && *d.Spec.Replicas == 0
+	for _, volume := range d.Spec.Template.Spec.Volumes {
+		if volume.Name == "data" {
+			out.keepsData, out.scratchData = volume.Claim != nil, volume.Claim == nil
+		}
 	}
 	for _, c := range d.Spec.Template.Spec.Containers {
 		out.image = c.Image

@@ -44,6 +44,9 @@ func (m *Manager) Mine(ctx context.Context, namespace string, count int) (int, e
 	if err := m.requireManagedNamespace(ctx, kc, ns); err != nil {
 		return 0, err
 	}
+	if err := m.requireBitcoind(ctx, kc, ns, "mine"); err != nil {
+		return 0, err
+	}
 	return m.mineBlocks(ctx, kc, ns, count)
 }
 
@@ -65,6 +68,9 @@ func (m *Manager) Fund(ctx context.Context, namespace, address string, btcAmount
 		return "", err
 	}
 	if err := m.requireManagedNamespace(ctx, kc, ns); err != nil {
+		return "", err
+	}
+	if err := m.requireBitcoind(ctx, kc, ns, "fund"); err != nil {
 		return "", err
 	}
 	out, err := m.bitcoinCLI(ctx, kc, ns, "sendtoaddress", addr, strconv.FormatFloat(btcAmount, 'f', 8, 64))
@@ -96,7 +102,7 @@ func (m *Manager) ensureDescriptorWallet(ctx context.Context, kc, ns string) err
 	if err == nil && strings.Contains(string(out), `"default"`) {
 		return nil
 	}
-	if _, err := m.bitcoinCLI(ctx, kc, ns, "createwallet", "default", "false", "false", "", "false", "true"); err != nil {
+	if _, err := m.bitcoinCLI(ctx, kc, ns, "createwallet", "default", "false", "false", "", "false", "true", "true"); err != nil {
 		if _, loadErr := m.bitcoinCLI(ctx, kc, ns, "loadwallet", "default"); loadErr != nil {
 			return fmt.Errorf("create descriptor wallet: %w", err)
 		}

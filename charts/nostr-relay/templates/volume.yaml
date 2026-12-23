@@ -1,0 +1,14 @@
+{{- if or .Values.outside.data (and (not .Values.outside.name) (ne .Values.variant "khatru")) }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ .Values.name }}-data
+  labels:
+    app.kubernetes.io/managed-by: area21
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 1Gi
+{{- end }}

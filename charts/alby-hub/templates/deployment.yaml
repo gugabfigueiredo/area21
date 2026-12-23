@@ -79,7 +79,8 @@ spec:
             timeoutSeconds: 5
       volumes:
         - name: data
-          emptyDir: {}
+          persistentVolumeClaim:
+            claimName: alby-hub-data
         - name: lnd
           secret:
             secretName: {{ .Values.secretName }}

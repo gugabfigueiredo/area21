@@ -1,0 +1,140 @@
+package lab
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+)
+
+const startTimeout = "3m"
+
+// ErrPartStopped reports a part that has to run before the change can work.
+var ErrPartStopped = errors.New("part is stopped")
+
+// Stopped reports a part that no longer runs and the running parts that use it.
+// Forgets is true when the part has no volume and comes back empty.
+type Stopped struct {
+	Part    string
+	UsedBy  []string
+	Forgets bool
+}
+
+// Stop ends one part of a running lab and leaves its address, settings and volume for Start.
+func (m *Manager) Stop(ctx context.Context, namespace, name string) (Stopped, error) {
+	var out Stopped
+	err := m.withPart(ctx, namespace, name, func(kc, ns string, present members, part member) error {
+		if err := checkStoppable(part); err != nil {
+			return err
+		}
+		releases, _ := partReleases(part.role, part.name)
+		if err := m.scale(ctx, kc, ns, releases, 0); err != nil {
+			return fmt.Errorf("stop %s: %w", part.name, err)
+		}
+		if err := m.waitPodsGone(ctx, kc, ns, releases); err != nil {
+			return fmt.Errorf("stop %s: %w", part.name, err)
+		}
+		out = Stopped{Part: part.name, Forgets: !part.keepsData}
+		for _, user := range present.usersOf(part) {
+			if m, ok := present.named(user); ok && !m.stopped {
+				out.UsedBy = append(out.UsedBy, user)
+			}
+		}
+		return nil
+	})
+	return out, err
+}
+
+// Start brings a stopped part back at the same address and returns when it is ready.
+func (m *Manager) Start(ctx context.Context, namespace, name string) error {
+	return m.withPart(ctx, namespace, name, func(kc, ns string, present members, part member) error {
+		needs := needsOf(part)
+		if missing := missingRoles(present, needs); len(missing) > 0 {
+			return fmt.Errorf("%w: %s needs %s, which %s does not have", ErrInvalidParts, part.name, strings.Join(missing, " and "), ns)
+		}
+		if err := checkRunning(ns, present, "start "+part.name, needs); err != nil {
+			return err
+		}
+		releases, _ := partReleases(part.role, part.name)
+		if err := m.scale(ctx, kc, ns, releases, 1); err != nil {
+			return fmt.Errorf("start %s: %w", part.name, err)
+		}
+		for _, release := range releases {
+			if err := m.watched(ctx, kc, ns, release, func(ctx context.Context) error {
+				_, err := m.runner.Run(ctx, "kubectl", m.kubectlArgs(kc, "-n", ns, "wait", "--for=jsonpath={.status.readyReplicas}=1", "deployment/"+release, "--timeout="+startTimeout)...)
+				return err
+			}); err != nil {
+				return fmt.Errorf("start %s: %w", part.name, err)
+			}
+		}
+		return nil
+	})
+}
+
+func checkStoppable(part member) error {
+	if part.local {
+		return fmt.Errorf("%w: %s runs on this machine, so stop and start your own program; the lab keeps its address", ErrPartHeld, part.name)
+	}
+	if part.scratchData {
+		return fmt.Errorf("%w: %s was added by an older a21 without a volume, so stopping it would lose its data; remove it and add it again", ErrInvalidParts, part.name)
+	}
+	return nil
+}
+
+// WHY: relays are left out, because a wallet or a zap service without its relay is a state worth testing (NIP-47, NIP-57).
+func needsOf(part member) []Role {
+	for _, spec := range partSpecs() {
+		if spec.Role == part.role && spec.Name == part.component {
+			return slices.DeleteFunc(slices.Clone(spec.Needs), func(r Role) bool { return r == RoleRelay })
+		}
+	}
+	return nil
+}
+
+func channelPeers(role Role) []Role {
+	switch role {
+	case RoleCLN:
+		return []Role{RoleLND}
+	case RoleLND:
+		return []Role{RoleCLN}
+	}
+	return nil
+}
+
+func missingRoles(present members, needs []Role) []string {
+	var out []string
+	for _, need := range needs {
+		if _, ok := present.filling(need); !ok {
+			out = append(out, describeRole(need))
+		}
+	}
+	return out
+}
+
+func checkRunning(ns string, present members, action string, needs []Role) error {
+	var stopped []string
+	for _, need := range needs {
+		if m, ok := present.filling(need); ok && m.stopped && need != RoleRelay {
+			stopped = append(stopped, m.name)
+		}
+	}
+	if len(stopped) > 0 {
+		return fmt.Errorf("%w: cannot %s while %s in %s is stopped; start it first", ErrPartStopped, action, strings.Join(stopped, " and "), ns)
+	}
+	return nil
+}
+
+func (m *Manager) requireBitcoind(ctx context.Context, kc, ns, action string) error {
+	present, err := m.labMembers(ctx, kc, ns)
+	if err != nil {
+		return err
+	}
+	return checkRunning(ns, present, action, []Role{RoleChain})
+}
+
+func (m *Manager) scale(ctx context.Context, kc, ns string, releases []string, replicas int) error {
+	args := append([]string{"-n", ns, "scale", "deployment"}, releases...)
+	_, err := m.runner.Run(ctx, "kubectl", m.kubectlArgs(kc, append(args, fmt.Sprintf("--replicas=%d", replicas))...)...)
+	return err
+}
