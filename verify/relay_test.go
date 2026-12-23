@@ -11,6 +11,7 @@ import (
 
 	"github.com/gorilla/websocket"
 	"github.com/gugabfigueiredo/area21/lab"
+	"github.com/gugabfigueiredo/area21/versions"
 	"github.com/nbd-wtf/go-nostr"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -96,6 +97,18 @@ func TestRunAll_BitcoindDown(t *testing.T) {
 	}
 	const notProven = "not proven: bitcoind gave no chain tip in this run"
 	assert.Equal(t, map[string]string{"sync-and-channel": notProven, "bolt11-payment": notProven}, output)
+}
+
+func TestRunAll_RecordsImages(t *testing.T) {
+	env := lab.Env{
+		Profile: lab.ProfileNostr, Relay: lab.RelayStrfry,
+		Manifest: versions.Manifest{Components: map[string]versions.Component{"strfry": {Repository: "dockurr/strfry", Tag: "1.0.4"}}},
+	}
+	var output []string
+	for _, r := range RunAll(context.Background(), env, Options{}) {
+		output = append(output, r.Images)
+	}
+	assert.Equal(t, []string{"strfry=dockurr/strfry:1.0.4", "strfry=dockurr/strfry:1.0.4"}, output)
 }
 
 func TestFailComponent(t *testing.T) {

@@ -257,6 +257,13 @@ func TestManager_Up(t *testing.T) {
 			runner:        &runnerStub{},
 			expectedError: errors.New(`invalid run id: "Bad_ID!" must match DNS label rules`),
 		},
+		{
+			name:          "run id of the observability namespace - should reject before calling kubectl",
+			opts:          Options{Kubeconfig: kc},
+			upOpts:        UpOptions{RunID: "observability", Manifest: manifest},
+			runner:        &runnerStub{},
+			expectedError: errors.New(`invalid run id: "observability" is reserved for the observability stack`),
+		},
 	}
 
 	for _, tc := range tt {

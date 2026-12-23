@@ -3,6 +3,7 @@ package lab
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"strconv"
@@ -14,6 +15,16 @@ const (
 	DefaultBitcoindUser = "area21"
 	DefaultBitcoindPass = "area21pass"
 )
+
+// WHY: bitcoind answers RPC_INVALID_ADDRESS_OR_KEY when a node handed it a bad address https://github.com/bitcoin/bitcoin/blob/master/src/rpc/protocol.h
+const rpcInvalidAddress = "error code: -5"
+
+var errBitcoindCommand = errors.New("bitcoind command failed")
+
+type bitcoindCommandError struct{ err error }
+
+func (e *bitcoindCommandError) Error() string   { return e.err.Error() }
+func (e *bitcoindCommandError) Unwrap() []error { return []error{errBitcoindCommand, e.err} }
 
 // Mine generates count regtest blocks in an area21-managed namespace and returns the new block height.
 func (m *Manager) Mine(ctx context.Context, namespace string, count int) (int, error) {
@@ -288,7 +299,11 @@ func (m *Manager) bitcoinCLI(ctx context.Context, kc, ns string, args ...string)
 		"-rpcuser=" + DefaultBitcoindUser,
 		"-rpcpassword=" + DefaultBitcoindPass,
 	}
-	return m.runner.Run(ctx, "kubectl", m.kubectlArgs(kc, append(base, args...)...)...)
+	out, err := m.runner.Run(ctx, "kubectl", m.kubectlArgs(kc, append(base, args...)...)...)
+	if err != nil && !strings.Contains(err.Error(), rpcInvalidAddress) {
+		return out, &bitcoindCommandError{err: err}
+	}
+	return out, err
 }
 
 func (m *Manager) clnCLI(ctx context.Context, kc, ns, node string, args ...string) ([]byte, error) {

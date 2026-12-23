@@ -78,6 +78,13 @@ func TestManager_ObservabilityGuards(t *testing.T) {
 		assert.Equal(t, []string{getKey}, runner.calls)
 	})
 
+	t.Run("namespace is a throwaway lab - should refuse to install the scorecard in it", func(t *testing.T) {
+		runner := &obsRunnerStub{outputs: map[string][]byte{getKey: []byte(`{"metadata":{"labels":{"app.kubernetes.io/managed-by":"area21","area21.dev/ephemeral":"true"}}}`)}}
+		err := NewManager(runner, Options{}).ensureObservabilityNamespace(context.Background(), kc)
+		require.EqualError(t, err, "namespace is not managed by area21: a21-observability is a throwaway lab, so the scorecard would not be protected in it")
+		assert.Equal(t, []string{getKey}, runner.calls)
+	})
+
 	t.Run("plain down on the observability namespace - should refuse without touching the cluster", func(t *testing.T) {
 		runner := &obsRunnerStub{}
 		err := NewManager(runner, Options{Kubeconfig: kc}).Down(context.Background(), ObservabilityNamespace, DownOptions{Force: true})
@@ -88,34 +95,58 @@ func TestManager_ObservabilityGuards(t *testing.T) {
 
 func TestManager_ObservabilityImages(t *testing.T) {
 	kc := "/tmp/area21-obs-test-kc.yaml"
+	deployment := func(name, image string) string {
+		return `{"kind":"Deployment","metadata":{"labels":{"app.kubernetes.io/name":"` + name + `"}},"spec":{"template":{"spec":{"containers":[{"name":"` + name + `","image":"` + image + `"}]}}}}`
+	}
+	pod := func(name, image, ready, deleted string) string {
+		return `{"kind":"Pod","metadata":{"labels":{"app.kubernetes.io/name":"` + name + `"},"deletionTimestamp":"` + deleted + `"},"spec":{"containers":[{"name":"` + name + `","image":"` + image + `"}]},"status":{"conditions":[{"type":"Ready","status":"` + ready + `"}]}}`
+	}
+	others := deployment("prometheus", "localhost:5000/prom/prometheus") + "," + deployment("pushgateway", "prom/pushgateway:v1.11.0@sha256:ab")
+	withGrafana := func(tag string) versions.Manifest {
+		return versions.Manifest{Components: map[string]versions.Component{
+			"prometheus":  {Repository: "localhost:5000/prom/prometheus"},
+			"pushgateway": {Repository: "prom/pushgateway", Tag: "v1.11.0", Digest: "sha256:ab"},
+			"grafana":     {Repository: "grafana/grafana", Tag: tag},
+		}}
+	}
 	tt := []struct {
 		name           string
-		output         string
+		items          string
 		expectedOutput versions.Manifest
 		expectedError  error
 	}{
 		{
-			name: "every deployment is present - should return the running images",
-			output: `{"items":[
-				{"metadata":{"name":"prometheus"},"spec":{"template":{"spec":{"containers":[{"name":"prometheus","image":"localhost:5000/prom/prometheus"}]}}}},
-				{"metadata":{"name":"pushgateway"},"spec":{"template":{"spec":{"containers":[{"name":"pushgateway","image":"prom/pushgateway:v1.11.0@sha256:ab"}]}}}},
-				{"metadata":{"name":"grafana"},"spec":{"template":{"spec":{"containers":[{"name":"grafana","image":"grafana/grafana:11.5.2"}]}}}}]}`,
-			expectedOutput: versions.Manifest{Components: map[string]versions.Component{
-				"prometheus":  {Repository: "localhost:5000/prom/prometheus"},
-				"pushgateway": {Repository: "prom/pushgateway", Tag: "v1.11.0", Digest: "sha256:ab"},
-				"grafana":     {Repository: "grafana/grafana", Tag: "11.5.2"},
-			}},
+			name:           "no pod is ready - should return the deployed images",
+			items:          others + "," + deployment("grafana", "grafana/grafana:11.5.2") + "," + pod("grafana", "grafana/grafana:11.5.2", "False", ""),
+			expectedOutput: withGrafana("11.5.2"),
+		},
+		{
+			name: "upgrade is stuck and the old pod still serves - should return the old image",
+			items: others + "," + deployment("grafana", "grafana/grafana:12.0.0") + "," +
+				pod("grafana", "grafana/grafana:11.5.2", "True", "") + "," + pod("grafana", "grafana/grafana:12.0.0", "False", ""),
+			expectedOutput: withGrafana("11.5.2"),
+		},
+		{
+			name: "old pod is being deleted - should return the new image",
+			items: others + "," + deployment("grafana", "grafana/grafana:12.0.0") + "," +
+				pod("grafana", "grafana/grafana:11.5.2", "True", "2026-12-23T10:00:00Z") + "," + pod("grafana", "grafana/grafana:12.0.0", "True", ""),
+			expectedOutput: withGrafana("12.0.0"),
+		},
+		{
+			name: "both versions serve - should fail",
+			items: others + "," + deployment("grafana", "grafana/grafana:12.0.0") + "," +
+				pod("grafana", "grafana/grafana:11.5.2", "True", "") + "," + pod("grafana", "grafana/grafana:12.0.0", "True", ""),
+			expectedError: errors.New("read observability images: grafana is still rolling out: both grafana/grafana:11.5.2 and grafana/grafana:12.0.0 are serving"),
 		},
 		{
 			name:          "stack is not deployed - should fail",
-			output:        `{"items":[]}`,
 			expectedError: errors.New("read observability images: prometheus is not deployed in a21-observability"),
 		},
 	}
 
 	for _, tc := range tt {
 		t.Run(tc.name, func(t *testing.T) {
-			runner := &obsRunnerStub{outputs: map[string][]byte{"kubectl --kubeconfig " + kc + " get deployments -n a21-observability -o json": []byte(tc.output)}}
+			runner := &obsRunnerStub{outputs: map[string][]byte{"kubectl --kubeconfig " + kc + " get deployments,pods -n a21-observability -o json": []byte(`{"items":[` + tc.items + `]}`)}}
 			output, err := NewManager(runner, Options{Kubeconfig: kc}).ObservabilityImages(context.Background())
 			if tc.expectedError != nil {
 				require.EqualError(t, err, tc.expectedError.Error())

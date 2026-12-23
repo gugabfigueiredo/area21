@@ -125,50 +125,68 @@ func (m *Manager) ObservabilityStatus(ctx context.Context) (ObservabilityInfo, e
 	return defaultObservabilityInfo(true), nil
 }
 
-// ObservabilityImages reads which images the observability deployments currently run.
+// ObservabilityImages reads which images serve the observability stack, preferring ready pods over what is only deployed.
 func (m *Manager) ObservabilityImages(ctx context.Context) (versions.Manifest, error) {
 	kc, err := ValidateKubeconfig(m.opts.Kubeconfig)
 	if err != nil {
 		return versions.Manifest{}, err
 	}
-	out, err := m.runner.Run(ctx, "kubectl", m.kubectlArgs(kc, "get", "deployments", "-n", ObservabilityNamespace, "-o", "json")...)
+	out, err := m.runner.Run(ctx, "kubectl", m.kubectlArgs(kc, "get", "deployments,pods", "-n", ObservabilityNamespace, "-o", "json")...)
 	if err != nil {
 		return versions.Manifest{}, fmt.Errorf("read observability images: %w", err)
 	}
 	var list struct {
-		Items []struct {
-			Metadata struct {
-				Name string `json:"name"`
-			} `json:"metadata"`
-			Spec struct {
-				Template struct {
-					Spec struct {
-						Containers []struct {
-							Name  string `json:"name"`
-							Image string `json:"image"`
-						} `json:"containers"`
-					} `json:"spec"`
-				} `json:"template"`
-			} `json:"spec"`
-		} `json:"items"`
+		Items []k8sWorkload `json:"items"`
 	}
 	if err := json.Unmarshal(out, &list); err != nil {
 		return versions.Manifest{}, fmt.Errorf("decode observability images: %w", err)
 	}
-	deployed := make(map[string]versions.Component)
-	for _, d := range list.Items {
-		for _, c := range d.Spec.Template.Spec.Containers {
-			if c.Name == d.Metadata.Name {
-				deployed[c.Name] = parseImage(c.Image)
-			}
-		}
-	}
+	images := make(map[string]versions.Component)
 	for _, name := range ObservabilityComponents() {
-		if _, ok := deployed[name]; !ok {
-			return versions.Manifest{}, fmt.Errorf("read observability images: %s is not deployed in %s", name, ObservabilityNamespace)
+		image, err := servingImage(list.Items, name)
+		if err != nil {
+			return versions.Manifest{}, fmt.Errorf("read observability images: %w", err)
+		}
+		images[name] = parseImage(image)
+	}
+	return versions.Manifest{Components: images}, nil
+}
+
+func servingImage(items []k8sWorkload, name string) (string, error) {
+	var deployed, serving string
+	for _, item := range items {
+		if item.Metadata.Labels["app.kubernetes.io/name"] != name {
+			continue
+		}
+		if item.Kind == "Deployment" {
+			deployed = containerImage(item.Spec.Template.Spec.Containers, name)
+			continue
+		}
+		if !item.ready() {
+			continue
+		}
+		image := containerImage(item.Spec.Containers, name)
+		if serving != "" && serving != image {
+			return "", fmt.Errorf("%s is still rolling out: both %s and %s are serving", name, serving, image)
+		}
+		serving = image
+	}
+	if serving != "" {
+		return serving, nil
+	}
+	if deployed == "" {
+		return "", fmt.Errorf("%s is not deployed in %s", name, ObservabilityNamespace)
+	}
+	return deployed, nil
+}
+
+func containerImage(containers []k8sContainer, name string) string {
+	for _, c := range containers {
+		if c.Name == name {
+			return c.Image
 		}
 	}
-	return versions.Manifest{Components: deployed}, nil
+	return ""
 }
 
 // ObservabilityComponents lists the manifest components of the observability stack.
@@ -198,6 +216,9 @@ func (m *Manager) ensureObservabilityNamespace(ctx context.Context, kc string) e
 		if item.Metadata.Labels[ManagedByLabel] != ManagedByValue {
 			return fmt.Errorf("%w: %s lacks label %s=%s", ErrUnmanagedTarget, ObservabilityNamespace, ManagedByLabel, ManagedByValue)
 		}
+		if item.Metadata.Labels[EphemeralLabel] == "true" {
+			return fmt.Errorf("%w: %s is a throwaway lab, so the scorecard would not be protected in it", ErrUnmanagedTarget, ObservabilityNamespace)
+		}
 		return nil
 	}
 
@@ -219,4 +240,43 @@ func defaultObservabilityInfo(installed bool) ObservabilityInfo {
 		PrometheusURL:  "http://prometheus.localhost:21080",
 		PushgatewayURL: "http://pushgateway.localhost:21080",
 	}
+}
+
+type k8sContainer struct {
+	Name  string `json:"name"`
+	Image string `json:"image"`
+}
+
+type k8sWorkload struct {
+	Kind     string `json:"kind"`
+	Metadata struct {
+		Labels            map[string]string `json:"labels"`
+		DeletionTimestamp string            `json:"deletionTimestamp"`
+	} `json:"metadata"`
+	Spec struct {
+		Containers []k8sContainer `json:"containers"`
+		Template   struct {
+			Spec struct {
+				Containers []k8sContainer `json:"containers"`
+			} `json:"spec"`
+		} `json:"template"`
+	} `json:"spec"`
+	Status struct {
+		Conditions []struct {
+			Type   string `json:"type"`
+			Status string `json:"status"`
+		} `json:"conditions"`
+	} `json:"status"`
+}
+
+func (w k8sWorkload) ready() bool {
+	if w.Metadata.DeletionTimestamp != "" {
+		return false
+	}
+	for _, c := range w.Status.Conditions {
+		if c.Type == "Ready" {
+			return c.Status == "True"
+		}
+	}
+	return false
 }

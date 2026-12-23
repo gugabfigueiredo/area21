@@ -288,6 +288,11 @@ func TestRunVerify_DeployFailure(t *testing.T) {
 			cancelled: true,
 		},
 		{
+			name:      "registry is down - should publish nothing",
+			args:      []string{"--override", "strfry=1.0.5"},
+			helmError: lab.ErrLabFault,
+		},
+		{
 			name:      "helm is not installed - should publish nothing",
 			args:      []string{"--override", "strfry=1.0.5"},
 			helmError: &exec.Error{Name: "helm", Err: exec.ErrNotFound},
@@ -391,10 +396,13 @@ func TestRunVerify_CompletedRun(t *testing.T) {
 
 			args := []string{"verify", "--profile", "nostr", "--check-ingress=false", "--override", "strfry=1.0.5",
 				"--kubeconfig", filepath.Join(t.TempDir(), "area21.yaml"), "--pushgateway", srv.URL, "--no-metrics=" + strconv.FormatBool(tc.noMetrics)}
+			getNamespace := "kubectl --kubeconfig " + args[7] + " get namespace a21-demo1 -o json --ignore-not-found=true"
+			runner := &labRunnerStub{outputs: map[string][]byte{getNamespace: []byte(`{"metadata":{"labels":{"app.kubernetes.io/managed-by":"area21","area21.dev/ephemeral":"true"}}}`)}}
 			var stdout, stderr bytes.Buffer
-			err := run(context.Background(), args, &stdout, &stderr, deps{labRun: &labRunnerStub{}, newID: func() (string, error) { return "demo1", nil }})
+			err := run(context.Background(), args, &stdout, &stderr, deps{labRun: runner, newID: func() (string, error) { return "demo1", nil }})
 			require.ErrorContains(t, err, tc.expectedError)
 			assert.Equal(t, tc.expectedOutput, output)
+			assert.Contains(t, runner.RunCalledWith, "kubectl --kubeconfig "+args[7]+" delete namespace a21-demo1 --ignore-not-found=true --wait=true")
 		})
 	}
 }
@@ -435,6 +443,11 @@ func TestRunVerify_MisleadingFlags(t *testing.T) {
 			expectedError: errors.New("usage: --target baseline is only for the pinned versions; this run is override:strfry=1.0.5"),
 		},
 		{
+			name:          "target names a version the run does not use - should refuse",
+			args:          []string{"--target", "override:strfry=9.9.9"},
+			expectedError: errors.New("usage: --target override:strfry=9.9.9 names versions this run does not use; this run is baseline"),
+		},
+		{
 			name:          "override of a component the profile does not deploy - should refuse",
 			args:          []string{"--override", "bitcoind=99.9"},
 			expectedError: errors.New("usage: --override bitcoind has no effect: profile nostr deploys only strfry"),
@@ -453,6 +466,7 @@ func TestRunVerify_MisleadingFlags(t *testing.T) {
 }
 
 func TestRunObsUp_Target(t *testing.T) {
+	t.Parallel()
 	stack := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case strings.HasSuffix(r.URL.Path, "/targets"):
@@ -469,6 +483,10 @@ func TestRunObsUp_Target(t *testing.T) {
 	}))
 	defer empty.Close()
 
+	m, err := loadManifest("", nil)
+	require.NoError(t, err)
+	pinned := "grafana=" + m.Components["grafana"].Image() + ",prometheus=" + m.Components["prometheus"].Image() + ",pushgateway=" + m.Components["pushgateway"].Image()
+
 	tt := []struct {
 		name           string
 		args           []string
@@ -482,13 +500,18 @@ func TestRunObsUp_Target(t *testing.T) {
 	for _, tc := range tt {
 		t.Run(tc.name, func(t *testing.T) {
 			var output string
+			var resetToPlanned bool
 			push := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Method == http.MethodGet {
-					_, _ = w.Write([]byte(`{"data":[]}`))
+					_, _ = w.Write([]byte(`{"data":[{"labels":{"job":"area21_contracts","target":"baseline","milestone":"M2","seam":"observability","check":"grafana-dashboard"},
+						"area21_contract_status":{"metrics":[{"value":"1"}]},"area21_contract_images":{"metrics":[{"labels":{"images":"` + pinned + `"}}]}}]}`))
 					return
 				}
 				body, _ := io.ReadAll(r.Body)
 				labels := strings.Split(r.URL.Path, "/")
+				if i := slices.Index(labels, "check@base64"); i > 0 && decodeLabel(t, labels[i+1]) == "grafana-dashboard" && strings.Contains(string(body), "\narea21_contract_status -1\n") {
+					resetToPlanned = true
+				}
 				if strings.Contains(string(body), "\narea21_contract_status 1\n") {
 					output = decodeLabel(t, labels[slices.Index(labels, "target@base64")+1])
 				}
@@ -504,8 +527,149 @@ func TestRunObsUp_Target(t *testing.T) {
 				require.NoError(t, err)
 			}
 			assert.Equal(t, tc.expectedOutput, output)
+			assert.False(t, resetToPlanned)
 		})
 	}
+}
+
+func TestRunObsVerify(t *testing.T) {
+	t.Parallel()
+	stack := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/targets"):
+			_, _ = w.Write([]byte(`{"data":{"activeTargets":[{"labels":{"job":"pushgateway"},"health":"up"}]}}`))
+		case strings.HasSuffix(r.URL.Path, "/query"):
+			_, _ = w.Write([]byte(`{"data":{"result":[{"value":[1,"36"]}]}}`))
+		default:
+			_, _ = w.Write([]byte(`{"dashboard":{"uid":"` + filepath.Base(r.URL.Path) + `"}}`))
+		}
+	}))
+	defer stack.Close()
+	m, err := loadManifest("", nil)
+	require.NoError(t, err)
+
+	tt := []struct {
+		name           string
+		grafana        string
+		grafanaURL     string
+		expectedOutput []string
+		expectedError  error
+	}{
+		{
+			name: "pinned grafana serves - should publish under baseline", grafana: m.Components["grafana"].Image(), grafanaURL: stack.URL,
+			expectedOutput: []string{"baseline 1 true", "baseline 1 true"},
+		},
+		{
+			name: "another grafana serves - should publish under its override with its image", grafana: "grafana/grafana:9.9.9", grafanaURL: stack.URL,
+			expectedOutput: []string{"override:grafana=9.9.9 1 true", "override:grafana=9.9.9 1 true"},
+		},
+		{
+			name: "grafana does not answer - should publish the failure and exit with an error", grafana: m.Components["grafana"].Image(), grafanaURL: "http://127.0.0.1:1",
+			expectedOutput: []string{"baseline 1 true", "baseline 0 true"}, expectedError: errors.New("observability verification failed"),
+		},
+	}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			var output []string
+			push := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+				labels := strings.Split(r.URL.Path, "/")
+				i := slices.Index(labels, "target@base64")
+				if r.Method != http.MethodPut || i < 0 {
+					return
+				}
+				body, _ := io.ReadAll(r.Body)
+				_, status, _ := strings.Cut(string(body), "\narea21_contract_status ")
+				output = append(output, decodeLabel(t, labels[i+1])+" "+strings.SplitN(status, "\n", 2)[0]+" "+strconv.FormatBool(strings.Contains(string(body), "grafana="+tc.grafana)))
+			}))
+			defer push.Close()
+
+			var items []string
+			for name, image := range map[string]string{"prometheus": m.Components["prometheus"].Image(), "pushgateway": m.Components["pushgateway"].Image(), "grafana": tc.grafana} {
+				items = append(items, `{"kind":"Deployment","metadata":{"labels":{"app.kubernetes.io/name":"`+name+`"}},"spec":{"template":{"spec":{"containers":[{"name":"`+name+`","image":"`+image+`"}]}}}}`)
+			}
+			kc := filepath.Join(t.TempDir(), "area21.yaml")
+			runner := &labRunnerStub{outputs: map[string][]byte{"kubectl --kubeconfig " + kc + " get deployments,pods -n a21-observability -o json": []byte(`{"items":[` + strings.Join(items, ",") + `]}`)}}
+			err := run(context.Background(), []string{"obs", "verify", "--kubeconfig", kc, "--pushgateway", push.URL, "--prometheus", stack.URL, "--grafana", tc.grafanaURL}, io.Discard, io.Discard, deps{labRun: runner})
+			if tc.expectedError != nil {
+				require.EqualError(t, err, tc.expectedError.Error())
+			} else {
+				require.NoError(t, err)
+			}
+			assert.Equal(t, tc.expectedOutput, output)
+		})
+	}
+}
+
+func TestRunObs_Interrupted(t *testing.T) {
+	for name, args := range map[string][]string{
+		"obs up is interrupted during its checks - should publish no result":     {"obs", "up"},
+		"obs verify is interrupted during its checks - should publish no result": {"obs", "verify"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			stack := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { cancel() }))
+			defer stack.Close()
+			var output []string
+			push := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodGet {
+					_, _ = w.Write([]byte(`{"data":[]}`))
+					return
+				}
+				body, _ := io.ReadAll(r.Body)
+				if !strings.Contains(string(body), "\narea21_contract_status -1\n") {
+					output = append(output, string(body))
+				}
+			}))
+			defer push.Close()
+
+			args = append(args, "--kubeconfig", filepath.Join(t.TempDir(), "area21.yaml"), "--pushgateway", push.URL, "--prometheus", stack.URL, "--grafana", stack.URL)
+			err := run(ctx, args, io.Discard, io.Discard, deps{labRun: &labRunnerStub{}})
+			require.EqualError(t, err, "run interrupted; observability checks not published: context canceled")
+			assert.Empty(t, output)
+		})
+	}
+}
+
+func TestPublishVerifyResults_FailedReset(t *testing.T) {
+	var output []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		output = append(output, r.Method)
+	}))
+	defer srv.Close()
+
+	cfg := verify.PushConfig{BaseURL: srv.URL, HTTPClient: srv.Client()}
+	err := publishVerifyResults(context.Background(), io.Discard, io.Discard, cfg, true, "baseline", []verify.Result{{Seam: "ingress", Check: "x", Passed: true}})
+	require.EqualError(t, err, "reset outdated contracts: list pushgateway metrics status 500: ")
+	assert.Equal(t, []string{http.MethodPut}, output)
+}
+
+func TestRunObsUp_FailedUpgrade(t *testing.T) {
+	var output []string
+	push := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			_, _ = w.Write([]byte(`{"data":[{"labels":{"job":"area21_contracts","target":"baseline","milestone":"M2","seam":"observability","check":"grafana-dashboard"},
+				"area21_contract_status":{"metrics":[{"value":"1"}]},
+				"area21_contract_images":{"metrics":[{"labels":{"images":"grafana=grafana/grafana:1.0"},"value":"1"}]}}]}`))
+			return
+		}
+		labels := strings.Split(r.URL.Path, "/")
+		if i := slices.Index(labels, "check@base64"); i > 0 && decodeLabel(t, labels[i+1]) == "grafana-dashboard" {
+			body, _ := io.ReadAll(r.Body)
+			_, status, _ := strings.Cut(string(body), "\narea21_contract_status ")
+			output = append(output, strings.SplitN(status, "\n", 2)[0])
+		}
+	}))
+	defer push.Close()
+
+	runner := &failingHelmStub{err: errors.New("timed out"), onHelm: func() {}}
+	err := run(context.Background(), []string{"obs", "up", "--kubeconfig", filepath.Join(t.TempDir(), "area21.yaml"), "--pushgateway", push.URL}, io.Discard, io.Discard, deps{labRun: runner})
+	require.EqualError(t, err, "helm install observability: timed out")
+	assert.Equal(t, []string{"-1"}, output)
 }
 
 func decodeLabel(t *testing.T, raw string) string {

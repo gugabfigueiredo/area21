@@ -26,9 +26,9 @@ type PortForwarder struct {
 	ns      string
 	makeCmd cmdFactory
 
-	mu      sync.Mutex
-	closed  bool
-	procs   []*pfProc
+	mu     sync.Mutex
+	closed bool
+	procs  []*pfProc
 }
 
 type pfProc struct {

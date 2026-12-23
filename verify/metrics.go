@@ -111,8 +111,7 @@ func PushgatewayReady(ctx context.Context, cfg PushConfig) bool {
 	return resp.StatusCode/100 == 2
 }
 
-// SeedCatalog marks as PLANNED (-1) every catalog contract that target has no current result for.
-// A baseline result counts as current only if it was proven with the images pinned in m.
+// SeedCatalog marks every catalog contract as planned unless target already holds a current result for it.
 func SeedCatalog(ctx context.Context, cfg PushConfig, m versions.Manifest, target string, reset bool) (int, error) {
 	if strings.TrimSpace(cfg.BaseURL) == "" {
 		return 0, fmt.Errorf("pushgateway url is required")
@@ -123,6 +122,10 @@ func SeedCatalog(ctx context.Context, cfg PushConfig, m versions.Manifest, targe
 
 	existing, err := listExistingContracts(ctx, cfg)
 	if err != nil {
+		return 0, err
+	}
+
+	if err := removeOutdated(ctx, cfg, m, existing); err != nil {
 		return 0, err
 	}
 
@@ -145,6 +148,58 @@ func SeedCatalog(ctx context.Context, cfg PushConfig, m versions.Manifest, targe
 		seeded++
 	}
 	return seeded, nil
+}
+
+func removeOutdated(ctx context.Context, cfg PushConfig, m versions.Manifest, existing map[contractKey]existingContract) error {
+	known := make(map[contractKey]bool)
+	for _, c := range Catalog() {
+		known[contractKey{Milestone: c.Milestone, Seam: c.Seam, Check: c.Check, Variant: c.Variant}] = true
+	}
+	for key, prev := range existing {
+		contract := key
+		contract.Target = ""
+		if known[contract] && (prev.planned || !overrideOutdated(m, key.Target, prev.images)) {
+			continue
+		}
+		if err := pushContractMetric(ctx, cfg, key, contractSample{remove: true}); err != nil {
+			return err
+		}
+		if gk, ok := componentGroupOf(Result{Seam: key.Seam, Variant: key.Variant}); ok && known[contract] {
+			if err := pushComponentGroup(ctx, cfg, key.Target, gk, nil); err != nil {
+				return err
+			}
+		}
+		delete(existing, key)
+	}
+	return nil
+}
+
+func overrideOutdated(m versions.Manifest, target, images string) bool {
+	label, isOverride := strings.CutPrefix(target, "override:")
+	if !isOverride {
+		return false
+	}
+	overridden := make(map[string]string)
+	for _, part := range strings.Split(label, ",") {
+		name, version, _ := strings.Cut(part, "=")
+		overridden[name] = version
+	}
+	for _, part := range strings.Split(images, ",") {
+		name, image, _ := strings.Cut(part, "=")
+		expected, ok := m.Components[name]
+		if !ok {
+			return true
+		}
+		if version, isOverridden := overridden[name]; isOverridden && version != image {
+			expected.Tag = version
+		} else if isOverridden {
+			continue
+		}
+		if expected.Image() != image {
+			return true
+		}
+	}
+	return false
 }
 
 // PublishResults pushes PASS/FAIL metrics for each Result to Pushgateway under target.
@@ -348,6 +403,7 @@ type contractSample struct {
 	durationSec  float64
 	timestampSec int64
 	images       string
+	remove       bool
 }
 
 func pushContractMetric(ctx context.Context, cfg PushConfig, key contractKey, s contractSample) error {
@@ -383,7 +439,11 @@ func pushContractMetric(ctx context.Context, cfg PushConfig, key contractKey, s 
 			"area21_contract_images" + formatPromLabels(map[string]string{"images": s.images}) + " 1\n"
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPut, url, strings.NewReader(body))
+	method := http.MethodPut
+	if s.remove {
+		method, body = http.MethodDelete, ""
+	}
+	req, err := http.NewRequestWithContext(ctx, method, url, strings.NewReader(body))
 	if err != nil {
 		return fmt.Errorf("build pushgateway request: %w", err)
 	}

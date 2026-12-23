@@ -79,7 +79,10 @@ func runObsUp(ctx context.Context, args []string, stdout, stderr io.Writer, d de
 		ChartsFS: area21.ChartsFS(),
 	})
 	if err != nil {
-		return err
+		if *skipSeed {
+			return err
+		}
+		return errors.Join(err, resetOutdatedBaseline(ctx, kc, *pushgatewayURL, d.httpClient))
 	}
 
 	fmt.Fprintf(stdout, "namespace=%s installed=%t\n", info.Namespace, info.Installed)
@@ -121,11 +124,29 @@ func runObsUp(ctx context.Context, args []string, stdout, stderr io.Writer, d de
 	}
 	results := verify.WithImages(verify.CheckObservability(ctx, d.httpClient, promURL, promHost, grafURL, grafHost), m)
 	printVerifyResults(stdout, results)
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("run interrupted; observability checks not published: %w", err)
+	}
 	if err := verify.PublishResults(ctx, pushCfg, target, results); err != nil {
 		return fmt.Errorf("publish observability checks: %w", err)
 	}
 	if !verify.AllPassed(results) {
 		return errors.New("observability verification failed")
+	}
+	return nil
+}
+
+func resetOutdatedBaseline(ctx context.Context, kc, pushgatewayURL string, client *http.Client) error {
+	cfg, _ := resolvePushConfig(kc, pushgatewayURL, client)
+	if !verify.PushgatewayReady(ctx, cfg) {
+		return nil
+	}
+	pinned, err := area21.DefaultManifest()
+	if err != nil {
+		return err
+	}
+	if _, err := verify.SeedCatalog(ctx, cfg, pinned, baselineTarget, false); err != nil {
+		return fmt.Errorf("reset outdated contracts: %w", err)
 	}
 	return nil
 }
@@ -252,6 +273,9 @@ func runObsVerify(ctx context.Context, args []string, stdout, stderr io.Writer, 
 	}
 	results := verify.CheckObservability(ctx, d.httpClient, promURL, promHost, grafURL, grafHost)
 	printVerifyResults(stdout, results)
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("run interrupted; observability checks not published: %w", err)
+	}
 
 	if !*noMetrics {
 		pushCfg, explicit := resolvePushConfig(kc, *pushgatewayURL, d.httpClient)
