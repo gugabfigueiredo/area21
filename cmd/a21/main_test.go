@@ -421,6 +421,22 @@ func (r *labRunnerStub) Run(ctx context.Context, name string, args ...string) ([
 	return r.RunInput(ctx, nil, name, args...)
 }
 
+type namelessRunnerStub struct {
+	labRunnerStub
+	losesNames bool
+	lost       atomic.Bool
+}
+
+func (r *namelessRunnerStub) Run(ctx context.Context, name string, args ...string) ([]byte, error) {
+	if name == "helm" && slices.Contains(args, "strfry") {
+		r.lost.Store(r.losesNames)
+	}
+	if r.lost.Load() && slices.Contains(args, "deployments,services") {
+		return []byte(`{"items":[{"kind":"Deployment","status":{}}]}`), nil
+	}
+	return r.labRunnerStub.Run(ctx, name, args...)
+}
+
 func (r *labRunnerStub) RunInput(ctx context.Context, stdin []byte, name string, args ...string) ([]byte, error) {
 	if out, ok := networkReply(name, args); ok {
 		return out, nil
@@ -534,9 +550,19 @@ func TestRunVerify_CompletedRun(t *testing.T) {
 		name           string
 		pushStatus     int
 		noMetrics      bool
+		losesNames     bool
 		expectedOutput []string
 		expectedError  string
+		expectedStderr string
 	}{
+		{
+			name:           "name server stops before the checks - should publish what passed and blame no part",
+			pushStatus:     http.StatusAccepted,
+			losesNames:     true,
+			expectedOutput: []string{"nip11-info 1"},
+			expectedError:  "the lab itself failed: it lost its name server lab-dns during 1 checks",
+			expectedStderr: "a21: not judged and not published: nostr-relay nip01-roundtrip failed while the lab had lost its name server lab-dns: ",
+		},
 		{
 			name:           "one contract fails - should publish each result and exit with an error",
 			pushStatus:     http.StatusAccepted,
@@ -573,11 +599,12 @@ func TestRunVerify_CompletedRun(t *testing.T) {
 			args := []string{"verify", "--profile", "nostr", "--check-ingress=false", "--override", "strfry=1.0.5",
 				"--kubeconfig", filepath.Join(t.TempDir(), "area21.yaml"), "--pushgateway", srv.URL, "--no-metrics=" + strconv.FormatBool(tc.noMetrics)}
 			getNamespace := "kubectl --kubeconfig " + args[7] + " get namespace a21-demo1 -o json --ignore-not-found=true"
-			runner := &labRunnerStub{outputs: map[string][]byte{getNamespace: []byte(`{"metadata":{"labels":{"app.kubernetes.io/managed-by":"area21","area21.dev/ephemeral":"true"}}}`)}}
+			runner := &namelessRunnerStub{losesNames: tc.losesNames, labRunnerStub: labRunnerStub{outputs: map[string][]byte{getNamespace: []byte(`{"metadata":{"labels":{"app.kubernetes.io/managed-by":"area21","area21.dev/ephemeral":"true"}}}`)}}}
 			var stdout, stderr bytes.Buffer
 			err := run(context.Background(), args, &stdout, &stderr, deps{labRun: runner, newID: func() (string, error) { return "demo1", nil }})
 			require.ErrorContains(t, err, tc.expectedError)
 			assert.Equal(t, tc.expectedOutput, output)
+			assert.Contains(t, stderr.String(), tc.expectedStderr)
 			assert.Contains(t, runner.RunCalledWith, "kubectl --kubeconfig "+args[7]+" delete namespace a21-demo1 --ignore-not-found=true --wait=true")
 		})
 	}
@@ -801,7 +828,7 @@ func TestRunVerify_LocalRelay(t *testing.T) {
 		},
 		{
 			name:          "connection to the lab is lost during the checks - should not judge the relay",
-			expectedError: "the lab itself failed: the connection between the lab and local-relay was lost during 2 checks", expectedStderr: "a21: not judged and not published: nostr-relay nip11-info ran while the lab had lost the connection between the lab and local-relay: ",
+			expectedError: "the lab itself failed: it lost its connection to local-relay during 2 checks", expectedStderr: "a21: not judged and not published: nostr-relay nip11-info failed while the lab had lost its connection to local-relay: ",
 		},
 	}
 	for _, tc := range tt {

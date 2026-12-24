@@ -930,7 +930,7 @@ func runVerify(ctx context.Context, args []string, stdout, stderr io.Writer, d d
 	results := verify.RunAll(ctx, env, verifyOpts)
 	passed := verify.AllPassed(results)
 	var unjudged []verify.Result
-	lost := "the connection between the lab and " + string(env.Relay)
+	lost := "its connection to " + string(env.Relay)
 	if !passed {
 		outages, refused := env.LocalProblems()
 		if refused != nil {
@@ -947,7 +947,7 @@ func runVerify(ctx context.Context, args []string, stdout, stderr io.Writer, d d
 					unjudged = append(unjudged, r)
 				}
 			}
-			lost = "the lab-dns name server of the lab"
+			lost = "its name server lab-dns"
 		}
 	}
 	_ = env.Close()
@@ -958,10 +958,10 @@ func runVerify(ctx context.Context, args []string, stdout, stderr io.Writer, d d
 		verifyErr = publish(results)
 	}
 	for _, r := range unjudged {
-		fmt.Fprintf(stderr, "a21: not judged and not published: %s %s ran while the lab had lost %s: %v\n", r.Seam, r.Check, lost, r.Err)
+		fmt.Fprintf(stderr, "a21: not judged and not published: %s %s failed while the lab had lost %s: %v\n", r.Seam, r.Check, lost, r.Err)
 	}
 	if len(unjudged) > 0 {
-		verifyErr = errors.Join(fmt.Errorf("%w: %s was lost during %d checks", lab.ErrLabFault, lost, len(unjudged)), verifyErr)
+		verifyErr = errors.Join(fmt.Errorf("%w: it lost %s during %d checks", lab.ErrLabFault, lost, len(unjudged)), verifyErr)
 	}
 
 	if len(results) > 0 && !verify.AllPassed(results) {
