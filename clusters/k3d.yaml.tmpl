@@ -5,6 +5,7 @@ metadata:
 servers: 1
 agents: 1
 image: {{ .Image }}
+subnet: auto
 ports:
   - port: 127.0.0.1:21080:80
     nodeFilters:

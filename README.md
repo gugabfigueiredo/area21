@@ -22,6 +22,7 @@ a21 cluster init
 ## CLI Usage
 
 ```bash
+# worth running after a reboot: it also checks that network rules hold, and names the repair if they do not
 a21 doctor
 a21 doctor --remote --kubeconfig /path/to/remote.yaml
 a21 kubeconfig

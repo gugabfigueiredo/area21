@@ -233,6 +233,12 @@ func runClusterInit(ctx context.Context, args []string, stdout, stderr io.Writer
 			return fmt.Errorf("create k3d cluster: %w", err)
 		}
 		created = true
+		if *cfgPath == "" {
+			if err := lab.FixNodeAddresses(ctx, createRunner, *clusterName); err != nil {
+				rollbackCluster(ctx, probeRunner, *clusterName, created)
+				return err
+			}
+		}
 	case clusterRunning:
 	}
 
@@ -438,7 +444,23 @@ func runUp(ctx context.Context, args []string, stdout, stderr io.Writer, d deps)
 		fmt.Fprintf(stdout, "namespace=%s run_id=%s profile=%s relay=%s persistent=%t\n", env.Namespace, env.RunID, env.Profile, cmp.Or(env.Parts.Filling(lab.RoleRelay), "none"), env.Persistent)
 	}
 	printParts(stdout, env)
+	warnNetworkRules(ctx, stderr, d.labRun, kc, *kubeCtx)
 	return holdLocal(ctx, mgr, &env, stderr, "takes the lab down", "deleted "+env.Namespace)
+}
+
+func warnNetworkRules(ctx context.Context, stderr io.Writer, runner lab.CommandRunner, kc, kubeCtx string) {
+	if runner == nil {
+		runner = lab.ExecRunner{}
+	}
+	err := lab.CheckNetworkRules(ctx, runner, kc, kubeCtx)
+	var broken *lab.BrokenRulesError
+	switch {
+	case err == nil, errors.Is(err, lab.ErrRulesUnchecked) && !errors.Is(err, lab.ErrNodeNotAsked):
+	case errors.As(err, &broken):
+		fmt.Fprintf(stderr, "a21: warning: %v; parts can reach what a rule forbids until you run `%s`, which interrupts every lab and empties parts that keep their data in memory\n", err, broken.Repair())
+	default:
+		fmt.Fprintf(stderr, "a21: warning: %v\n", err)
+	}
 }
 
 func printParts(stdout io.Writer, env lab.Env) {
@@ -540,6 +562,7 @@ func runAdd(ctx context.Context, args []string, stdout, stderr io.Writer, d deps
 	}
 	fmt.Fprintf(stdout, "namespace=%s run_id=%s added=%s\n", env.Namespace, env.RunID, env.Parts)
 	printParts(stdout, env)
+	warnNetworkRules(ctx, stderr, d.labRun, kc, *kubeCtx)
 	return holdLocal(ctx, mgr, &env, stderr, "removes it from the lab", "removed "+env.Parts.String()+" from "+env.Namespace)
 }
 

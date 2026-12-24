@@ -151,6 +151,7 @@ func TestRun(t *testing.T) {
 			expectedOutput: "namespace=a21-demo1 run_id=demo1 profile=none relay=none persistent=false\n",
 			expectedRunCalled: []string{
 				"kubectl --kubeconfig " + area21KC + " create -f -",
+				"kubectl --kubeconfig " + area21KC + " get nodes,networkpolicies,pods -n a21-observability -o json",
 			},
 		},
 		{
@@ -287,10 +288,13 @@ func TestRun(t *testing.T) {
 }
 
 func TestRunClusterInit_EmbeddedTemplate(t *testing.T) {
+	const inspect = `docker inspect --format {{(index .NetworkSettings.Networks "k3d-area21").IPAddress}} n0`
 	kc := filepath.Join(t.TempDir(), "embedded-kc.yaml")
 	runner := &labRunnerStub{
 		outputs: map[string][]byte{
 			"k3d cluster list -o json":  []byte(`[]`),
+			"k3d node list -o json":     []byte(oneNode),
+			inspect:                     []byte("172.21.0.2\n"),
 			"k3d kubeconfig get area21": []byte("current-context: k3d-area21\nclusters:\n- name: k3d-area21\ncontexts:\n- name: k3d-area21\n  context:\n    cluster: k3d-area21\n"),
 		},
 	}
@@ -298,11 +302,111 @@ func TestRunClusterInit_EmbeddedTemplate(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	err := run(context.Background(), []string{"cluster", "init", "--kubeconfig", kc}, &stdout, &stderr, deps{labRun: runner})
 	require.NoError(t, err)
-	require.Len(t, runner.RunCalledWith, 3)
-	assert.Equal(t, "k3d cluster list -o json", runner.RunCalledWith[0])
+	require.Len(t, runner.RunCalledWith, 9)
 	assert.True(t, strings.HasPrefix(runner.RunCalledWith[1], "k3d cluster create area21 --config "))
 	assert.Contains(t, runner.RunCalledWith[1], "--kubeconfig-update-default=false --kubeconfig-switch-context=false")
-	assert.Equal(t, "k3d kubeconfig get area21", runner.RunCalledWith[2])
+	assert.Equal(t, []string{
+		"k3d cluster list -o json", "k3d node list -o json", inspect, "k3d cluster stop area21",
+		"docker network disconnect k3d-area21 n0", "docker network connect --ip 172.21.0.2 k3d-area21 n0", "k3d cluster start area21", "k3d kubeconfig get area21",
+	}, slices.Delete(slices.Clone(runner.RunCalledWith), 1, 2))
+}
+
+func TestRunClusterInit_AddressesCannotBeFixed(t *testing.T) {
+	kc := filepath.Join(t.TempDir(), "kc.yaml")
+	runner := &labRunnerStub{outputs: map[string][]byte{"k3d cluster list -o json": []byte(`[]`), "k3d node list -o json": []byte(`[]`)}}
+	err := run(context.Background(), []string{"cluster", "init", "--kubeconfig", kc}, io.Discard, io.Discard, deps{labRun: runner})
+	require.EqualError(t, err, "k3d cluster area21 has no nodes on this machine")
+	assert.Equal(t, "k3d cluster delete area21", runner.RunCalledWith[len(runner.RunCalledWith)-1])
+	assert.NoFileExists(t, kc)
+}
+
+func TestRunClusterInit_InterruptedWhileFixingAddresses(t *testing.T) {
+	kc := filepath.Join(t.TempDir(), "kc.yaml")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	runner := &interruptedRunnerStub{interruptAt: "k3d node list -o json", interrupt: cancel, listed: []byte(`[]`)}
+	err := run(ctx, []string{"cluster", "init", "--kubeconfig", kc}, io.Discard, io.Discard, deps{labRun: runner})
+	require.EqualError(t, err, "list nodes of area21: context canceled")
+	assert.Equal(t, []string{"k3d cluster delete area21"}, runner.ranAfter)
+	assert.NoFileExists(t, kc)
+}
+
+type interruptedRunnerStub struct {
+	lab.Runner
+
+	interruptAt string
+	interrupt   func()
+	listed      []byte
+	interrupted bool
+	ranAfter    []string
+}
+
+func (r *interruptedRunnerStub) Run(ctx context.Context, name string, args ...string) ([]byte, error) {
+	key := name + " " + strings.Join(args, " ")
+	if key == r.interruptAt {
+		r.interrupted = true
+		r.interrupt()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if r.interrupted {
+		r.ranAfter = append(r.ranAfter, key)
+	}
+	return r.listed, nil
+}
+
+func TestWarnNetworkRules(t *testing.T) {
+	kc := filepath.Join(t.TempDir(), "kc.yaml")
+	require.NoError(t, os.WriteFile(kc, []byte("current-context: k3d-area21\n"), 0o600))
+	reader := func(node, ip string) string {
+		return `{"kind":"Pod","metadata":{"labels":{"app.kubernetes.io/name":"alloy"}},"spec":{"nodeName":"` + node + `"},"status":{"phase":"Running","podIP":"` + ip + `"}}`
+	}
+	for name, tc := range map[string]struct {
+		pods           string
+		expectedOutput string
+	}{
+		"rules that do not hold - should name the open routes and the repair": {
+			pods:           `{"items":[{"kind":"NetworkPolicy"},{"kind":"Node","metadata":{"name":"n0"}},{"kind":"Node","metadata":{"name":"n1"}},` + reader("n0", "10.0.0.1") + "," + reader("n1", "10.0.1.1") + `]}`,
+			expectedOutput: "a21: warning: network rules do not hold, open against a rule: n0 -> n1, n1 -> n0; parts can reach what a rule forbids until you run `docker restart n0 n1`, which interrupts every lab and empties parts that keep their data in memory\n",
+		},
+		"a node without a log reader - should say it was not asked": {
+			pods:           `{"items":[{"kind":"NetworkPolicy"},{"kind":"Node","metadata":{"name":"n0"}},{"kind":"Node","metadata":{"name":"n1"}},` + reader("n0", "10.0.0.1") + `]}`,
+			expectedOutput: "a21: warning: network rules not checked: no running log reader on n1\n",
+		},
+		"nothing to ask - should stay silent":    {pods: `{"items":[]}`},
+		"answer cannot be read - should say why": {pods: `{`, expectedOutput: "a21: warning: check network rules: decode pods: unexpected end of JSON input\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var output bytes.Buffer
+			runner := &quietRunnerStub{outputs: map[string][]byte{"kubectl --kubeconfig " + kc + " get nodes,networkpolicies,pods -n a21-observability -o json": []byte(tc.pods)}}
+			warnNetworkRules(context.Background(), &output, runner, kc, "")
+			assert.Equal(t, tc.expectedOutput, output.String())
+		})
+	}
+}
+
+func TestRunAdd_RulesCannotBeJudged(t *testing.T) {
+	kc := filepath.Join(t.TempDir(), "kc.yaml")
+	require.NoError(t, os.WriteFile(kc, []byte("current-context: k3d-area21\n"), 0o600))
+	runner := &labRunnerStub{outputs: map[string][]byte{
+		"kubectl --kubeconfig " + kc + " get namespace a21-demo -o json --ignore-not-found=true":      []byte(`{"metadata":{"labels":{"app.kubernetes.io/managed-by":"area21","area21.dev/ephemeral":"true"}}}`),
+		"kubectl --kubeconfig " + kc + " -n a21-demo get deployments -o json":                         []byte(`{"items":[]}`),
+		"kubectl --kubeconfig " + kc + " get nodes,networkpolicies,pods -n a21-observability -o json": []byte(`{`),
+	}}
+	var stderr bytes.Buffer
+	require.NoError(t, run(context.Background(), []string{"add", "--kubeconfig", kc, "demo", "khatru"}, io.Discard, &stderr, deps{labRun: runner}))
+	assert.Equal(t, "a21: warning: check network rules: decode pods: unexpected end of JSON input\n", stderr.String())
+}
+
+type quietRunnerStub struct {
+	lab.CommandRunner
+
+	outputs map[string][]byte
+}
+
+func (r *quietRunnerStub) Run(_ context.Context, name string, args ...string) ([]byte, error) {
+	return r.outputs[name+" "+strings.Join(args, " ")], nil
 }
 
 type labRunnerStub struct {

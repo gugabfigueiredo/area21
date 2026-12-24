@@ -426,28 +426,7 @@ func (m *Manager) importTo(ctx context.Context, cluster string, nodes []string, 
 }
 
 func (m *Manager) clusterNodes(ctx context.Context, cluster string) ([]string, error) {
-	out, err := m.runner.Run(ctx, "k3d", "node", "list", "-o", "json")
-	if err != nil {
-		return nil, fmt.Errorf("list nodes of %s: %w", cluster, err)
-	}
-	var all []struct {
-		Name   string            `json:"name"`
-		Role   string            `json:"role"`
-		Labels map[string]string `json:"runtimeLabels"`
-	}
-	if err := json.Unmarshal(out, &all); err != nil {
-		return nil, fmt.Errorf("decode nodes of %s: %w", cluster, err)
-	}
-	var nodes []string
-	for _, node := range all {
-		if node.Labels["k3d.cluster"] == cluster && (node.Role == "server" || node.Role == "agent") {
-			nodes = append(nodes, node.Name)
-		}
-	}
-	if len(nodes) == 0 {
-		return nil, fmt.Errorf("k3d cluster %s has no nodes on this machine", cluster)
-	}
-	return nodes, nil
+	return k3dNodes(ctx, m.runner, cluster, "server", "agent")
 }
 
 func (m *Manager) nodesLacking(ctx context.Context, nodes []string, image, id string) ([]string, error) {

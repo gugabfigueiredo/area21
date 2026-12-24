@@ -9,12 +9,44 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestChecker_Run(t *testing.T) {
 	home, _ := os.UserHomeDir()
 	defaultKC := filepath.Join(home, ".kube", "config")
 	presentStat := func(string) (os.FileInfo, error) { return nil, nil }
+	localKC := filepath.Join(t.TempDir(), "kc.yaml")
+	require.NoError(t, os.WriteFile(localKC, []byte("current-context: k3d-area21\n"), 0o600))
+	tools := lookupStub{paths: map[string]string{"docker": "/bin/docker", "k3d": "/bin/k3d", "kubectl": "/bin/kubectl", "helm": "/bin/helm"}}
+	healthy := func(pods string) map[string][]byte {
+		return map[string][]byte{
+			"docker info --format {{.ServerVersion}}":                                                          []byte("27.5.1"),
+			"kubectl --kubeconfig " + localKC + " config current-context":                                      []byte("k3d-area21"),
+			"kubectl --kubeconfig " + localKC + " get --raw=/readyz":                                           []byte("ok"),
+			"kubectl --kubeconfig " + localKC + " get nodes,networkpolicies,pods -n a21-observability -o json": []byte(pods),
+		}
+	}
+	healthyThen := func(last Finding, dropped int) []Finding {
+		checks := []Finding{
+			{Severity: SeverityOK, Component: "docker", Message: "/bin/docker"},
+			{Severity: SeverityOK, Component: "k3d", Message: "/bin/k3d"},
+			{Severity: SeverityOK, Component: "kubectl", Message: "/bin/kubectl"},
+			{Severity: SeverityOK, Component: "helm", Message: "/bin/helm"},
+			{Severity: SeverityOK, Component: "docker-daemon", Message: "server 27.5.1"},
+			{Severity: SeverityOK, Component: "kubeconfig", Message: localKC},
+			{Severity: SeverityOK, Component: "kube-context", Message: "k3d-area21"},
+			{Severity: SeverityOK, Component: "cluster", Message: "readyz ok"},
+		}
+		return append(checks[:len(checks)-dropped], last)
+	}
+	const monitoring = `{"items":[{"kind":"NetworkPolicy"},{"kind":"Node","metadata":{"name":"n0"}},{"kind":"Node","metadata":{"name":"n1"}},
+		{"kind":"Pod","metadata":{"labels":{"app.kubernetes.io/name":"alloy"}},"spec":{"nodeName":"n0"},"status":{"phase":"Running","podIP":"10.0.0.1"}},
+		{"kind":"Pod","metadata":{"labels":{"app.kubernetes.io/name":"alloy"}},"spec":{"nodeName":"n1"},"status":{"phase":"Running","podIP":"10.0.1.1"}}]}`
+	ask := func(node, ip string) string {
+		return "docker exec " + node + " wget -T 3 -q -O /dev/null http://" + ip + ":12345/-/ready"
+	}
+	refused := errors.New("Connection refused")
 	missingStat := func(string) (os.FileInfo, error) { return nil, os.ErrNotExist }
 
 	tt := []struct {
@@ -52,6 +84,44 @@ func TestChecker_Run(t *testing.T) {
 				{Severity: SeverityOK, Component: "helm", Message: "/usr/local/bin/helm"},
 				{Severity: SeverityOK, Component: "docker-daemon", Message: "server 27.5.1"},
 				{Severity: SeverityOK, Component: "kubeconfig", Message: "/tmp/area21-kc.yaml"},
+				{Severity: SeverityOK, Component: "kube-context", Message: "k3d-area21"},
+				{Severity: SeverityOK, Component: "cluster", Message: "readyz ok"},
+				{Severity: SeverityWarn, Component: "network-rules", Message: "network rules not checked: this is not a local k3d cluster"},
+			},
+		},
+		{
+			name: "every node refuses the other - should report ok", opts: Options{Kubeconfig: localKC, Stat: presentStat}, lookup: tools,
+			runner:         runnerStub{outputs: healthy(monitoring), errs: map[string]error{ask("n0", "10.0.1.1"): refused, ask("n1", "10.0.0.1"): refused}},
+			expectedOutput: healthyThen(Finding{Severity: SeverityOK, Component: "network-rules", Message: "every node applies them"}, 0),
+		},
+		{
+			name: "a node answers the other - should fail and name the repair", opts: Options{Kubeconfig: localKC, Stat: presentStat}, lookup: tools,
+			runner: runnerStub{outputs: healthy(monitoring), errs: map[string]error{ask("n0", "10.0.1.1"): refused}},
+			expectedOutput: healthyThen(Finding{
+				Severity: SeverityError, Component: "network-rules", Message: "network rules do not hold, open against a rule: n1 -> n0",
+				Hint: "run `docker restart n0 n1`; it interrupts every lab, keeps volumes, and empties parts that keep their data in memory",
+			}, 0),
+		},
+		{
+			name: "rules cannot be judged - should fail with the reason", opts: Options{Kubeconfig: localKC, Stat: presentStat}, lookup: tools,
+			runner:         runnerStub{outputs: healthy("{")},
+			expectedOutput: healthyThen(Finding{Severity: SeverityError, Component: "network-rules", Message: "check network rules: decode pods: unexpected end of JSON input", Hint: "if the cluster has just started, run it again in half a minute"}, 0),
+		},
+		{
+			name: "cluster unreachable - should not go on to the rules", opts: Options{Kubeconfig: localKC, Stat: presentStat}, lookup: tools,
+			runner: runnerStub{outputs: healthy(monitoring), errs: map[string]error{"kubectl --kubeconfig " + localKC + " get --raw=/readyz": errors.New("down")}},
+			expectedOutput: healthyThen(Finding{
+				Severity: SeverityError, Component: "cluster", Message: "unreachable: down",
+				Hint: "ensure the k3d cluster is running (`k3d cluster list`) or check A21_KUBECONFIG",
+			}, 1),
+		},
+		{
+			name: "remote cluster that is ready - should not ask its nodes", opts: Options{Kubeconfig: localKC, Remote: true, Stat: presentStat}, lookup: tools,
+			runner: runnerStub{outputs: healthy(monitoring)},
+			expectedOutput: []Finding{
+				{Severity: SeverityOK, Component: "kubectl", Message: "/bin/kubectl"},
+				{Severity: SeverityOK, Component: "helm", Message: "/bin/helm"},
+				{Severity: SeverityOK, Component: "kubeconfig", Message: localKC},
 				{Severity: SeverityOK, Component: "kube-context", Message: "k3d-area21"},
 				{Severity: SeverityOK, Component: "cluster", Message: "readyz ok"},
 			},

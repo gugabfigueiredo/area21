@@ -74,6 +74,16 @@ func TestObservabilityChart(t *testing.T) {
 		assert.Contains(t, output, `"match":"null+nan","result":{"text":"UNKNOWN","color":"#6e7077"`)
 		assert.Contains(t, output, `{"id":"thresholds","value":{"mode":"absolute","steps":[{"color":"#6e7077","value":null}]}}`)
 	})
+	t.Run("monitoring - should be called by its own pods and the ingress controller only", func(t *testing.T) {
+		rule := strings.Join(strings.Fields(render(t, "--show-only", "templates/networkpolicy.yaml")), " ")
+		_, output, _ := strings.Cut(rule, " spec: ")
+		assert.Equal(t, "podSelector: {} policyTypes: [Ingress] ingress: - from: - podSelector: {} "+
+			"- from: - namespaceSelector: matchLabels: kubernetes.io/metadata.name: kube-system podSelector: matchLabels: app.kubernetes.io/name: traefik "+
+			"ports: - port: 3000 protocol: TCP - port: 9090 protocol: TCP - port: 9091 protocol: TCP", output)
+	})
+	t.Run("log reader - should answer on the port the network rule check asks", func(t *testing.T) {
+		assert.Contains(t, render(t, "--show-only", "templates/alloy.yaml"), "--server.http.listen-addr=0.0.0.0:"+logReaderPort+"\n")
+	})
 	t.Run("log reader - should only read, without rights in the cluster", func(t *testing.T) {
 		reader := strings.Join(strings.Fields(render(t, "--show-only", "templates/alloy.yaml")), " ")
 		for _, expected := range []string{

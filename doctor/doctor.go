@@ -3,6 +3,7 @@ package doctor
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -96,7 +97,11 @@ func (c *Checker) Run(ctx context.Context) []Finding {
 		ctxFinding := c.checkKubeContext(ctx, kcPath)
 		findings = append(findings, ctxFinding)
 		if ctxFinding.Severity == SeverityOK {
-			findings = append(findings, c.checkClusterReady(ctx, kcPath))
+			ready := c.checkClusterReady(ctx, kcPath)
+			findings = append(findings, ready)
+			if !c.opts.Remote && ready.Severity == SeverityOK {
+				findings = append(findings, c.checkNetworkRules(ctx, kcPath))
+			}
 		}
 	}
 	return findings
@@ -262,6 +267,26 @@ func (c *Checker) checkClusterReady(ctx context.Context, kc string) Finding {
 		Component: "cluster",
 		Message:   "readyz ok",
 	}
+}
+
+func (c *Checker) checkNetworkRules(ctx context.Context, kc string) Finding {
+	finding := Finding{Severity: SeverityOK, Component: "network-rules", Message: "every node applies them"}
+	err := lab.CheckNetworkRules(ctx, c.runner, kc, c.opts.Context)
+	var broken *lab.BrokenRulesError
+	switch {
+	case err == nil:
+		return finding
+	case errors.Is(err, lab.ErrRulesUnchecked):
+		finding.Severity = SeverityWarn
+	case errors.As(err, &broken):
+		finding.Severity = SeverityError
+		finding.Hint = "run `" + broken.Repair() + "`; it interrupts every lab, keeps volumes, and empties parts that keep their data in memory"
+	default:
+		finding.Severity = SeverityError
+		finding.Hint = "if the cluster has just started, run it again in half a minute"
+	}
+	finding.Message = err.Error()
+	return finding
 }
 
 func splitNonEmptyLines(s string) []string {
