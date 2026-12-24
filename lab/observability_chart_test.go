@@ -187,7 +187,12 @@ func TestObservabilityChart(t *testing.T) {
 			assert.Contains(t, string(raw), series+`{lab=\"$lab\"}`)
 			assert.Contains(t, string(published), "# TYPE "+series+" gauge")
 		}
-		assert.Equal(t, 3, strings.Count(string(raw), `(max by (part) (area21_surface_scan_timestamp_seconds{lab=\"$lab\"}) >= on (part) max by (part) (kube_pod_container_state_started{`))
+		_, panel, _ := strings.Cut(string(raw), `"title": "Open to anyone in the lab"`)
+		panel, _, _ = strings.Cut(panel, `"transformations"`)
+		assert.Equal(t, 3, strings.Count(panel, `(max by (part) (area21_surface_scan_timestamp_seconds{lab=\"$lab\"}) >= on (part) max by (part) (kube_pod_container_state_started{`))
+		pods := strings.Count(panel, "kube_pod_container_")
+		assert.Positive(t, pods)
+		assert.Equal(t, pods, strings.Count(panel, `{namespace=\"$lab\", pod!~\"`+scannerName+`-.+\", part`), "the scanner is not a part")
 		assert.Contains(t, string(raw), "NOT SCANNED since it last started: run a21 surfaces")
 	})
 	t.Run("lab dashboard - should only ask for series that are kept", func(t *testing.T) {

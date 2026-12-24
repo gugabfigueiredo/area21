@@ -159,6 +159,10 @@ func (p surfacePod) part() string {
 	return p.Metadata.Name
 }
 
+func (p surfacePod) isScanner() bool {
+	return p.Metadata.Labels[nameLabel] == scannerName && strings.HasPrefix(p.Metadata.Name, scannerName+"-")
+}
+
 func (p surfacePod) running() bool {
 	return p.Status.Phase == "Running" && p.Status.IP != "" && p.Metadata.DeletedAt == ""
 }
@@ -206,7 +210,7 @@ func (m *Manager) surfacePods(ctx context.Context, kc, ns string) ([]surfacePod,
 	if err := json.Unmarshal(out, &list); err != nil {
 		return nil, fmt.Errorf("decode the pods of %s: %w", ns, err)
 	}
-	pods := slices.DeleteFunc(list.Items, func(p surfacePod) bool { return p.Metadata.Labels[nameLabel] == scannerName })
+	pods := slices.DeleteFunc(list.Items, func(p surfacePod) bool { return p.isScanner() })
 	slices.SortFunc(pods, func(a, b surfacePod) int { return strings.Compare(a.part(), b.part()) })
 	return pods, nil
 }

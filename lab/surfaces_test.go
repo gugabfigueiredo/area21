@@ -96,9 +96,9 @@ func TestManager_Surfaces(t *testing.T) {
 		},
 		{
 			name: "pod nobody told area21 about - should list it all the same", running: nil,
-			pods: []string{strings.Replace(podJSON("my-app", 0), "my-app-6fc48f7475-8655t", "stranger", 1), podJSON(scannerName, 0)}, reports: []scan.Report{open(plain(4444, scan.LoginUnknown))},
-			expectedTargets: []string{"stranger []"}, expectedScanning: true,
-			expectedOutput: Surfaces{Scanned: []string{"stranger"}, Open: []Surface{{Part: "stranger", Port: 4444, What: "unknown", Encrypted: "no TLS", Login: "unknown", OpenedBy: "unknown"}}},
+			pods: []string{strings.Replace(podJSON("my-app", 0), "my-app-6fc48f7475-8655t", "stranger", 1), podJSON(scannerName, 0), strings.Replace(podJSON(scannerName, 0), scannerName+"-6fc48f7475-8655t", "impostor", 1)}, reports: []scan.Report{{}, open(plain(4444, scan.LoginUnknown))},
+			expectedTargets: []string{"impostor []", "stranger []"}, expectedScanning: true,
+			expectedOutput: Surfaces{Scanned: []string{"impostor", "stranger"}, Open: []Surface{{Part: "stranger", Port: 4444, What: "unknown", Encrypted: "no TLS", Login: "unknown", OpenedBy: "unknown"}}},
 		},
 		{
 			name: "parts that are not all there - should name what nobody could see", running: []string{stoppedJSON(strfry), khatru, mine, alice, bob, strings.Replace(stoppedJSON(strfry), `"name":"strfry"`, `"name":"not-ours"`, 1)},
