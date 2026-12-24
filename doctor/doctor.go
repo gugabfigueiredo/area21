@@ -100,7 +100,7 @@ func (c *Checker) Run(ctx context.Context) []Finding {
 			ready := c.checkClusterReady(ctx, kcPath)
 			findings = append(findings, ready)
 			if !c.opts.Remote && ready.Severity == SeverityOK {
-				findings = append(findings, c.checkNetworkRules(ctx, kcPath))
+				findings = append(findings, c.checkNetworkRules(ctx, kcPath), c.checkPodIPv6(ctx, kcPath))
 			}
 		}
 	}
@@ -284,6 +284,26 @@ func (c *Checker) checkNetworkRules(ctx context.Context, kc string) Finding {
 	default:
 		finding.Severity = SeverityError
 		finding.Hint = "if the cluster has just started, run it again in half a minute; if that does not help, `docker restart` the node that `kubectl --kubeconfig " + kc + " get nodes` shows as NotReady"
+	}
+	finding.Message = err.Error()
+	return finding
+}
+
+func (c *Checker) checkPodIPv6(ctx context.Context, kc string) Finding {
+	finding := Finding{Severity: SeverityOK, Component: "pod-ipv6", Message: "no part gets past the rules over IPv6"}
+	err := lab.CheckPodIPv6(ctx, c.runner, kc, c.opts.Context)
+	var open *lab.PodIPv6Error
+	switch {
+	case err == nil:
+		return finding
+	case errors.Is(err, lab.ErrPodIPv6Untried):
+		finding.Severity = SeverityWarn
+	case errors.As(err, &open):
+		finding.Severity = SeverityError
+		finding.Hint = "run `a21 cluster init --name " + open.Cluster + " --kubeconfig " + kc + "`; it adds the rule and interrupts nothing"
+	default:
+		finding.Severity = SeverityError
+		finding.Hint = "check that docker and every node of the cluster run"
 	}
 	finding.Message = err.Error()
 	return finding

@@ -244,6 +244,19 @@ func runClusterInit(ctx context.Context, args []string, stdout, stderr io.Writer
 		}
 	case clusterRunning:
 	}
+	ours := created || *clusterName == defaultClusterName
+	if !ours {
+		// WHY: a missing or unreadable file proves nothing, and then the cluster may be one that somebody else made https://k3d.io/stable/usage/kubeconfig/
+		ours, _ = lab.KubeconfigOwnedByCluster(kc, *clusterName)
+	}
+	if ours {
+		if err := lab.KeepPodIPv6Out(ctx, probeRunner, *clusterName); err != nil {
+			rollbackCluster(ctx, probeRunner, *clusterName, created)
+			return err
+		}
+	} else {
+		fmt.Fprintf(stderr, "a21: warning: cluster %s was not made by this a21, so its nodes stay as they are; `a21 doctor` tells whether parts can get past the network rules over IPv6\n", *clusterName)
+	}
 
 	out, err := probeRunner.Run(ctx, "k3d", "kubeconfig", "get", *clusterName)
 	if err != nil {
@@ -455,7 +468,16 @@ func warnNetworkRules(ctx context.Context, stderr io.Writer, runner lab.CommandR
 	if runner == nil {
 		runner = lab.ExecRunner{}
 	}
-	err := lab.CheckNetworkRules(ctx, runner, kc, kubeCtx)
+	var open *lab.PodIPv6Error
+	err := lab.CheckPodIPv6(ctx, runner, kc, kubeCtx)
+	switch {
+	case err == nil, errors.Is(err, lab.ErrPodIPv6Untried):
+	case errors.As(err, &open):
+		fmt.Fprintf(stderr, "a21: warning: %v; run `a21 cluster init --name %s --kubeconfig %s`, which interrupts nothing\n", err, open.Cluster, kc)
+	default:
+		fmt.Fprintf(stderr, "a21: warning: %v\n", err)
+	}
+	err = lab.CheckNetworkRules(ctx, runner, kc, kubeCtx)
 	var broken *lab.BrokenRulesError
 	switch {
 	case err == nil, errors.Is(err, lab.ErrRulesUnchecked) && !errors.Is(err, lab.ErrNodeNotAsked):
@@ -1247,7 +1269,7 @@ func printLabState(w io.Writer, state lab.LabState) {
 	}
 	fmt.Fprintln(w, `REFUSED counts what the network turned away since the pod started, or since its node did:
   counted      tries to leave the lab, to reach a stopped part or a port that is not there, and UDP answers to a program that hung up
-  not counted  what got through (by address in the first second, and over IPv6 on the same node), multicast, most of many tries at once,
+  not counted  what got through (by address in the first second), anything over IPv6, multicast, most of many tries at once,
                and names that do not exist, which are in the log of lab-dns`)
 }
 

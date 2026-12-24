@@ -529,11 +529,14 @@ type scriptedReply struct {
 
 type scriptedRunner struct {
 	Runner
+	mu      sync.Mutex
 	replies map[string][]scriptedReply
 	calls   []string
 }
 
 func (r *scriptedRunner) Run(_ context.Context, name string, args ...string) ([]byte, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	call := name + " " + strings.Join(args, " ")
 	r.calls = append(r.calls, call)
 	replies := r.replies[call]

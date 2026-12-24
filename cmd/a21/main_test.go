@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/base64"
 	"errors"
@@ -62,6 +63,7 @@ func TestRun(t *testing.T) {
 			runner: &labRunnerStub{
 				outputs: map[string][]byte{
 					"k3d cluster list -o json": []byte(`[]`),
+					"k3d node list -o json":    []byte(strings.ReplaceAll(oneNode, "area21", "dev2")),
 					"k3d kubeconfig get dev2":  []byte("current-context: k3d-dev2\nclusters:\n- name: k3d-dev2\ncontexts:\n- name: k3d-dev2\n  context:\n    cluster: k3d-dev2\n"),
 				},
 			},
@@ -69,6 +71,8 @@ func TestRun(t *testing.T) {
 			expectedRunCalled: []string{
 				"k3d cluster list -o json",
 				"k3d cluster create dev2 --config custom.yaml --kubeconfig-update-default=false --kubeconfig-switch-context=false",
+				"k3d node list -o json",
+				keepIPv6OutOfN0,
 				"k3d kubeconfig get dev2",
 			},
 		},
@@ -78,14 +82,27 @@ func TestRun(t *testing.T) {
 			runner: &labRunnerStub{
 				outputs: map[string][]byte{
 					"k3d cluster list -o json":  []byte(`[{"name":"area21","serversRunning":1}]`),
+					"k3d node list -o json":     []byte(oneNode),
 					"k3d kubeconfig get area21": []byte("current-context: k3d-area21\nclusters:\n- name: k3d-area21\ncontexts:\n- name: k3d-area21\n  context:\n    cluster: k3d-area21\n"),
 				},
 			},
 			expectedOutput: "cluster=area21 kubeconfig=" + area21KC + "\n",
 			expectedRunCalled: []string{
 				"k3d cluster list -o json",
+				"k3d node list -o json",
+				keepIPv6OutOfN0,
 				"k3d kubeconfig get area21",
 			},
+		},
+		{
+			name: "cluster init on a running cluster nobody can tie to a21 - should leave its nodes alone",
+			args: []string{"cluster", "init", "--name", "work", "--kubeconfig", filepath.Join(tmp, "work.yaml")},
+			runner: &labRunnerStub{outputs: map[string][]byte{
+				"k3d cluster list -o json": []byte(`[{"name":"work","serversRunning":1}]`),
+				"k3d kubeconfig get work":  []byte("current-context: k3d-work\nclusters:\n- name: k3d-work\ncontexts:\n- name: k3d-work\n  context:\n    cluster: k3d-work\n"),
+			}},
+			expectedOutput:    "cluster=work kubeconfig=" + filepath.Join(tmp, "work.yaml") + "\n",
+			expectedRunCalled: []string{"k3d cluster list -o json", "k3d kubeconfig get work"},
 		},
 		{
 			name: "cluster init when existing cluster is stopped - should report stopped cluster error",
@@ -151,6 +168,7 @@ func TestRun(t *testing.T) {
 			expectedOutput: "namespace=a21-demo1 run_id=demo1 profile=none relay=none persistent=false\n",
 			expectedRunCalled: []string{
 				"kubectl --kubeconfig " + area21KC + " create -f -",
+				"k3d node list -o json",
 				"kubectl --kubeconfig " + area21KC + " get nodes,networkpolicies,pods -n a21-observability -o json",
 			},
 		},
@@ -302,13 +320,43 @@ func TestRunClusterInit_EmbeddedTemplate(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	err := run(context.Background(), []string{"cluster", "init", "--kubeconfig", kc}, &stdout, &stderr, deps{labRun: runner})
 	require.NoError(t, err)
-	require.Len(t, runner.RunCalledWith, 9)
+	require.Len(t, runner.RunCalledWith, 11)
 	assert.True(t, strings.HasPrefix(runner.RunCalledWith[1], "k3d cluster create area21 --config "))
 	assert.Contains(t, runner.RunCalledWith[1], "--kubeconfig-update-default=false --kubeconfig-switch-context=false")
 	assert.Equal(t, []string{
 		"k3d cluster list -o json", "k3d node list -o json", inspect, "k3d cluster stop area21",
-		"docker network disconnect k3d-area21 n0", "docker network connect --ip 172.21.0.2 k3d-area21 n0", "k3d cluster start area21", "k3d kubeconfig get area21",
+		"docker network disconnect k3d-area21 n0", "docker network connect --ip 172.21.0.2 k3d-area21 n0", "k3d cluster start area21", "k3d node list -o json", keepIPv6OutOfN0, "k3d kubeconfig get area21",
 	}, slices.Delete(slices.Clone(runner.RunCalledWith), 1, 2))
+}
+
+func TestRunClusterInit_IPv6CannotBeKeptOut(t *testing.T) {
+	kc := filepath.Join(t.TempDir(), "kc.yaml")
+	for _, tc := range []struct {
+		name         string
+		listed       string
+		expectedLast string
+	}{
+		{name: "new cluster - should not leave one behind that is open", listed: `[]`, expectedLast: "k3d cluster delete area21"},
+		{name: "cluster that was there - should never delete it", listed: `[{"name":"area21","serversRunning":1}]`, expectedLast: keepIPv6OutOfN0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runner := &openNodeRunnerStub{labRunnerStub{outputs: map[string][]byte{"k3d cluster list -o json": []byte(tc.listed), "k3d node list -o json": []byte(oneNode)}}}
+			err := run(context.Background(), []string{"cluster", "init", "--config", "c.yaml", "--kubeconfig", kc}, io.Discard, io.Discard, deps{labRun: runner})
+			require.EqualError(t, err, "keep the pods of n0 off IPv6: refused")
+			assert.Equal(t, tc.expectedLast, runner.RunCalledWith[len(runner.RunCalledWith)-1])
+			assert.NoFileExists(t, kc)
+		})
+	}
+}
+
+type openNodeRunnerStub struct{ labRunnerStub }
+
+func (r *openNodeRunnerStub) Run(ctx context.Context, name string, args ...string) ([]byte, error) {
+	out, err := r.labRunnerStub.Run(ctx, name, args...)
+	if name == "docker" && args[0] == "exec" {
+		return nil, errors.New("refused")
+	}
+	return out, err
 }
 
 func TestRunClusterInit_AddressesCannotBeFixed(t *testing.T) {
@@ -365,8 +413,16 @@ func TestWarnNetworkRules(t *testing.T) {
 	}
 	for name, tc := range map[string]struct {
 		pods           string
+		nodes          string
+		ipv6           string
 		expectedOutput string
 	}{
+		"a pod gets out over IPv6 - should name the repair": {
+			pods: `{"items":[]}`, ipv6: "it has no rule against it\na pod reached the node\ntried\n",
+			expectedOutput: "a21: warning: parts can get past the network rules over IPv6: n0: it has no rule against it, a pod reached the node; run `a21 cluster init --name area21 --kubeconfig " + kc + "`, which interrupts nothing\n",
+		},
+		"IPv6 cannot be judged - should say why":           {pods: `{"items":[]}`, nodes: "[", expectedOutput: "a21: warning: check IPv6 between pods: decode nodes of area21: unexpected end of JSON input\n"},
+		"no pod to ask over IPv6 yet - should stay silent": {pods: `{"items":[]}`, ipv6: "\n"},
 		"rules that do not hold - should name the open routes and the repair": {
 			pods:           `{"items":[{"kind":"NetworkPolicy"},{"kind":"Node","metadata":{"name":"n0"}},{"kind":"Node","metadata":{"name":"n1"}},` + reader("n0", "10.0.0.1") + "," + reader("n1", "10.0.1.1") + `]}`,
 			expectedOutput: "a21: warning: network rules do not hold, open against a rule: n0 -> n1, n1 -> n0; parts can reach what a rule forbids until you run `docker restart n0 n1`, which interrupts every lab and empties parts that keep their data in memory\n",
@@ -380,7 +436,11 @@ func TestWarnNetworkRules(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			var output bytes.Buffer
-			runner := &quietRunnerStub{outputs: map[string][]byte{"kubectl --kubeconfig " + kc + " get nodes,networkpolicies,pods -n a21-observability -o json": []byte(tc.pods)}}
+			runner := &quietRunnerStub{outputs: map[string][]byte{
+				"kubectl --kubeconfig " + kc + " get nodes,networkpolicies,pods -n a21-observability -o json": []byte(tc.pods),
+				"k3d node list -o json":     []byte(cmp.Or(tc.nodes, oneNode)),
+				"docker exec n0 (try IPv6)": []byte(cmp.Or(tc.ipv6, "tried\n")),
+			}}
 			warnNetworkRules(context.Background(), &output, runner, kc, "")
 			assert.Equal(t, tc.expectedOutput, output.String())
 		})
@@ -397,7 +457,8 @@ func TestRunAdd_RulesCannotBeJudged(t *testing.T) {
 	}}
 	var stderr bytes.Buffer
 	require.NoError(t, run(context.Background(), []string{"add", "--kubeconfig", kc, "demo", "khatru"}, io.Discard, &stderr, deps{labRun: runner}))
-	assert.Equal(t, "a21: warning: check network rules: decode pods: unexpected end of JSON input\n", stderr.String())
+	assert.Equal(t, "a21: warning: check IPv6 between pods: decode nodes of area21: unexpected end of JSON input\n"+
+		"a21: warning: check network rules: decode pods: unexpected end of JSON input\n", stderr.String())
 }
 
 type quietRunnerStub struct {
@@ -407,7 +468,11 @@ type quietRunnerStub struct {
 }
 
 func (r *quietRunnerStub) Run(_ context.Context, name string, args ...string) ([]byte, error) {
-	return r.outputs[name+" "+strings.Join(args, " ")], nil
+	key := name + " " + strings.Join(args, " ")
+	if strings.HasPrefix(key, "docker exec n0 sh -c if ! ip6tables") {
+		key = "docker exec n0 (try IPv6)"
+	}
+	return r.outputs[key], nil
 }
 
 type labRunnerStub struct {
@@ -420,6 +485,8 @@ type labRunnerStub struct {
 func (r *labRunnerStub) Run(ctx context.Context, name string, args ...string) ([]byte, error) {
 	return r.RunInput(ctx, nil, name, args...)
 }
+
+const keepIPv6OutOfN0 = "docker exec n0 (keep the pods off IPv6)"
 
 type namelessRunnerStub struct {
 	labRunnerStub
@@ -442,6 +509,9 @@ func (r *labRunnerStub) RunInput(ctx context.Context, stdin []byte, name string,
 		return out, nil
 	}
 	key := name + " " + strings.Join(args, " ")
+	if strings.HasPrefix(key, `docker exec n0 sh -c printf %s "$1" > /bin/k3d-entrypoint-a21-no-pod-ipv6.sh.new `) {
+		key = keepIPv6OutOfN0
+	}
 	r.RunCalledWith = append(r.RunCalledWith, key)
 	return r.outputs[key], nil
 }

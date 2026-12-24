@@ -31,7 +31,7 @@ local-relay          running    at least 1  (its bridge only: the relay runs on 
 strfry               running    at least 6
 REFUSED counts what the network turned away since the pod started, or since its node did:
   counted      tries to leave the lab, to reach a stopped part or a port that is not there, and UDP answers to a program that hung up
-  not counted  what got through (by address in the first second, and over IPv6 on the same node), multicast, most of many tries at once,
+  not counted  what got through (by address in the first second), anything over IPv6, multicast, most of many tries at once,
                and names that do not exist, which are in the log of lab-dns
 `,
 		},

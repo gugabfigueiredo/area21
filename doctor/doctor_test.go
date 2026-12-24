@@ -26,6 +26,8 @@ func TestChecker_Run(t *testing.T) {
 			"kubectl --kubeconfig " + localKC + " config current-context":                                      []byte("k3d-area21"),
 			"kubectl --kubeconfig " + localKC + " get --raw=/readyz":                                           []byte("ok"),
 			"kubectl --kubeconfig " + localKC + " get nodes,networkpolicies,pods -n a21-observability -o json": []byte(pods),
+			"k3d node list -o json":     []byte(`[{"name":"n0","role":"server","runtimeLabels":{"k3d.cluster":"area21"}}]`),
+			"docker exec n0 (try IPv6)": []byte("tried\n"),
 		}
 	}
 	healthyThen := func(last Finding, dropped int) []Finding {
@@ -48,6 +50,13 @@ func TestChecker_Run(t *testing.T) {
 		return "docker exec " + node + " wget -T 3 -q -O /dev/null http://" + ip + ":12345/-/ready"
 	}
 	refused := errors.New("Connection refused")
+	rules := Finding{Severity: SeverityOK, Component: "network-rules", Message: "every node applies them"}
+	closed := Finding{Severity: SeverityOK, Component: "pod-ipv6", Message: "no part gets past the rules over IPv6"}
+	open := healthy(monitoring)
+	open["docker exec n0 (try IPv6)"] = []byte("it has no rule against it\na pod reached the node\ntried\n")
+	unknown := healthy(monitoring)
+	unknown["k3d node list -o json"] = nil
+	refusing := map[string]error{ask("n0", "10.0.1.1"): refused, ask("n1", "10.0.0.1"): refused}
 	missingStat := func(string) (os.FileInfo, error) { return nil, os.ErrNotExist }
 
 	tt := []struct {
@@ -88,25 +97,39 @@ func TestChecker_Run(t *testing.T) {
 				{Severity: SeverityOK, Component: "kube-context", Message: "k3d-area21"},
 				{Severity: SeverityOK, Component: "cluster", Message: "readyz ok"},
 				{Severity: SeverityWarn, Component: "network-rules", Message: "network rules not checked: this is not a local k3d cluster"},
+				{Severity: SeverityWarn, Component: "pod-ipv6", Message: "IPv6 between pods not tried: this is not a local k3d cluster"},
 			},
 		},
 		{
 			name: "every node refuses the other - should report ok", opts: Options{Kubeconfig: localKC, Stat: presentStat}, lookup: tools,
 			runner:         runnerStub{outputs: healthy(monitoring), errs: map[string]error{ask("n0", "10.0.1.1"): refused, ask("n1", "10.0.0.1"): refused}},
-			expectedOutput: healthyThen(Finding{Severity: SeverityOK, Component: "network-rules", Message: "every node applies them"}, 0),
+			expectedOutput: append(healthyThen(rules, 0), closed),
 		},
 		{
 			name: "a node answers the other - should fail and name the repair", opts: Options{Kubeconfig: localKC, Stat: presentStat}, lookup: tools,
 			runner: runnerStub{outputs: healthy(monitoring), errs: map[string]error{ask("n0", "10.0.1.1"): refused}},
-			expectedOutput: healthyThen(Finding{
+			expectedOutput: append(healthyThen(Finding{
 				Severity: SeverityError, Component: "network-rules", Message: "network rules do not hold, open against a rule: n1 -> n0",
 				Hint: "run `docker restart n0 n1`; it interrupts every lab, keeps volumes, and empties parts that keep their data in memory",
-			}, 0),
+			}, 0), closed),
 		},
 		{
 			name: "rules cannot be judged - should fail with the reason", opts: Options{Kubeconfig: localKC, Stat: presentStat}, lookup: tools,
 			runner:         runnerStub{outputs: healthy("{")},
-			expectedOutput: healthyThen(Finding{Severity: SeverityError, Component: "network-rules", Message: "check network rules: decode pods: unexpected end of JSON input", Hint: "if the cluster has just started, run it again in half a minute; if that does not help, `docker restart` the node that `kubectl --kubeconfig " + localKC + " get nodes` shows as NotReady"}, 0),
+			expectedOutput: append(healthyThen(Finding{Severity: SeverityError, Component: "network-rules", Message: "check network rules: decode pods: unexpected end of JSON input", Hint: "if the cluster has just started, run it again in half a minute; if that does not help, `docker restart` the node that `kubectl --kubeconfig " + localKC + " get nodes` shows as NotReady"}, 0), closed),
+		},
+		{
+			name: "a pod gets out over IPv6 - should fail and name the repair", opts: Options{Kubeconfig: localKC, Stat: presentStat}, lookup: tools,
+			runner: runnerStub{outputs: open, errs: refusing},
+			expectedOutput: append(healthyThen(rules, 0), Finding{
+				Severity: SeverityError, Component: "pod-ipv6", Message: "parts can get past the network rules over IPv6: n0: it has no rule against it, a pod reached the node",
+				Hint: "run `a21 cluster init --name area21 --kubeconfig " + localKC + "`; it adds the rule and interrupts nothing",
+			}),
+		},
+		{
+			name: "IPv6 cannot be judged - should fail and not call it closed", opts: Options{Kubeconfig: localKC, Stat: presentStat}, lookup: tools,
+			runner:         runnerStub{outputs: unknown, errs: refusing},
+			expectedOutput: append(healthyThen(rules, 0), Finding{Severity: SeverityError, Component: "pod-ipv6", Message: "check IPv6 between pods: decode nodes of area21: unexpected end of JSON input", Hint: "check that docker and every node of the cluster run"}),
 		},
 		{
 			name: "cluster unreachable - should not go on to the rules", opts: Options{Kubeconfig: localKC, Stat: presentStat}, lookup: tools,
@@ -240,6 +263,9 @@ type runnerStub struct {
 
 func (r runnerStub) Run(ctx context.Context, name string, args ...string) ([]byte, error) {
 	key := name + " " + strings.Join(args, " ")
+	if node, isTry := strings.CutSuffix(strings.Split(key, " -c if ! ip6tables")[0], " sh"); isTry {
+		key = node + " (try IPv6)"
+	}
 	if err, ok := r.errs[key]; ok {
 		return nil, err
 	}
