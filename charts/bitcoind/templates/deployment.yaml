@@ -33,25 +33,15 @@ spec:
             - -datadir=/home/bitcoin/.bitcoin
             - -regtest=1
             - -server=1
-            - -rpcuser={{ .Values.rpc.user }}
-            - -rpcpassword={{ .Values.rpc.password }}
-            - -rpcbind=0.0.0.0
-            - -rpcallowip=0.0.0.0/0
             - -rpcport={{ .Values.rpc.port }}
             - -txindex=1
             - -fallbackfee={{ .Values.fallbackFee }}
-            - -zmqpubrawblock=tcp://0.0.0.0:{{ .Values.zmq.rawBlockPort }}
-            - -zmqpubrawtx=tcp://0.0.0.0:{{ .Values.zmq.rawTxPort }}
+            - -zmqpubrawblock=tcp://127.0.0.1:{{ .Values.zmq.rawBlockPort }}
+            - -zmqpubrawtx=tcp://127.0.0.1:{{ .Values.zmq.rawTxPort }}
             - -printtoconsole=1
           ports:
-            - name: rpc
-              containerPort: {{ .Values.rpc.port }}
             - name: p2p
               containerPort: {{ .Values.p2p.port }}
-            - name: zmq-block
-              containerPort: {{ .Values.zmq.rawBlockPort }}
-            - name: zmq-tx
-              containerPort: {{ .Values.zmq.rawTxPort }}
           volumeMounts:
             - name: data
               mountPath: /home/bitcoin/.bitcoin
@@ -59,9 +49,8 @@ spec:
             exec:
               command:
                 - bitcoin-cli
+                - -datadir=/home/bitcoin/.bitcoin
                 - -regtest
-                - -rpcuser={{ .Values.rpc.user }}
-                - -rpcpassword={{ .Values.rpc.password }}
                 - -rpcport={{ .Values.rpc.port }}
                 - getblockchaininfo
             initialDelaySeconds: 2

@@ -1399,3 +1399,25 @@ func (r *addedRelayStub) Run(ctx context.Context, name string, args ...string) (
 	}
 	return r.localRelayStub.Run(ctx, name, args...)
 }
+
+func TestPrintParts_Lightning(t *testing.T) {
+	parts, err := lab.NewParts("bitcoind", "cln", "lnd")
+	require.NoError(t, err)
+	var stdout bytes.Buffer
+	printParts(&stdout, lab.Env{Parts: parts, Namespace: "a21-demo", Kubeconfig: "kc", Credentials: lab.Credentials{
+		BitcoindRPCUser: "__cookie__", BitcoindRPCPass: "secret", CLNAlicePubKey: "02a", CLNAliceRune: "ra", CLNBobPubKey: "02b", CLNBobRune: "rb", LNDPubKey: "02l",
+	}})
+	assert.Equal(t, strings.Join([]string{
+		"bitcoind_rpc_user=__cookie__ bitcoind_rpc_pass=secret",
+		"bitcoind_rpc_login=kubectl --kubeconfig kc -n a21-demo exec deploy/bitcoind -- cat /home/bitcoin/.bitcoin/regtest/.cookie",
+		"port_forward_bitcoind=kubectl --kubeconfig kc -n a21-demo port-forward deployment/bitcoind :18443 :28332 :28333",
+		"cln_alice_pubkey=02a cln_alice_rune=ra",
+		"cln_bob_pubkey=02b cln_bob_rune=rb",
+		"port_forward_cln=kubectl --kubeconfig kc -n a21-demo port-forward deployment/cln-alice :7171",
+		"lnd_pubkey=02l",
+		`lnd_macaroon_hex=kubectl --kubeconfig kc -n a21-demo exec deploy/lnd -c lnd -- cat /root/.lnd/data/chain/bitcoin/regtest/admin.macaroon | od -An -v -tx1 | tr -d ' \n'`,
+		"lnd_tls_cert=kubectl --kubeconfig kc -n a21-demo exec deploy/lnd -c lnd -- cat /root/.lnd/tls.cert",
+		"port_forward_lnd=kubectl --kubeconfig kc -n a21-demo port-forward svc/lnd :10009 :8080",
+		"",
+	}, "\n"), stdout.String())
+}

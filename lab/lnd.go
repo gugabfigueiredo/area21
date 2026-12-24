@@ -19,17 +19,21 @@ const (
 	lndMacaroonPath = "/root/.lnd/data/chain/bitcoin/regtest/admin.macaroon"
 )
 
-func (m *Manager) installLND(ctx context.Context, kc, ns, chartRoot string, manifest versions.Manifest) error {
+func (m *Manager) installLND(ctx context.Context, kc, ns, chartRoot string, manifest versions.Manifest, peers []string) error {
 	comp, ok := manifest.Components["lnd"]
 	if !ok {
 		return errors.New("install lnd: component missing from manifest")
+	}
+	node, err := ownBitcoind(manifest, peers)
+	if err != nil {
+		return fmt.Errorf("install lnd: %w", err)
 	}
 	args := m.helmArgs(kc, ns, lndNode, filepath.Join(chartRoot, "charts", "lnd"),
 		"--set-string", "image.repository="+comp.Repository,
 		"--set-string", "image.tag="+comp.Tag,
 		"--set-string", "image.digest="+comp.Digest,
 	)
-	if err := m.installRelease(ctx, kc, ns, lndNode, args); err != nil {
+	if err := m.installRelease(ctx, kc, ns, lndNode, append(args, node...)); err != nil {
 		return fmt.Errorf("helm install lnd: %w", err)
 	}
 	return nil
@@ -118,7 +122,13 @@ func (m *Manager) openLNDChannel(ctx context.Context, kc, ns, alicePub, lndPub s
 		return fmt.Errorf("connect lnd to cln-alice: %w", err)
 	}
 	// WHY: push_amt splits channel capacity 50/50 so payments work in both directions immediately.
-	if _, err := m.lndCLI(ctx, kc, ns, "openchannel", "--node_key="+alicePub, "--local_amt=1000000", "--push_amt=500000"); err != nil {
+	var channel struct {
+		TxID string `json:"funding_txid"`
+	}
+	if err := m.lndJSON(ctx, kc, ns, &channel, "openchannel", "--node_key="+alicePub, "--local_amt=1000000", "--push_amt=500000"); err != nil {
+		return fmt.Errorf("open channel lnd->cln-alice: %w", err)
+	}
+	if err := m.waitTransaction(ctx, kc, ns, channel.TxID); err != nil {
 		return fmt.Errorf("open channel lnd->cln-alice: %w", err)
 	}
 	if _, err := m.mineBlocks(ctx, kc, ns, 6); err != nil {
@@ -134,7 +144,7 @@ func (m *Manager) openLNDChannel(ctx context.Context, kc, ns, alicePub, lndPub s
 }
 
 func (m *Manager) waitLNDFunded(ctx context.Context, kc, ns string, height int) error {
-	return pollUntil(ctx, 60*time.Second, time.Second, func(pollCtx context.Context) (bool, error) {
+	return pollUntil(ctx, chainTimeout, time.Second, func(pollCtx context.Context) (bool, error) {
 		var info struct {
 			SyncedToChain bool `json:"synced_to_chain"`
 			BlockHeight   int  `json:"block_height"`
@@ -153,7 +163,7 @@ func (m *Manager) waitLNDFunded(ctx context.Context, kc, ns string, height int) 
 }
 
 func (m *Manager) waitLNDChannelActive(ctx context.Context, kc, ns, peer string) error {
-	return pollUntil(ctx, 60*time.Second, time.Second, func(pollCtx context.Context) (bool, error) {
+	return pollUntil(ctx, chainTimeout, time.Second, func(pollCtx context.Context) (bool, error) {
 		var resp struct {
 			Channels []struct {
 				Active bool   `json:"active"`

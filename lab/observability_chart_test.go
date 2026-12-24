@@ -3,7 +3,6 @@ package lab
 import (
 	"encoding/json"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -14,14 +13,7 @@ import (
 )
 
 func TestObservabilityChart(t *testing.T) {
-	if _, err := exec.LookPath("helm"); err != nil {
-		t.Skip("helm is not installed")
-	}
-	render := func(t *testing.T, args ...string) string {
-		out, err := exec.Command("helm", append([]string{"template", "x", "../charts/observability"}, args...)...).CombinedOutput()
-		require.NoError(t, err, string(out))
-		return string(out)
-	}
+	render := func(t *testing.T, args ...string) string { return renderChart(t, "observability", args...) }
 	t.Run("every dashboard file - should be valid and reach grafana", func(t *testing.T) {
 		files, err := filepath.Glob("../charts/observability/files/*.json")
 		require.NoError(t, err)
@@ -171,11 +163,20 @@ func TestObservabilityChart(t *testing.T) {
 		}
 		require.NoError(t, json.Unmarshal(raw, &output))
 		require.Equal(t, "table", output.Panels[0].Type)
-		require.Len(t, output.Panels[0].Targets, 7)
+		require.Len(t, output.Panels[0].Targets, 9)
 		for _, target := range output.Panels[0].Targets {
 			if target.RefID != "State" {
 				assert.Contains(t, target.Expr, `) and on (part) kube_deployment_spec_replicas{namespace="$lab"}`, target.RefID)
 			}
+		}
+	})
+	t.Run("part with a bitcoind of its own - should show its image and last exit apart from the node's", func(t *testing.T) {
+		raw, err := os.ReadFile("../charts/observability/files/area21-lab.json")
+		require.NoError(t, err)
+		for _, metric := range []string{"kube_pod_container_info", "kube_pod_container_status_last_terminated_reason"} {
+			assert.Contains(t, string(raw), metric+`{namespace=\"$lab\", container!=\"bitcoind\"}`)
+			assert.Contains(t, string(raw), metric+`{namespace=\"$lab\", part=\"bitcoind\"}`)
+			assert.Contains(t, string(raw), metric+`{namespace=\"$lab\", container=\"bitcoind\", part!=\"bitcoind\"}`)
 		}
 	})
 	t.Run("open surfaces - should ask for what a scan publishes and drop what is older than the part", func(t *testing.T) {

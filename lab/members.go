@@ -559,6 +559,9 @@ func (m *Manager) clearLeftovers(ctx context.Context, kc, ns string, role Role, 
 	var claims []string
 	for _, release := range releases {
 		claims = append(claims, release+"-data")
+		if role == RoleCLN || role == RoleLND {
+			claims = append(claims, release+"-bitcoin")
+		}
 	}
 	return m.refuseForeign(ctx, kc, ns, "persistentvolumeclaims", claims)
 }

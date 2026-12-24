@@ -5,8 +5,6 @@ image:
   pullPolicy: IfNotPresent
 
 rpc:
-  user: area21
-  password: area21pass
   port: 18443
 
 p2p:

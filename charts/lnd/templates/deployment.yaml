@@ -19,13 +19,67 @@ spec:
         app.kubernetes.io/name: {{ .Values.nodeName }}
         app.kubernetes.io/component: lnd
         app.kubernetes.io/managed-by: area21
+      annotations:
+        kubectl.kubernetes.io/default-container: lnd
     spec:
       enableServiceLinks: false
+      securityContext:
+        fsGroup: 101
       containers:
+        - name: bitcoind
+          image: {{ .Values.bitcoind.image | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          securityContext:
+            runAsUser: 101
+            runAsGroup: 101
+          command:
+            - bitcoind
+          args:
+            - -datadir=/bitcoin
+            - -regtest=1
+            - -server=1
+            - -rpcport={{ .Values.bitcoind.rpcPort }}
+            - -zmqpubrawblock=tcp://127.0.0.1:{{ .Values.bitcoind.zmqBlockPort }}
+            - -zmqpubrawtx=tcp://127.0.0.1:{{ .Values.bitcoind.zmqTxPort }}
+            {{- range .Values.bitcoind.peers }}
+            - -addnode={{ . }}:{{ $.Values.bitcoind.p2pPort }}
+            {{- end }}
+            - -printtoconsole=1
+          ports:
+            - name: bitcoin-p2p
+              containerPort: {{ .Values.bitcoind.p2pPort }}
+          volumeMounts:
+            - name: bitcoin
+              mountPath: /bitcoin
+          readinessProbe:
+            exec:
+              command:
+                - bitcoin-cli
+                - -datadir=/bitcoin
+                - -regtest
+                - -rpcport={{ .Values.bitcoind.rpcPort }}
+                - getblockchaininfo
+            initialDelaySeconds: 2
+            periodSeconds: 2
+            timeoutSeconds: 3
+            failureThreshold: 30
         - name: lnd
           image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}{{ if .Values.image.digest }}@{{ .Values.image.digest }}{{ end }}"
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           command:
+            - sh
+            - -c
+            - |
+              height() {
+                wget -qO- --header "Authorization: Basic $(base64 /bitcoin/regtest/.cookie | tr -d '\n')" --post-data '{"method":"getblockcount"}' http://127.0.0.1:{{ .Values.bitcoind.rpcPort }}/ | sed -n 's/.*"result": *\([0-9]*\).*/\1/p'
+              }
+              until h=$(height 2>/dev/null) && [ "${h:-0}" -ge {{ .Values.bitcoind.minHeight }} ]; do
+                now="${h:-no answer}"
+                [ "$now" = "$seen" ] || echo "waiting for the bitcoind of this pod to hold block {{ .Values.bitcoind.minHeight }}, now: $now"
+                seen="$now"
+                sleep 1
+              done
+              exec lnd "$@"
             - lnd
           args:
             - --noseedbackup
@@ -33,11 +87,10 @@ spec:
             - --bitcoin.active
             - --bitcoin.regtest
             - --bitcoin.node=bitcoind
-            - --bitcoind.rpchost={{ .Values.bitcoind.host }}:{{ .Values.bitcoind.rpcPort }}
-            - --bitcoind.rpcuser={{ .Values.bitcoind.rpcUser }}
-            - --bitcoind.rpcpass={{ .Values.bitcoind.rpcPassword }}
-            - --bitcoind.zmqpubrawblock=tcp://{{ .Values.bitcoind.host }}:{{ .Values.bitcoind.zmqBlockPort }}
-            - --bitcoind.zmqpubrawtx=tcp://{{ .Values.bitcoind.host }}:{{ .Values.bitcoind.zmqTxPort }}
+            - --bitcoind.rpchost=127.0.0.1:{{ .Values.bitcoind.rpcPort }}
+            - --bitcoind.rpccookie=/bitcoin/regtest/.cookie
+            - --bitcoind.zmqpubrawblock=tcp://127.0.0.1:{{ .Values.bitcoind.zmqBlockPort }}
+            - --bitcoind.zmqpubrawtx=tcp://127.0.0.1:{{ .Values.bitcoind.zmqTxPort }}
             - --listen=0.0.0.0:{{ .Values.ports.p2p }}
             - --rpclisten=0.0.0.0:{{ .Values.ports.grpc }}
             - --restlisten=0.0.0.0:{{ .Values.ports.rest }}
@@ -55,6 +108,9 @@ spec:
           volumeMounts:
             - name: data
               mountPath: /root/.lnd
+            - name: bitcoin
+              mountPath: /bitcoin
+              readOnly: true
           readinessProbe:
             exec:
               command:
@@ -69,3 +125,6 @@ spec:
         - name: data
           persistentVolumeClaim:
             claimName: {{ .Values.nodeName }}-data
+        - name: bitcoin
+          persistentVolumeClaim:
+            claimName: {{ .Values.nodeName }}-bitcoin

@@ -397,15 +397,15 @@ func (m *Manager) startPortForwards(ctx context.Context, kc, ns string, env *Env
 	env.forwarder = pf
 
 	if env.Parts.Has(RoleChain) {
-		rpcPort, err := pf.Forward(ctx, "bitcoind", 18443)
+		rpcPort, err := pf.Forward(ctx, "deployment/bitcoind", 18443)
 		if err != nil {
 			return err
 		}
-		zmqBlockPort, err := pf.Forward(ctx, "bitcoind", 28332)
+		zmqBlockPort, err := pf.Forward(ctx, "deployment/bitcoind", 28332)
 		if err != nil {
 			return err
 		}
-		zmqTxPort, err := pf.Forward(ctx, "bitcoind", 28333)
+		zmqTxPort, err := pf.Forward(ctx, "deployment/bitcoind", 28333)
 		if err != nil {
 			return err
 		}
@@ -414,11 +414,11 @@ func (m *Manager) startPortForwards(ctx context.Context, kc, ns string, env *Env
 		env.Endpoints.BitcoindZMQTx = fmt.Sprintf("tcp://127.0.0.1:%d", zmqTxPort)
 	}
 	if env.Parts.Has(RoleCLN) {
-		alicePort, err := pf.Forward(ctx, "cln-alice", 7171)
+		alicePort, err := pf.Forward(ctx, "deployment/cln-alice", 7171)
 		if err != nil {
 			return err
 		}
-		bobPort, err := pf.Forward(ctx, "cln-bob", 7171)
+		bobPort, err := pf.Forward(ctx, "deployment/cln-bob", 7171)
 		if err != nil {
 			return err
 		}

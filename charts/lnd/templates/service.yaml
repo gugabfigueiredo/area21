@@ -7,12 +7,17 @@ metadata:
     app.kubernetes.io/component: lnd
     app.kubernetes.io/managed-by: area21
 spec:
+  # WHY: a machine's address answers whether or not its programs are ready https://kubernetes.io/docs/concepts/services-networking/dns-pod-service/#services
+  publishNotReadyAddresses: true
   selector:
     app.kubernetes.io/name: {{ .Values.nodeName }}
   ports:
     - name: p2p
       port: {{ .Values.ports.p2p }}
       targetPort: p2p
+    - name: bitcoin-p2p
+      port: {{ .Values.bitcoind.p2pPort }}
+      targetPort: bitcoin-p2p
     - name: rest
       port: {{ .Values.ports.rest }}
       targetPort: rest

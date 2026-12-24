@@ -9,15 +9,6 @@ spec:
   selector:
     app.kubernetes.io/name: bitcoind
   ports:
-    - name: rpc
-      port: {{ .Values.rpc.port }}
-      targetPort: rpc
     - name: p2p
       port: {{ .Values.p2p.port }}
       targetPort: p2p
-    - name: zmq-block
-      port: {{ .Values.zmq.rawBlockPort }}
-      targetPort: zmq-block
-    - name: zmq-tx
-      port: {{ .Values.zmq.rawTxPort }}
-      targetPort: zmq-tx

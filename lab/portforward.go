@@ -48,7 +48,8 @@ func NewPortForwarder(kc, kubeCtx, ns string) *PortForwarder {
 	}
 }
 
-// Forward starts a local ephemeral port-forward to svc:remotePort and returns the allocated local port.
+// Forward starts a local ephemeral port-forward to a Service and returns the allocated local port.
+// A name such as deployment/bitcoind reaches ports that only answer inside the pod.
 func (p *PortForwarder) Forward(ctx context.Context, svc string, remotePort int) (int, error) {
 	p.mu.Lock()
 	if p.closed {
@@ -57,11 +58,15 @@ func (p *PortForwarder) Forward(ctx context.Context, svc string, remotePort int)
 	}
 	p.mu.Unlock()
 
+	target := svc
+	if !strings.Contains(target, "/") {
+		target = "svc/" + svc
+	}
 	args := []string{"--kubeconfig", p.kc}
 	if p.kubeCtx != "" {
 		args = append(args, "--context", p.kubeCtx)
 	}
-	args = append(args, "-n", p.ns, "port-forward", "svc/"+svc, fmt.Sprintf("0:%d", remotePort))
+	args = append(args, "-n", p.ns, "port-forward", target, fmt.Sprintf("0:%d", remotePort))
 
 	procCtx, cancel := context.WithCancel(context.Background())
 	cmd := p.makeCmd(procCtx, "kubectl", args...)

@@ -469,17 +469,18 @@ func warnNetworkRules(ctx context.Context, stderr io.Writer, runner lab.CommandR
 func printParts(stdout io.Writer, env lab.Env) {
 	if env.Parts.Has(lab.RoleChain) {
 		fmt.Fprintf(stdout, "bitcoind_rpc_user=%s bitcoind_rpc_pass=%s\n", env.Credentials.BitcoindRPCUser, env.Credentials.BitcoindRPCPass)
-		fmt.Fprintf(stdout, "port_forward_bitcoind=kubectl --kubeconfig %s -n %s port-forward svc/bitcoind :18443 :28332 :28333\n", env.Kubeconfig, env.Namespace)
+		fmt.Fprintf(stdout, "bitcoind_rpc_login=kubectl --kubeconfig %s -n %s exec deploy/bitcoind -- cat /home/bitcoin/.bitcoin/regtest/.cookie\n", env.Kubeconfig, env.Namespace)
+		fmt.Fprintf(stdout, "port_forward_bitcoind=kubectl --kubeconfig %s -n %s port-forward deployment/bitcoind :18443 :28332 :28333\n", env.Kubeconfig, env.Namespace)
 	}
 	if env.Parts.Has(lab.RoleCLN) {
 		fmt.Fprintf(stdout, "cln_alice_pubkey=%s cln_alice_rune=%s\n", env.Credentials.CLNAlicePubKey, env.Credentials.CLNAliceRune)
 		fmt.Fprintf(stdout, "cln_bob_pubkey=%s cln_bob_rune=%s\n", env.Credentials.CLNBobPubKey, env.Credentials.CLNBobRune)
-		fmt.Fprintf(stdout, "port_forward_cln=kubectl --kubeconfig %s -n %s port-forward svc/cln-alice :7171\n", env.Kubeconfig, env.Namespace)
+		fmt.Fprintf(stdout, "port_forward_cln=kubectl --kubeconfig %s -n %s port-forward deployment/cln-alice :7171\n", env.Kubeconfig, env.Namespace)
 	}
 	if env.Parts.Has(lab.RoleLND) {
 		fmt.Fprintf(stdout, "lnd_pubkey=%s\n", env.Credentials.LNDPubKey)
-		fmt.Fprintf(stdout, "lnd_macaroon_hex=kubectl --kubeconfig %s -n %s exec deploy/lnd -- cat /root/.lnd/data/chain/bitcoin/regtest/admin.macaroon | od -An -v -tx1 | tr -d ' \\n'\n", env.Kubeconfig, env.Namespace)
-		fmt.Fprintf(stdout, "lnd_tls_cert=kubectl --kubeconfig %s -n %s exec deploy/lnd -- cat /root/.lnd/tls.cert\n", env.Kubeconfig, env.Namespace)
+		fmt.Fprintf(stdout, "lnd_macaroon_hex=kubectl --kubeconfig %s -n %s exec deploy/lnd -c lnd -- cat /root/.lnd/data/chain/bitcoin/regtest/admin.macaroon | od -An -v -tx1 | tr -d ' \\n'\n", env.Kubeconfig, env.Namespace)
+		fmt.Fprintf(stdout, "lnd_tls_cert=kubectl --kubeconfig %s -n %s exec deploy/lnd -c lnd -- cat /root/.lnd/tls.cert\n", env.Kubeconfig, env.Namespace)
 		fmt.Fprintf(stdout, "port_forward_lnd=kubectl --kubeconfig %s -n %s port-forward svc/lnd :10009 :8080\n", env.Kubeconfig, env.Namespace)
 	}
 	if env.Endpoints.NostrRelayIngress != "" {

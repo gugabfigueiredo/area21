@@ -16,17 +16,18 @@ import (
 
 func TestManager_BootstrapLND(t *testing.T) {
 	synced := map[string]string{
-		"lncli --network=regtest newaddress p2wkh":                                   `{"address":"bcrt1qlnd"}`,
-		"lncli --network=regtest getinfo":                                            `{"identity_pubkey":"02lnd","synced_to_chain":true,"block_height":119}`,
-		"lncli --network=regtest walletbalance":                                      `{"confirmed_balance":"1000000000"}`,
-		"lncli --network=regtest listchannels":                                       `{"channels":[{"active":true,"remote_pubkey":"03alice"}]}`,
-		"lightning-cli --network=regtest listpeerchannels":                           `{"channels":[{"state":"CHANNELD_NORMAL","peer_id":"02lnd"}]}`,
-		"bitcoin-cli -regtest -rpcuser=area21 -rpcpassword=area21pass getblockcount": "119\n",
-		"bitcoin-cli -regtest -rpcuser=area21 -rpcpassword=area21pass getnewaddress": "bcrt1qminer\n",
-		"cat /root/.lnd/tls.cert":                                                    "PEM",
-		"cat /root/.lnd/data/chain/bitcoin/regtest/admin.macaroon":                   "\x02\x01",
+		"lncli --network=regtest newaddress p2wkh":                           `{"address":"bcrt1qlnd"}`,
+		"lncli --network=regtest getinfo":                                    `{"identity_pubkey":"02lnd","synced_to_chain":true,"block_height":119}`,
+		"lncli --network=regtest walletbalance":                              `{"confirmed_balance":"1000000000"}`,
+		"lncli --network=regtest listchannels":                               `{"channels":[{"active":true,"remote_pubkey":"03alice"}]}`,
+		"lightning-cli --network=regtest listpeerchannels":                   `{"channels":[{"state":"CHANNELD_NORMAL","peer_id":"02lnd"}]}`,
+		"bitcoin-cli -datadir=/home/bitcoin/.bitcoin -regtest getblockcount": "119\n",
+		"bitcoin-cli -datadir=/home/bitcoin/.bitcoin -regtest getnewaddress": "bcrt1qminer\n",
+		"cat /root/.lnd/tls.cert":                                            "PEM",
+		"cat /root/.lnd/data/chain/bitcoin/regtest/admin.macaroon":           "\x02\x01",
 	}
 	open := "lncli --network=regtest openchannel --node_key=03alice --local_amt=1000000 --push_amt=500000"
+	synced[open] = `{"funding_txid":"f2"}`
 
 	tt := []struct {
 		name            string
@@ -56,7 +57,14 @@ func TestManager_BootstrapLND(t *testing.T) {
 			alice:          "03alice",
 			failOn:         open,
 			expectedOpened: true,
-			expectedError:  errors.New("open channel lnd->cln-alice: refused"),
+			expectedError:  errors.New("open channel lnd->cln-alice: lnd openchannel: refused"),
+		},
+		{
+			name:           "channel transaction is not named - should fail before mining for it",
+			alice:          "03alice",
+			replies:        map[string]string{open: `{}`},
+			expectedOpened: true,
+			expectedError:  errors.New("open channel lnd->cln-alice: the node named no transaction"),
 		},
 		{
 			name:            "macaroon file is empty - should fail without credentials",
@@ -92,9 +100,10 @@ func TestManager_BootstrapLND(t *testing.T) {
 
 func TestManager_LightningWaits(t *testing.T) {
 	tt := []struct {
-		name    string
-		replies map[string]string
-		wait    func(context.Context, *Manager) error
+		name          string
+		replies       map[string]string
+		wait          func(context.Context, *Manager) error
+		expectedError string
 	}{
 		{
 			name: "lnd has funds but is not synced - should keep waiting",
@@ -115,6 +124,13 @@ func TestManager_LightningWaits(t *testing.T) {
 			wait: func(ctx context.Context, m *Manager) error {
 				return m.waitChannelNormal(ctx, "", "ns", "cln-alice", "02lnd")
 			},
+			expectedError: "wait for the channel of cln-alice to 02lnd: ",
+		},
+		{
+			name:          "cln funds are not confirmed - should keep waiting",
+			replies:       map[string]string{"lightning-cli --network=regtest listfunds": `{"outputs":[{"status":"unconfirmed"}]}`},
+			wait:          func(ctx context.Context, m *Manager) error { return m.waitCLNFunds(ctx, "", "ns", "cln-bob") },
+			expectedError: "wait for confirmed funds of cln-bob: ",
 		},
 	}
 
@@ -123,25 +139,28 @@ func TestManager_LightningWaits(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 			defer cancel()
 			err := tc.wait(ctx, NewManager(&execRunnerStub{replies: tc.replies}, Options{}))
-			require.ErrorContains(t, err, "context deadline exceeded")
+			require.EqualError(t, err, tc.expectedError+"timed out after 2m0s: context deadline exceeded")
 		})
 	}
 }
 
 var lightningReplies = map[string]string{
-	"lightning-cli --network=regtest newaddr bech32":                             `{"bech32":"bcrt1qcln"}`,
-	"lightning-cli --network=regtest listfunds":                                  `{"outputs":[{"status":"confirmed"}]}`,
-	"lightning-cli --network=regtest getinfo":                                    `{"id":"03cln"}`,
-	"lightning-cli --network=regtest createrune":                                 `{"rune":"rune"}`,
-	"lightning-cli --network=regtest listpeerchannels":                           `{"channels":[{"state":"CHANNELD_NORMAL","peer_id":"03cln"},{"state":"CHANNELD_NORMAL","peer_id":"02lnd"}]}`,
-	"lncli --network=regtest newaddress p2wkh":                                   `{"address":"bcrt1qlnd"}`,
-	"lncli --network=regtest getinfo":                                            `{"identity_pubkey":"02lnd","synced_to_chain":true,"block_height":119}`,
-	"lncli --network=regtest walletbalance":                                      `{"confirmed_balance":"1"}`,
-	"lncli --network=regtest listchannels":                                       `{"channels":[{"active":true,"remote_pubkey":"03cln"}]}`,
-	"bitcoin-cli -regtest -rpcuser=area21 -rpcpassword=area21pass getblockcount": "119",
-	"bitcoin-cli -regtest -rpcuser=area21 -rpcpassword=area21pass getnewaddress": "bcrt1qminer",
-	"cat /root/.lnd/tls.cert":                                                    "PEM",
-	"cat /root/.lnd/data/chain/bitcoin/regtest/admin.macaroon":                   "\x02\x01",
+	"cat /home/bitcoin/.bitcoin/regtest/.cookie":                                                 "__cookie__:secret\n",
+	"lightning-cli --network=regtest -k fundchannel id=03cln amount=1000000 push_msat=500000000": `{"txid":"f1"}`,
+	"lncli --network=regtest openchannel --node_key=03cln --local_amt=1000000 --push_amt=500000": `{"funding_txid":"f2"}`,
+	"lightning-cli --network=regtest newaddr bech32":                                             `{"bech32":"bcrt1qcln"}`,
+	"lightning-cli --network=regtest listfunds":                                                  `{"outputs":[{"status":"confirmed"}]}`,
+	"lightning-cli --network=regtest getinfo":                                                    `{"id":"03cln"}`,
+	"lightning-cli --network=regtest createrune":                                                 `{"rune":"rune"}`,
+	"lightning-cli --network=regtest listpeerchannels":                                           `{"channels":[{"state":"CHANNELD_NORMAL","peer_id":"03cln"},{"state":"CHANNELD_NORMAL","peer_id":"02lnd"}]}`,
+	"lncli --network=regtest newaddress p2wkh":                                                   `{"address":"bcrt1qlnd"}`,
+	"lncli --network=regtest getinfo":                                                            `{"identity_pubkey":"02lnd","synced_to_chain":true,"block_height":119}`,
+	"lncli --network=regtest walletbalance":                                                      `{"confirmed_balance":"1"}`,
+	"lncli --network=regtest listchannels":                                                       `{"channels":[{"active":true,"remote_pubkey":"03cln"}]}`,
+	"bitcoin-cli -datadir=/home/bitcoin/.bitcoin -regtest getblockcount":                         "119",
+	"bitcoin-cli -datadir=/home/bitcoin/.bitcoin -regtest getnewaddress":                         "bcrt1qminer",
+	"cat /root/.lnd/tls.cert":                                                                    "PEM",
+	"cat /root/.lnd/data/chain/bitcoin/regtest/admin.macaroon":                                   "\x02\x01",
 }
 
 func TestManager_DeployLightning(t *testing.T) {
@@ -155,17 +174,20 @@ func TestManager_DeployLightning(t *testing.T) {
 		UpOptions{Parts: mustParts("bitcoind", "cln", "lnd"), Manifest: manifest, ChartsFS: fstest.MapFS{}})
 	require.NoError(t, err)
 	assert.Equal(t, Credentials{
-		BitcoindRPCUser: DefaultBitcoindUser, BitcoindRPCPass: DefaultBitcoindPass,
+		BitcoindRPCUser: "__cookie__", BitcoindRPCPass: "secret",
 		CLNAliceRune: "rune", CLNBobRune: "rune", CLNAlicePubKey: "03cln", CLNBobPubKey: "03cln",
 		LNDPubKey: "02lnd", LNDTLSCert: "PEM", LNDMacaroonHex: "0201",
 	}, output)
 	assert.ElementsMatch(t, []string{"bitcoind", "cln-alice", "cln-bob", "lnd"}, runner.releases)
+	assert.ElementsMatch(t, []string{
+		"cln-alice bitcoind.peers={bitcoind,cln-bob}", "cln-bob bitcoind.peers={bitcoind,cln-alice}", "lnd bitcoind.peers={bitcoind,cln-alice,cln-bob}",
+	}, runner.peers)
 
 	for name, tc := range map[string]struct{ failOn, expectedBlame string }{
 		"lnd chart does not install - should blame lnd":   {failOn: "helm lnd", expectedBlame: "lnd"},
 		"lnd gives no funding address - should blame lnd": {failOn: "lncli --network=regtest newaddress p2wkh", expectedBlame: "lnd"},
 		"bitcoind refuses to fund lnd - should blame bitcoind": {
-			failOn: "bitcoin-cli -regtest -rpcuser=area21 -rpcpassword=area21pass sendtoaddress bcrt1qlnd 10", expectedBlame: "bitcoind",
+			failOn: "bitcoin-cli -datadir=/home/bitcoin/.bitcoin -regtest sendtoaddress bcrt1qlnd 10", expectedBlame: "bitcoind",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -182,7 +204,7 @@ func TestManager_DeployLightning(t *testing.T) {
 
 func TestManager_LNDFailure(t *testing.T) {
 	refused := &DeployError{Component: "cln<->lnd", Err: errors.New("open channel lnd->cln-alice: refused")}
-	bitcoind := "bitcoin-cli -regtest -rpcuser=area21 -rpcpassword=area21pass getblockcount"
+	bitcoind := "bitcoin-cli -datadir=/home/bitcoin/.bitcoin -regtest getblockcount"
 	tt := []struct {
 		name          string
 		cause         error
@@ -237,6 +259,7 @@ type execRunnerStub struct {
 	mu        sync.Mutex
 	calls     []string
 	releases  []string
+	peers     []string
 	stdin     []byte
 	inputErr  error
 }
@@ -251,6 +274,9 @@ func (r *execRunnerStub) Run(_ context.Context, name string, args ...string) ([]
 	defer r.mu.Unlock()
 	if name == "helm" {
 		r.releases = append(r.releases, args[2])
+		if last := args[len(args)-1]; strings.HasPrefix(last, "bitcoind.peers=") {
+			r.peers = append(r.peers, args[2]+" "+last)
+		}
 		if r.failOn == "helm "+args[2] {
 			return nil, errors.New("refused")
 		}

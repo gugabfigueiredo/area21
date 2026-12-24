@@ -118,7 +118,7 @@
       "id": 1,
       "type": "table",
       "title": "Parts now",
-      "description": "One row per part. STOPPED means `a21 stop`, DOWN means it should run but is not ready, JUST STARTED means its program is less than 15 seconds old. Restarts and last exit belong to the pod that runs now, so they begin again when the pod is replaced. UNKNOWN means the monitoring itself cannot tell.",
+      "description": "One row per part. STOPPED means `a21 stop`, DOWN means it should run but is not ready, JUST STARTED means its program is less than 15 seconds old. Restarts and last exit belong to the pod that runs now, so they begin again when the pod is replaced. A Lightning node has a bitcoind of its own in the same pod; state, restarts and use count both. UNKNOWN means the monitoring itself cannot tell.",
       "gridPos": {
         "h": 11,
         "w": 24,
@@ -150,7 +150,7 @@
         },
         {
           "refId": "Exit",
-          "expr": "(max by (part, reason) (kube_pod_container_status_last_terminated_reason{namespace=\"$lab\"} == 1)) and on (part) kube_deployment_spec_replicas{namespace=\"$lab\"}",
+          "expr": "(max by (part, reason) (kube_pod_container_status_last_terminated_reason{namespace=\"$lab\", container!=\"bitcoind\"} == 1 or kube_pod_container_status_last_terminated_reason{namespace=\"$lab\", part=\"bitcoind\"} == 1)) and on (part) kube_deployment_spec_replicas{namespace=\"$lab\"}",
           "instant": true,
           "format": "table"
         },
@@ -168,7 +168,19 @@
         },
         {
           "refId": "Image",
-          "expr": "(max by (part, image_spec) (kube_pod_container_info{namespace=\"$lab\"})) and on (part) kube_deployment_spec_replicas{namespace=\"$lab\"}",
+          "expr": "(max by (part, image_spec) (kube_pod_container_info{namespace=\"$lab\", container!=\"bitcoind\"} or kube_pod_container_info{namespace=\"$lab\", part=\"bitcoind\"})) and on (part) kube_deployment_spec_replicas{namespace=\"$lab\"}",
+          "instant": true,
+          "format": "table"
+        },
+        {
+          "refId": "NodeExit",
+          "expr": "(max by (part, node_reason) (label_replace(kube_pod_container_status_last_terminated_reason{namespace=\"$lab\", container=\"bitcoind\", part!=\"bitcoind\"} == 1, \"node_reason\", \"$1\", \"reason\", \"(.+)\"))) and on (part) kube_deployment_spec_replicas{namespace=\"$lab\"}",
+          "instant": true,
+          "format": "table"
+        },
+        {
+          "refId": "NodeImage",
+          "expr": "(max by (part, node_image) (label_replace(kube_pod_container_info{namespace=\"$lab\", container=\"bitcoind\", part!=\"bitcoind\"}, \"node_image\", \"$1\", \"image_spec\", \"(.+)\"))) and on (part) kube_deployment_spec_replicas{namespace=\"$lab\"}",
           "instant": true,
           "format": "table"
         }
@@ -184,7 +196,9 @@
             "excludeByName": {
               "Time": true,
               "Value #Exit": true,
-              "Value #Image": true
+              "Value #Image": true,
+              "Value #NodeExit": true,
+              "Value #NodeImage": true
             },
             "indexByName": {
               "part": 0,
@@ -194,7 +208,9 @@
               "reason": 4,
               "Value #CPU": 5,
               "Value #Memory": 6,
-              "image_spec": 7
+              "image_spec": 7,
+              "node_image": 8,
+              "node_reason": 9
             },
             "renameByName": {
               "part": "Part",
@@ -204,7 +220,9 @@
               "Value #CPU": "CPU (cores)",
               "Value #Memory": "Memory",
               "Value #Age": "Up for",
-              "image_spec": "Image"
+              "image_spec": "Image",
+              "node_image": "Its own bitcoind",
+              "node_reason": "Last exit of that"
             }
           }
         }
@@ -311,7 +329,7 @@
               },
               {
                 "id": "custom.width",
-                "value": 110
+                "value": 105
               }
             ]
           },
@@ -327,7 +345,7 @@
               },
               {
                 "id": "custom.width",
-                "value": 110
+                "value": 95
               }
             ]
           },
@@ -343,7 +361,7 @@
               },
               {
                 "id": "custom.width",
-                "value": 150
+                "value": 105
               }
             ]
           },
@@ -361,6 +379,46 @@
                     "url": "/d/area21-lab?var-lab=${lab}&var-part=${__value.raw}&${__url_time_range}"
                   }
                 ]
+              },
+              {
+                "id": "custom.width",
+                "value": 110
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Its own bitcoind"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 160
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Last exit of that"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 125
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Last exit"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 95
               }
             ]
           }

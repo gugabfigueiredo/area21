@@ -442,6 +442,8 @@ func (r *probeRunnerStub) RunInput(ctx context.Context, _ []byte, name string, a
 	switch {
 	case slices.Contains(args, "pods") && r.pods != "":
 		return []byte(r.pods), nil
+	case strings.HasSuffix(args[len(args)-1], "/.cookie"):
+		return []byte("__cookie__:secret"), nil
 	case slices.Contains(args, "newaddr"):
 		return []byte(`{"bech32":"bcrt1qcln"}`), nil
 	default:

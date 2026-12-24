@@ -12,14 +12,17 @@ import (
 )
 
 const (
-	DefaultBitcoindUser = "area21"
-	DefaultBitcoindPass = "area21pass"
-
-	initialBlocks = 101
+	bitcoindDataDir = "/home/bitcoin/.bitcoin"
+	initialBlocks   = 101
+	// WHY: bitcoind tries a lost peer again after a minute https://github.com/bitcoin/bitcoin/blob/v28.1/src/net.cpp#L2889
+	chainTimeout = 2 * time.Minute
 )
 
 // WHY: bitcoind answers RPC_INVALID_ADDRESS_OR_KEY when a node handed it a bad address https://github.com/bitcoin/bitcoin/blob/master/src/rpc/protocol.h
 const rpcInvalidAddress = "error code: -5"
+
+// WHY: bitcoin-cli says this when there is no cookie, and bitcoind writes none when it is given a password https://github.com/bitcoin/bitcoin/blob/v28.1/src/httprpc.cpp
+const rpcNoLogin = "Could not locate RPC credentials"
 
 var errBitcoindCommand = errors.New("bitcoind command failed")
 
@@ -172,7 +175,17 @@ func (m *Manager) bootstrapCLN(ctx context.Context, kc, ns string) (Credentials,
 		return Credentials{}, fmt.Errorf("connect cln-alice to cln-bob: %w", err)
 	}
 	// WHY: push_msat splits channel capacity 50/50 so both alice->bob and bob->alice payments work immediately.
-	if _, err := m.clnCLI(ctx, kc, ns, "cln-alice", "-k", "fundchannel", "id="+bobPub, "amount=1000000", "push_msat=500000000"); err != nil {
+	out, err := m.clnCLI(ctx, kc, ns, "cln-alice", "-k", "fundchannel", "id="+bobPub, "amount=1000000", "push_msat=500000000")
+	if err != nil {
+		return Credentials{}, fmt.Errorf("fundchannel alice->bob: %w", err)
+	}
+	var channel struct {
+		TxID string `json:"txid"`
+	}
+	if err := json.Unmarshal(out, &channel); err != nil {
+		return Credentials{}, fmt.Errorf("parse fundchannel: %w", err)
+	}
+	if err := m.waitTransaction(ctx, kc, ns, channel.TxID); err != nil {
 		return Credentials{}, fmt.Errorf("fundchannel alice->bob: %w", err)
 	}
 	if _, err := m.mineBlocks(ctx, kc, ns, 6); err != nil {
@@ -254,7 +267,7 @@ func (m *Manager) clnRune(ctx context.Context, kc, ns, node string) (string, err
 }
 
 func (m *Manager) waitCLNFunds(ctx context.Context, kc, ns, node string) error {
-	return pollUntil(ctx, 45*time.Second, time.Second, func(pollCtx context.Context) (bool, error) {
+	err := pollUntil(ctx, chainTimeout, time.Second, func(pollCtx context.Context) (bool, error) {
 		out, err := m.clnCLI(pollCtx, kc, ns, node, "listfunds")
 		if err != nil {
 			return false, nil
@@ -274,10 +287,14 @@ func (m *Manager) waitCLNFunds(ctx context.Context, kc, ns, node string) error {
 		}
 		return false, nil
 	})
+	if err != nil {
+		return fmt.Errorf("wait for confirmed funds of %s: %w", node, err)
+	}
+	return nil
 }
 
 func (m *Manager) waitChannelNormal(ctx context.Context, kc, ns, node, peer string) error {
-	return pollUntil(ctx, 60*time.Second, time.Second, func(pollCtx context.Context) (bool, error) {
+	err := pollUntil(ctx, chainTimeout, time.Second, func(pollCtx context.Context) (bool, error) {
 		out, err := m.clnCLI(pollCtx, kc, ns, node, "listpeerchannels")
 		if err != nil {
 			return false, nil
@@ -298,20 +315,53 @@ func (m *Manager) waitChannelNormal(ctx context.Context, kc, ns, node, peer stri
 		}
 		return false, nil
 	})
+	if err != nil {
+		return fmt.Errorf("wait for the channel of %s to %s: %w", node, peer, err)
+	}
+	return nil
 }
 
 func (m *Manager) bitcoinCLI(ctx context.Context, kc, ns string, args ...string) ([]byte, error) {
 	base := []string{
 		"-n", ns, "exec", "-c", "bitcoind", "deploy/bitcoind", "--",
-		"bitcoin-cli", "-regtest",
-		"-rpcuser=" + DefaultBitcoindUser,
-		"-rpcpassword=" + DefaultBitcoindPass,
+		"bitcoin-cli", "-datadir=" + bitcoindDataDir, "-regtest",
 	}
 	out, err := m.runner.Run(ctx, "kubectl", m.kubectlArgs(kc, append(base, args...)...)...)
+	if err != nil && strings.Contains(err.Error(), rpcNoLogin) {
+		err = fmt.Errorf("bitcoind in %s has no login file; if an older a21 made this lab, take it down and create it again: %w", ns, err)
+	}
 	if err != nil && !strings.Contains(err.Error(), rpcInvalidAddress) {
 		return out, &bitcoindCommandError{err: err}
 	}
 	return out, err
+}
+
+// WHY: a node hands its transactions to other nodes seconds later, and only blocks mined after that contain them https://github.com/bitcoin/bitcoin/blob/v28.1/src/net_processing.cpp#L146
+func (m *Manager) waitTransaction(ctx context.Context, kc, ns, txid string) error {
+	if txid == "" {
+		return errors.New("the node named no transaction")
+	}
+	err := pollUntil(ctx, chainTimeout, time.Second, func(pollCtx context.Context) (bool, error) {
+		_, err := m.bitcoinCLI(pollCtx, kc, ns, "getrawtransaction", txid)
+		return err == nil, nil
+	})
+	if err != nil {
+		return fmt.Errorf("transaction %s did not reach the bitcoind part: %w", txid, err)
+	}
+	return nil
+}
+
+func (m *Manager) readBitcoindLogin(ctx context.Context, kc, ns string, creds *Credentials) error {
+	out, err := m.runner.Run(ctx, "kubectl", m.kubectlArgs(kc, "-n", ns, "exec", "-c", "bitcoind", "deploy/bitcoind", "--", "cat", bitcoindDataDir+"/regtest/.cookie")...)
+	if err != nil {
+		return &bitcoindCommandError{err: fmt.Errorf("read the login of bitcoind: %w", err)}
+	}
+	user, pass, ok := strings.Cut(strings.TrimSpace(string(out)), ":")
+	if !ok || user == "" || pass == "" {
+		return errors.New("read the login of bitcoind: the cookie file holds no name and password")
+	}
+	creds.BitcoindRPCUser, creds.BitcoindRPCPass = user, pass
+	return nil
 }
 
 func (m *Manager) clnCLI(ctx context.Context, kc, ns, node string, args ...string) ([]byte, error) {

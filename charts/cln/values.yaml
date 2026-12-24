@@ -9,10 +9,11 @@ image:
 
 bitcoind:
   image: bitcoin/bitcoin:28.1
-  host: bitcoind
+  peers: [bitcoind]
   rpcPort: 18443
-  rpcUser: area21
-  rpcPassword: area21pass
+  p2pPort: 18444
+  zmqBlockPort: 28332
+  zmqTxPort: 28333
   minHeight: 101
 
 ports:

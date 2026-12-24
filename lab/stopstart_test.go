@@ -3,7 +3,6 @@ package lab
 import (
 	"context"
 	"errors"
-	"os/exec"
 	"strings"
 	"testing"
 
@@ -93,8 +92,9 @@ func TestManager_Start(t *testing.T) {
 		{name: "part of two nodes - should start both and wait for each", running: []string{bitcoind, alice, bob}, part: "cln", expectedCalls: []string{scaleCall("1", "cln-alice", "cln-bob"), readyCall("cln-alice"), readyCall("cln-bob")}},
 		{name: "wallet while its relay is stopped - should start it", running: []string{bitcoind, lnd, strfry, hub}, part: " alby-hub ", expectedCalls: []string{scaleCall("1", "alby-hub"), readyCall("alby-hub")}},
 		{name: "wallet whose relay was removed - should start it", running: []string{bitcoind, lnd, hub}, part: "alby-hub", expectedCalls: []string{scaleCall("1", "alby-hub"), readyCall("alby-hub")}},
-		{name: "chain is stopped - should ask to start it first", running: []string{stoppedJSON(bitcoind), alice, bob}, part: "cln", expectedError: "part is stopped: cannot start cln while bitcoind in a21-demo is stopped; start it first"},
-		{name: "chain was removed - should say it is missing", running: []string{alice, bob}, part: "cln", expectedError: "invalid parts: cln needs bitcoind, which a21-demo does not have"},
+		{name: "chain is stopped - should start it on its own copy", running: []string{stoppedJSON(bitcoind), alice, bob}, part: "cln", expectedCalls: []string{scaleCall("1", "cln-alice", "cln-bob"), readyCall("cln-alice"), readyCall("cln-bob")}},
+		{name: "lnd is stopped - should ask to start it first", running: []string{bitcoind, stoppedJSON(lnd), hub}, part: "alby-hub", expectedError: "part is stopped: cannot start alby-hub while lnd in a21-demo is stopped; start it first"},
+		{name: "lnd was removed - should say it is missing", running: []string{bitcoind, hub}, part: "alby-hub", expectedError: "invalid parts: alby-hub needs lnd, which a21-demo does not have"},
 		{name: "part is not there - should list what is", running: []string{bitcoind}, part: "lnd", expectedError: `no such part in the lab: "lnd" (a21-demo has: bitcoind)`},
 		{name: "cluster refuses to scale - should not wait", running: []string{strfry}, part: "strfry", replies: map[string][]scriptedReply{scaleCall("1", "strfry"): {{err: refused}}}, expectedCalls: []string{scaleCall("1", "strfry")}, expectedError: "start strfry: refused"},
 	}
@@ -171,9 +171,6 @@ func TestManager_MineAndFund_WhileBitcoindIsStopped(t *testing.T) {
 }
 
 func TestCharts_Volumes(t *testing.T) {
-	if _, err := exec.LookPath("helm"); err != nil {
-		t.Skip("helm is not installed")
-	}
 	tt := []struct {
 		name          string
 		chart         string
@@ -182,6 +179,8 @@ func TestCharts_Volumes(t *testing.T) {
 	}{
 		{name: "bitcoind - should keep its chain", chart: "bitcoind", expectedClaim: "bitcoind-data"},
 		{name: "one node of a pair - should have a volume of its own", chart: "cln", values: "nodeName=cln-bob", expectedClaim: "cln-bob-data"},
+		{name: "bitcoind of a node - should keep its chain", chart: "cln", values: "nodeName=cln-bob", expectedClaim: "cln-bob-bitcoin"},
+		{name: "bitcoind of lnd - should keep its chain", chart: "lnd", expectedClaim: "lnd-bitcoin"},
 		{name: "lnd - should keep its wallet", chart: "lnd", expectedClaim: "lnd-data"},
 		{name: "alby-hub - should keep its connections", chart: "alby-hub", expectedClaim: "alby-hub-data"},
 		{name: "relay under another name - should name the volume after it", chart: "nostr-relay", values: "name=two,variant=strfry", expectedClaim: "two-data"},
@@ -189,9 +188,7 @@ func TestCharts_Volumes(t *testing.T) {
 	}
 	for _, tc := range tt {
 		t.Run(tc.name, func(t *testing.T) {
-			out, err := exec.Command("helm", "template", "x", "../charts/"+tc.chart, "--set-string", tc.values).CombinedOutput()
-			require.NoError(t, err, string(out))
-			output := strings.Join(strings.Fields(string(out)), " ")
+			output := strings.Join(strings.Fields(renderChart(t, tc.chart, "--set-string", tc.values)), " ")
 			assert.NotContains(t, output, "emptyDir")
 			if tc.expectedClaim == "" {
 				assert.NotContains(t, output, "PersistentVolumeClaim")

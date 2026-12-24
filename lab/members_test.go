@@ -19,7 +19,7 @@ import (
 )
 
 const (
-	cliPrefix        = "bitcoin-cli -regtest -rpcuser=area21 -rpcpassword=area21pass "
+	cliPrefix        = "bitcoin-cli -datadir=/home/bitcoin/.bitcoin -regtest "
 	blockCountCall   = cliPrefix + "getblockcount"
 	walletsCall      = cliPrefix + "listwallets"
 	createWalletCall = cliPrefix + "createwallet default false false  false true true"
@@ -120,8 +120,7 @@ func TestManager_Add(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, Env{
 			RunID: "demo", Namespace: "a21-demo", Parts: mustParts("strfry"), Relay: RelayStrfry, Kubeconfig: membersKC, Manifest: manifest, CreatedAt: now,
-			Endpoints:   Endpoints{NostrRelayIngress: "ws://strfry.demo.localhost:21080"},
-			Credentials: Credentials{BitcoindRPCUser: DefaultBitcoindUser, BitcoindRPCPass: DefaultBitcoindPass},
+			Endpoints: Endpoints{NostrRelayIngress: "ws://strfry.demo.localhost:21080"},
 		}, output)
 		assert.Equal(t, []string{"uninstall strfry", "install strfry"}, runner.helm)
 	})
@@ -144,6 +143,7 @@ func TestManager_Add(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, versions.Component{Repository: "bitcoin/bitcoin", Tag: "29.0"}, output.Manifest.Components["bitcoind"])
 		assert.Equal(t, "default", manifest.Components["bitcoind"].Tag)
+		assert.Contains(t, runner.installArgs, "--set-string bitcoind.image=bitcoin/bitcoin:29.0 --set bitcoind.peers={bitcoind,lnd,cln-")
 		assert.True(t, runner.called("lncli --network=regtest openchannel --node_key="+output.Credentials.CLNAlicePubKey+" --local_amt=1000000 --push_amt=500000"))
 	})
 
@@ -159,6 +159,8 @@ func TestManager_Add(t *testing.T) {
 		_, err := add(runner, "lnd", false)
 		require.NoError(t, err)
 		assert.Contains(t, strings.Join(runner.calls, "\n"), "lncli --network=regtest openchannel")
+		assert.Contains(t, runner.installArgs, "--set-string bitcoind.image=bitcoin/bitcoin:29.0 --set bitcoind.peers={bitcoind,cln-alice,cln-bob}")
+		assert.Contains(t, strings.Join(runner.kubectl, "\n"), "get persistentvolumeclaims --ignore-not-found=true -o name lnd-data lnd-bitcoin")
 	})
 
 	t.Run("zap next to a running lnd - should hand it the certificate of that lnd", func(t *testing.T) {

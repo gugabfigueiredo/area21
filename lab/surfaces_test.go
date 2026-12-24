@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -59,17 +61,17 @@ func TestManager_Surfaces(t *testing.T) {
 				open(scan.Port{Number: 8080, TLS: scan.TLSYes, Login: scan.LoginNone}, scan.Port{Number: 10009, TLS: scan.TLSYes, Login: scan.LoginUnknown}),
 				open(plain(8080, scan.LoginNone)),
 			},
-			expectedTargets: []string{"alby-hub [8080]", "bitcoind [18443]", "cln-alice [7171]", "cln-bob [7171]", "lnd [8080]", "zap [8080]"}, expectedScanning: true,
+			expectedTargets: []string{"alby-hub [8080]", "bitcoind [18443]", "cln-alice [7171 18443]", "cln-bob [7171 18443]", "lnd [8080 18443]", "zap [8080]"}, expectedScanning: true,
 			expectedOutput: Surfaces{
 				Scanned: []string{"alby-hub", "bitcoind", "cln-alice", "cln-bob", "lnd", "zap"},
 				Open: []Surface{
 					{Part: "alby-hub", Port: 8080, What: "wallet control (HTTP)", Encrypted: "no", Login: "yes", OpenedBy: "part"},
-					{Part: "bitcoind", Port: 18443, What: "bitcoind control (RPC)", Encrypted: "no", Login: "yes", OpenedBy: "lab setting"},
+					{Part: "bitcoind", Port: 18443, What: "bitcoind control (RPC)", Encrypted: "no", Login: "yes", OpenedBy: "unknown"},
 					{Part: "bitcoind", Port: 18444, What: "Bitcoin peers", Encrypted: "only if the peer can, by design", Login: "no, by design", OpenedBy: "part"},
-					{Part: "bitcoind", Port: 28332, What: "new blocks (ZMQ)", Encrypted: "no", Login: "no, by design", OpenedBy: "lab setting"},
-					{Part: "bitcoind", Port: 28333, What: "new transactions (ZMQ)", Encrypted: "no", Login: "no, by design", OpenedBy: "lab setting"},
-					{Part: "cln-alice", Port: 7171, What: "Core Lightning control (REST)", Encrypted: "no", Login: "yes", OpenedBy: "lab setting"},
-					{Part: "cln-alice", Port: 9736, What: "Core Lightning control (gRPC)", Encrypted: "yes, TLS", Login: "yes, by design", OpenedBy: "lab setting"},
+					{Part: "bitcoind", Port: 28332, What: "new blocks (ZMQ)", Encrypted: "no", Login: "no, by design", OpenedBy: "unknown"},
+					{Part: "bitcoind", Port: 28333, What: "new transactions (ZMQ)", Encrypted: "no", Login: "no, by design", OpenedBy: "unknown"},
+					{Part: "cln-alice", Port: 7171, What: "Core Lightning control (REST)", Encrypted: "no TLS", Login: "yes", OpenedBy: "unknown"},
+					{Part: "cln-alice", Port: 9736, What: "Core Lightning control (gRPC)", Encrypted: "yes, TLS", Login: "yes, by design", OpenedBy: "unknown"},
 					{Part: "cln-bob", Port: 9735, What: "Lightning peers", Encrypted: "yes, by design", Login: "no, by design", OpenedBy: "part"},
 					{Part: "lnd", Port: 8080, What: "LND control (REST)", Encrypted: "yes, TLS", Login: "no", OpenedBy: "lab setting"},
 					{Part: "lnd", Port: 10009, What: "LND control (gRPC)", Encrypted: "yes, TLS", Login: "yes, by design", OpenedBy: "lab setting"},
@@ -104,7 +106,7 @@ func TestManager_Surfaces(t *testing.T) {
 			name: "parts that are not all there - should name what nobody could see", running: []string{stoppedJSON(strfry), khatru, mine, alice, bob, strings.Replace(stoppedJSON(strfry), `"name":"strfry"`, `"name":"not-ours"`, 1)},
 			pods:            []string{strings.Replace(podJSON("broken", 0), `"Running"`, `"Pending"`, 1), strings.Replace(podJSON("leaving", 0), `"metadata":{`, `"metadata":{"deletionTimestamp":"2026-12-24T12:00:00Z",`, 1), strings.Replace(podJSON("khatru", 7777), `"Running"`, `"Pending"`, 1), strings.Replace(podJSON("mine", 9000), `"True"`, `"False"`, 1), podJSON("cln-alice", 0)},
 			reports:         []scan.Report{{Unanswered: 12}, {}},
-			expectedTargets: []string{"cln-alice [7171]", "mine []"}, expectedScanning: true,
+			expectedTargets: []string{"cln-alice [7171 18443]", "mine []"}, expectedScanning: true,
 			expectedOutput: Surfaces{
 				Scanned: []string{"cln-alice", "mine"},
 				Unseen: []Unseen{
@@ -263,10 +265,7 @@ func (r *scannerRunner) RunInput(_ context.Context, stdin []byte, _ string, args
 		return nil, err
 	}
 	for _, target := range targets {
-		ports := []int{}
-		for port := range target.Questions {
-			ports = append(ports, port)
-		}
+		ports := slices.Sorted(maps.Keys(target.Questions))
 		r.targets = append(r.targets, fmt.Sprint(target.Name, " ", ports))
 	}
 	return nil, nil

@@ -5,10 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -37,6 +39,7 @@ type deployment struct {
 	chartRoot string
 	opts      UpOptions
 	running   map[Role]bool
+	deployed  map[Role]bool
 	relays    []string
 	bitcoind  podInstance
 	creds     Credentials
@@ -56,12 +59,15 @@ func (m *Manager) deployParts(ctx context.Context, d *deployment) error {
 	defer cleanupCharts()
 
 	d.chartRoot = chartRoot
-	d.creds.BitcoindRPCUser = DefaultBitcoindUser
-	d.creds.BitcoindRPCPass = DefaultBitcoindPass
+	d.deployed = maps.Clone(d.running)
+	if d.deployed == nil {
+		d.deployed = map[Role]bool{}
+	}
 	for _, part := range d.opts.Parts {
 		if component, err := m.deployPart(ctx, d, part); err != nil {
 			return m.deployFailure(ctx, d.kc, d.ns, d.bitcoind, component, err)
 		}
+		d.deployed[part.Role] = true
 	}
 	return nil
 }
@@ -75,12 +81,15 @@ func (m *Manager) deployPart(ctx context.Context, d *deployment, part Part) (str
 		if err := m.bootstrapBitcoind(ctx, d.kc, d.ns); err != nil {
 			return part.Name, err
 		}
+		if err := m.readBitcoindLogin(ctx, d.kc, d.ns, &d.creds); err != nil {
+			return part.Name, err
+		}
 		d.bitcoind = m.runningInstance(ctx, d.kc, d.ns, "bitcoind")
 		return "", nil
 	case RoleCLN:
 		return part.Name, m.deployCLN(ctx, d)
 	case RoleLND:
-		if err := m.installLND(ctx, d.kc, d.ns, d.chartRoot, d.opts.Manifest); err != nil {
+		if err := m.installLND(ctx, d.kc, d.ns, d.chartRoot, d.opts.Manifest, d.bitcoinNodes()); err != nil {
 			return part.Name, err
 		}
 		return part.Name, m.bootstrapLND(ctx, d.kc, d.ns, &d.creds)
@@ -99,7 +108,7 @@ func (m *Manager) deployPart(ctx context.Context, d *deployment, part Part) (str
 }
 
 func (m *Manager) deployCLN(ctx context.Context, d *deployment) error {
-	if err := m.installCLNPair(ctx, d.kc, d.ns, d.chartRoot, d.opts.Manifest); err != nil {
+	if err := m.installCLNPair(ctx, d.kc, d.ns, d.chartRoot, d.opts.Manifest, d.bitcoinNodes()); err != nil {
 		return err
 	}
 	nodes, err := m.bootstrapCLN(ctx, d.kc, d.ns)
@@ -189,7 +198,7 @@ func answers(ctx context.Context, probe func(context.Context) error) bool {
 	return probe(ctx) == nil
 }
 
-func (m *Manager) installCLNPair(ctx context.Context, kc, ns, chartRoot string, manifest versions.Manifest) error {
+func (m *Manager) installCLNPair(ctx context.Context, kc, ns, chartRoot string, manifest versions.Manifest, peers []string) error {
 	var (
 		wg       sync.WaitGroup
 		aliceErr error
@@ -198,11 +207,11 @@ func (m *Manager) installCLNPair(ctx context.Context, kc, ns, chartRoot string, 
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		aliceErr = m.installCLN(ctx, kc, ns, chartRoot, clnAliceNode, "alice", manifest)
+		aliceErr = m.installCLN(ctx, kc, ns, chartRoot, clnAliceNode, "alice", manifest, slices.Concat(peers, []string{clnBobNode}))
 	}()
 	go func() {
 		defer wg.Done()
-		bobErr = m.installCLN(ctx, kc, ns, chartRoot, clnBobNode, "bob", manifest)
+		bobErr = m.installCLN(ctx, kc, ns, chartRoot, clnBobNode, "bob", manifest, slices.Concat(peers, []string{clnAliceNode}))
 	}()
 	wg.Wait()
 	return errors.Join(aliceErr, bobErr)
@@ -224,14 +233,14 @@ func (m *Manager) installBitcoind(ctx context.Context, kc, ns, chartRoot string,
 	return nil
 }
 
-func (m *Manager) installCLN(ctx context.Context, kc, ns, chartRoot, nodeName, alias string, manifest versions.Manifest) error {
+func (m *Manager) installCLN(ctx context.Context, kc, ns, chartRoot, nodeName, alias string, manifest versions.Manifest, peers []string) error {
 	clnComp, ok := manifest.Components["cln"]
 	if !ok {
 		return fmt.Errorf("install %s: cln component missing from manifest", nodeName)
 	}
-	btcComp, ok := manifest.Components["bitcoind"]
-	if !ok {
-		return fmt.Errorf("install %s: bitcoind component missing from manifest", nodeName)
+	node, err := ownBitcoind(manifest, peers)
+	if err != nil {
+		return fmt.Errorf("install %s: %w", nodeName, err)
 	}
 	args := m.helmArgs(kc, ns, nodeName, filepath.Join(chartRoot, "charts", "cln"),
 		"--set-string", "nodeName="+nodeName,
@@ -239,12 +248,30 @@ func (m *Manager) installCLN(ctx context.Context, kc, ns, chartRoot, nodeName, a
 		"--set-string", "image.repository="+clnComp.Repository,
 		"--set-string", "image.tag="+clnComp.Tag,
 		"--set-string", "image.digest="+clnComp.Digest,
-		"--set-string", "bitcoind.image="+btcComp.Image(),
 	)
-	if err := m.installRelease(ctx, kc, ns, nodeName, args); err != nil {
+	if err := m.installRelease(ctx, kc, ns, nodeName, append(args, node...)); err != nil {
 		return fmt.Errorf("helm install %s: %w", nodeName, err)
 	}
 	return nil
+}
+
+func ownBitcoind(manifest versions.Manifest, peers []string) ([]string, error) {
+	comp, ok := manifest.Components["bitcoind"]
+	if !ok {
+		return nil, errors.New("bitcoind component missing from manifest")
+	}
+	return []string{"--set-string", "bitcoind.image=" + comp.Image(), "--set", "bitcoind.peers={" + strings.Join(peers, ",") + "}"}, nil
+}
+
+func (d *deployment) bitcoinNodes() []string {
+	nodes := []string{"bitcoind"}
+	for _, role := range []Role{RoleCLN, RoleLND} {
+		if d.deployed[role] {
+			releases, _ := partReleases(role, "")
+			nodes = append(nodes, releases...)
+		}
+	}
+	return nodes
 }
 
 func (m *Manager) installRelay(ctx context.Context, kc, ns, runID, chartRoot, name string, opts UpOptions) error {

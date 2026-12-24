@@ -5,7 +5,6 @@ import (
 	"errors"
 	"maps"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -424,16 +423,12 @@ func TestManager_InstallRelay_NeverAnswers(t *testing.T) {
 }
 
 func TestNostrRelayChart_Outside(t *testing.T) {
-	if _, err := exec.LookPath("helm"); err != nil {
-		t.Skip("helm is not installed")
-	}
 	render := func(t *testing.T, part OutsidePart) string {
 		values, err := part.chartValues()
 		require.NoError(t, err)
-		out, err := exec.Command("helm", "template", part.Name, "../charts/nostr-relay", "--set-string", "name="+part.Name, "--set-string", "variant="+part.Name,
-			"--set-string", "image.pullPolicy=Never", "--set-json", "outside="+string(values), "--show-only", "templates/deployment.yaml").CombinedOutput()
-		require.NoError(t, err, string(out))
-		return strings.Join(strings.Fields(string(out)), " ")
+		out := renderChart(t, "nostr-relay", "--set-string", "name="+part.Name, "--set-string", "variant="+part.Name,
+			"--set-string", "image.pullPolicy=Never", "--set-json", "outside="+string(values), "--show-only", "templates/deployment.yaml")
+		return strings.Join(strings.Fields(out), " ")
 	}
 	t.Run("every field set - should pass each to the pod unchanged", func(t *testing.T) {
 		output := render(t, OutsidePart{Name: "my-relay", Port: 9, Health: "/up", Metrics: "/m", Args: []string{"--a=1,2", "b c"}, Env: map[string]string{"A": `x,y={"z"} \ é`}, Data: "/data"})

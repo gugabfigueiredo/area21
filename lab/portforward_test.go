@@ -37,6 +37,25 @@ func TestPortForwarder_EarlyExitCapturesStderr(t *testing.T) {
 	require.NoError(t, pf.Close())
 }
 
+func TestPortForwarder_Target(t *testing.T) {
+	for name, tc := range map[string]struct{ target, expectedOutput string }{
+		"plain name - should go through the Service":         {target: "strfry", expectedOutput: "svc/strfry"},
+		"deployment - should go into the pod past a Service": {target: "deployment/bitcoind", expectedOutput: "deployment/bitcoind"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var output []string
+			pf := NewPortForwarder("kc", "", "a21-test")
+			pf.makeCmd = func(ctx context.Context, _ string, args ...string) *exec.Cmd {
+				output = args
+				return exec.CommandContext(ctx, "sh", "-c", "exit 1")
+			}
+			_, err := pf.Forward(context.Background(), tc.target, 1)
+			require.Error(t, err)
+			assert.Equal(t, []string{"--kubeconfig", "kc", "-n", "a21-test", "port-forward", tc.expectedOutput, "0:1"}, output)
+		})
+	}
+}
+
 func TestCappedWriter(t *testing.T) {
 	w := newCappedWriter(10)
 	n, err := w.Write([]byte(strings.Repeat("x", 100)))

@@ -83,7 +83,7 @@ a21 cluster destroy --force  # deletes the cluster with the scorecard and every 
 
 A lab can hold any number of relays and one of every other part. Each relay has its own address: `ws://<name>:7777` inside the lab and `ws://<name>.<run-id>.localhost:21080` from this machine. `up` starts at most one relay, `add` brings the others. A wallet gets its relays when you add it and keeps that list; with one relay in the lab you can leave `--relay` out. The zap service needs no list, because each payer names the relays for the receipt. To put another relay behind an address that is in use, remove the old one and give its name to the new one: `a21 add demo khatru --name strfry`. It starts empty. area21 does not repair what the parts make of that: Alby Hub, for one, announces itself only when it starts, so apps on the new relay cannot find it. Removing `bitcoind` or `lnd` leaves the parts that use it running without it. They cannot use a new one, so `add` refuses until you remove them. A relay added with `local:` stays in the lab until you press Ctrl-C.
 
-`stop` and `start` show what the other parts make of an outage; area21 does not restart or repair them for it. CLN, for one, ends itself after about a minute without `bitcoind`, and Kubernetes then retries it with pauses that grow to five minutes; `a21 stop demo cln` and `a21 start demo cln` skip the pause. Every part with data has a volume that lasts until `rm` or `down`, so the data also survives a pod that Kubernetes replaces. khatru, the zap service and a relay of your own without `data:` keep everything in memory and come back empty. `start` returns when that part is ready; the others may need some seconds more to reconnect, as Alby Hub does after LND returns. It refuses while something the part needs is stopped, except for a relay. A `local:` relay you stop and start yourself.
+`stop` and `start` show what the other parts make of an outage; area21 does not restart or repair them for it. Each Lightning node has a `bitcoind` of its own, so while the `bitcoind` part is stopped CLN and LND keep running, start again if you ask, and hear of no new blocks. After `start` they can need about a minute to hear of them again, because Bitcoin Core tries a lost peer once a minute. A payment or channel made while `bitcoind` was stopped can stay unconfirmed for good: see [A transaction no block takes](#a-transaction-no-block-takes). Every part with data has a volume that lasts until `rm` or `down`, so the data also survives a pod that Kubernetes replaces. khatru, the zap service and a relay of your own without `data:` keep everything in memory and come back empty. `start` returns when that part is ready; the others may need some seconds more to reconnect, as Alby Hub does after LND returns. It refuses while something the part needs is stopped, except for a relay and, for CLN and LND, `bitcoind`. A `local:` relay you stop and start yourself.
 
 After `a21 obs up`, `http://grafana.localhost:21080/d/area21-lab` shows every part of a lab, your own included: whether it is up, down, stopped or just started, its restarts, processor and memory use, and image. A lab stays readable there for 7 days after `down`: pick a time when it ran, and a day or less at a time, because over several days a short lab falls between two points. The same page holds the logs of every part, from its first line to its last, also of a part that ended at once: choose parts, or search for text. It shows the newest 1,000 lines that fit your choice. It needs nothing from the parts themselves; a program that writes to a file of its own instead of its output shows nothing there. Logs can hold secrets, so use no real keys in a lab. For a `local:` relay it shows the connection to your program, not the program or its logs.
 
@@ -92,6 +92,22 @@ Inside `area21/`, `.mise.toml` automatically scopes `KUBECONFIG` to `~/.config/a
 ```bash
 KUBECONFIG=$(a21 kubeconfig) kubectl get ns
 ```
+
+## A Transaction No Block Takes
+
+The `bitcoind` part is the only miner of a lab. Outside there are many, so one that misses a transaction does not matter. Here a payment or a channel stays unconfirmed when that one miner never hears of it, however many blocks you mine, while the `bitcoind` of every Lightning node holds the transaction. Bitcoin Core announces a transaction to the peers it has at that moment and does not repeat it to one that comes back. It happens in two cases:
+
+- The transaction was made while `bitcoind` was stopped, or before it had its peers back, about a minute after `start`.
+- `bitcoind` started again and its newest block is more than 24 hours old, as after a night and a reboot. It then ignores every transaction until it has a new block, so run `a21 mine a21-demo 1` before you send anything.
+
+area21 does not repair it. Hand the transaction to the node's own `bitcoind` again, which announces it again, and then mine; here for LND, and with `deploy/cln-alice` for CLN:
+
+```bash
+kubectl -n a21-demo exec deploy/lnd -c bitcoind -- sh -c \
+  'bitcoin-cli -datadir=/bitcoin -regtest sendrawtransaction $(bitcoin-cli -datadir=/bitcoin -regtest getrawtransaction <txid>)'
+```
+
+Stopping and starting LND does the same for its own transactions; for CLN a restart was not enough.
 
 ## Testing Your Own Relay
 
@@ -132,7 +148,7 @@ env := area21.Start(t, area21.Options{
     Overrides:     map[string]string{"bitcoind": "29.0"},
     KeepOnFailure: true,
 })
-_ = env.Endpoints.BitcoindRPC
+_ = env.Endpoints.BitcoindRPC // log in with env.Credentials.BitcoindRPCUser and BitcoindRPCPass; they change when bitcoind restarts
 _ = env.Endpoints.CLNAliceREST
 _ = env.Endpoints.NostrRelayWS
 ```

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -298,25 +299,19 @@ func (v surfaceView) describe(port scan.Port) Surface {
 func knownPorts(part member, pod surfacePod) map[int]portFacts {
 	switch part.role {
 	case RoleChain:
-		return map[int]portFacts{
-			18443: {what: "bitcoind control (RPC)", encrypted: "no", openedBy: byLab, question: &scan.Question{Method: "POST", Path: "/", Body: `{"method":"getblockcount"}`}},
-			// WHY: bitcoind encrypts between peers that both can, without proving who they are https://github.com/bitcoin/bips/blob/master/bip-0324.mediawiki
-			18444: {what: "Bitcoin peers", encrypted: "only if the peer can, by design", login: "no, by design", openedBy: byPart},
-			28332: {what: "new blocks (ZMQ)", encrypted: "no", login: "no, by design", openedBy: byLab},
-			28333: {what: "new transactions (ZMQ)", encrypted: "no", login: "no, by design", openedBy: byLab},
-		}
+		return bitcoindPorts()
 	case RoleCLN:
-		return map[int]portFacts{
+		return withBitcoind(map[int]portFacts{
 			9735: lightningPeers(),
-			7171: {what: "Core Lightning control (REST)", encrypted: "no", openedBy: byLab, question: &scan.Question{Method: "POST", Path: "/v1/getinfo"}},
-			9736: {what: "Core Lightning control (gRPC)", login: "yes, by design", openedBy: byLab},
-		}
+			7171: {what: "Core Lightning control (REST)", openedBy: unknownSurface, question: &scan.Question{Method: "POST", Path: "/v1/getinfo"}},
+			9736: {what: "Core Lightning control (gRPC)", login: "yes, by design", openedBy: unknownSurface},
+		})
 	case RoleLND:
-		return map[int]portFacts{
+		return withBitcoind(map[int]portFacts{
 			9735:  lightningPeers(),
 			8080:  {what: "LND control (REST)", openedBy: byLab, question: &scan.Question{Method: "GET", Path: "/v1/getinfo", Refusal: "macaroon"}},
 			10009: {what: "LND control (gRPC)", login: "yes, by design", openedBy: byLab},
-		}
+		})
 	case RoleRelay:
 		return relayPorts(part, pod)
 	case RoleZap:
@@ -325,6 +320,22 @@ func knownPorts(part member, pod surfacePod) map[int]portFacts {
 		return map[int]portFacts{8080: {what: "wallet control (HTTP)", encrypted: "no", openedBy: byPart, question: &scan.Question{Method: "GET", Path: "/api/apps"}}}
 	}
 	return nil
+}
+
+// WHY: bitcoind opens its control ports to this machine alone unless it is told otherwise, so who opened them here is not known https://github.com/bitcoin/bitcoin/blob/v28.1/doc/JSON-RPC-interface.md#security
+func bitcoindPorts() map[int]portFacts {
+	return map[int]portFacts{
+		18443: {what: "bitcoind control (RPC)", encrypted: "no", openedBy: unknownSurface, question: &scan.Question{Method: "POST", Path: "/", Body: `{"method":"getblockcount"}`}},
+		// WHY: bitcoind encrypts between peers that both can, without proving who they are https://github.com/bitcoin/bips/blob/master/bip-0324.mediawiki
+		18444: {what: "Bitcoin peers", encrypted: "only if the peer can, by design", login: "no, by design", openedBy: byPart},
+		28332: {what: "new blocks (ZMQ)", encrypted: "no", login: "no, by design", openedBy: unknownSurface},
+		28333: {what: "new transactions (ZMQ)", encrypted: "no", login: "no, by design", openedBy: unknownSurface},
+	}
+}
+
+func withBitcoind(ports map[int]portFacts) map[int]portFacts {
+	maps.Copy(ports, bitcoindPorts())
+	return ports
 }
 
 // WHY: Lightning peers encrypt with their own protocol and know each other by key https://github.com/lightning/bolts/blob/master/08-transport.md

@@ -38,6 +38,13 @@ type podFailure struct {
 	exit      string
 }
 
+func (f podFailure) program(release string) string {
+	if f.container == "bitcoind" && release != "bitcoind" {
+		return "the bitcoind of " + release
+	}
+	return release
+}
+
 func (f podFailure) isImagePull() bool { return slices.Contains(imagePullFailures, f.reason) }
 
 func (f podFailure) isImageRefused() bool {
@@ -98,7 +105,7 @@ func (m *Manager) watchRollout(ctx context.Context, done <-chan struct{}, kc, ns
 			continue
 		}
 		if failure.reason == crashLoop {
-			return fmt.Errorf("%s keeps crashing: %s", release, m.crashReason(ctx, kc, ns, failure))
+			return fmt.Errorf("%s keeps crashing: %s", failure.program(release), m.crashReason(ctx, kc, ns, failure))
 		}
 		if failingSince.IsZero() {
 			failingSince = time.Now()
