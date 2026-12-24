@@ -54,6 +54,7 @@ commands:
   zap         build and import the LNURL-pay and NIP-57 a21-zap image into local k3d (build)
   mine        mine regtest blocks in an active area21 namespace
   fund        send regtest BTC from bitcoind to an address in a namespace
+  surfaces    list what an outsider finds open in a lab: every TCP port of every part (surfaces <lab>)
   logs        dump pod status, Kubernetes events, and recent logs for a namespace`
 
 type deps struct {
@@ -121,6 +122,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, d deps) e
 		return runMine(ctx, args[1:], stdout, stderr, d)
 	case "fund":
 		return runFund(ctx, args[1:], stdout, stderr, d)
+	case "surfaces":
+		return runSurfaces(ctx, args[1:], stdout, stderr, d)
 	case "logs":
 		return runLogs(ctx, args[1:], stdout, stderr, d)
 	default:
@@ -947,6 +950,7 @@ func runVerify(ctx context.Context, args []string, stdout, stderr io.Writer, d d
 	if len(results) > 0 && !verify.AllPassed(results) {
 		verifyErr = errors.Join(errors.New("contract verification failed"), verifyErr)
 	}
+	reportSurfaces(ctx, mgr, env.Namespace, stdout, stderr)
 	if !passed {
 		diagCtx, diagCancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		if diag, diagErr := mgr.Diagnostics(diagCtx, env.Namespace); diagErr == nil {
@@ -1129,6 +1133,7 @@ func runDown(ctx context.Context, args []string, stdout, stderr io.Writer, d dep
 	kubeconfig := fs.String("kubeconfig", "", "path to isolated kubeconfig")
 	kubeCtx := fs.String("context", "", "kubernetes context")
 	force := fs.Bool("force", false, "allow deleting persistent staging namespaces")
+	pushgatewayURL := fs.String("pushgateway", "", "explicit Pushgateway URL that a21 surfaces published to")
 	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
@@ -1150,6 +1155,7 @@ func runDown(ctx context.Context, args []string, stdout, stderr io.Writer, d dep
 		return err
 	}
 	fmt.Fprintf(stdout, "deleted %s\n", ns)
+	forgetSurfaces(ctx, stderr, kc, *pushgatewayURL, ns, d)
 	return nil
 }
 

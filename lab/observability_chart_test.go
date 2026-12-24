@@ -55,6 +55,7 @@ func TestObservabilityChart(t *testing.T) {
 		config := render(t, "--show-only", "templates/prometheus-config.yaml")
 		patterns := regexp.MustCompile(`source_labels: \[pod\]\s+regex: (\S+)\s+target_label: part`).FindAllStringSubmatch(config, -1)
 		require.Len(t, patterns, 2)
+		assert.Equal(t, "^"+patterns[0][1]+"$", podOfDeployment.String(), "the list of open surfaces must name a part as the dashboard does")
 		for _, pattern := range patterns {
 			for pod, part := range map[string]string{
 				"lnd-77dd56fd5f-2wjtc": "lnd", "nostr-rs-relay-6fc48f7475-qj5np": "nostr-rs-relay", "a-bcde-fghij-84bf4747-sh6ks": "a-bcde-fghij",
@@ -176,6 +177,18 @@ func TestObservabilityChart(t *testing.T) {
 				assert.Contains(t, target.Expr, `) and on (part) kube_deployment_spec_replicas{namespace="$lab"}`, target.RefID)
 			}
 		}
+	})
+	t.Run("open surfaces - should ask for what a scan publishes and drop what is older than the part", func(t *testing.T) {
+		raw, err := os.ReadFile("../charts/observability/files/area21-lab.json")
+		require.NoError(t, err)
+		published, err := os.ReadFile("../verify/surfaces.go")
+		require.NoError(t, err)
+		for _, series := range []string{"area21_open_surface", "area21_surface_unseen", "area21_surface_scan_timestamp_seconds"} {
+			assert.Contains(t, string(raw), series+`{lab=\"$lab\"}`)
+			assert.Contains(t, string(published), "# TYPE "+series+" gauge")
+		}
+		assert.Equal(t, 3, strings.Count(string(raw), `(max by (part) (area21_surface_scan_timestamp_seconds{lab=\"$lab\"}) >= on (part) max by (part) (kube_pod_container_state_started{`))
+		assert.Contains(t, string(raw), "NOT SCANNED since it last started: run a21 surfaces")
 	})
 	t.Run("lab dashboard - should only ask for series that are kept", func(t *testing.T) {
 		raw, err := os.ReadFile("../charts/observability/files/area21-lab.json")

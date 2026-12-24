@@ -287,21 +287,11 @@ func (m *Manager) prepareLocalPart(ctx context.Context, cluster string, part Out
 	if err := checkProgram(ctx, part); err != nil {
 		return OutsidePart{}, versions.Component{}, err
 	}
-	dir, err := os.MkdirTemp("", "area21-bridge-*")
+	image, err := m.ownImage(ctx, cluster, "bridge", bridgeImageRepo, bridge.WriteSource)
 	if err != nil {
-		return OutsidePart{}, versions.Component{}, fmt.Errorf("create bridge folder: %w", err)
-	}
-	defer os.RemoveAll(dir)
-	if err := bridge.WriteSource(dir); err != nil {
 		return OutsidePart{}, versions.Component{}, err
 	}
-	image, err := m.outsideImage(ctx, OutsidePart{Build: dir})
-	if err != nil {
-		return OutsidePart{}, versions.Component{}, fmt.Errorf("%w: bridge: %w", ErrLabFault, err)
-	}
-	if part.bridge, err = m.loadImage(ctx, cluster, bridgeImageRepo, image.ID); err != nil {
-		return OutsidePart{}, versions.Component{}, err
-	}
+	part.bridge = image
 	host, port, err := net.SplitHostPort(part.Local)
 	if err != nil {
 		return OutsidePart{}, versions.Component{}, err
@@ -312,6 +302,22 @@ func (m *Manager) prepareLocalPart(ctx context.Context, cluster string, part Out
 	}
 	part.owner = secret[:bridge.OwnerLength]
 	return part, versions.Component{Repository: host, Tag: port}, nil
+}
+
+func (m *Manager) ownImage(ctx context.Context, cluster, name, repository string, writeSource func(dir string) error) (versions.Component, error) {
+	dir, err := os.MkdirTemp("", "area21-"+name+"-*")
+	if err != nil {
+		return versions.Component{}, fmt.Errorf("create %s folder: %w", name, err)
+	}
+	defer os.RemoveAll(dir)
+	if err := writeSource(dir); err != nil {
+		return versions.Component{}, err
+	}
+	image, err := m.outsideImage(ctx, OutsidePart{Build: dir})
+	if err != nil {
+		return versions.Component{}, fmt.Errorf("%w: %s: %w", ErrLabFault, name, err)
+	}
+	return m.loadImage(ctx, cluster, repository, image.ID)
 }
 
 func (m *Manager) loadImage(ctx context.Context, cluster, repository, id string) (versions.Component, error) {

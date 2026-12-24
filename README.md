@@ -45,6 +45,7 @@ a21 start demo lnd              # and on again; returns when it is ready
 a21 status                      # which parts each lab has
 a21 mine <namespace> 6
 a21 fund <namespace> <bech32-addr> 1.5
+a21 surfaces <lab>              # what an outsider finds open: every TCP port of every part
 a21 logs <namespace>
 a21 down <namespace>
 a21 down --force <persistent-namespace>

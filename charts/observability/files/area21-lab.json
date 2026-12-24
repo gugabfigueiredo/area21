@@ -458,6 +458,204 @@
       "interval": "5s"
     },
     {
+      "id": 6,
+      "type": "table",
+      "title": "Open to anyone in the lab",
+      "description": "Every TCP port that accepts a connection from an outsider without any key, as the last `a21 surfaces` found it. Open is not wrong by itself. OPENED BY says whether the part or a setting of the lab opened it. A part that started after the last scan shows NOT SCANNED. UDP is not covered.",
+      "gridPos": {
+        "h": 12,
+        "w": 24,
+        "x": 0,
+        "y": 20
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "Open",
+          "expr": "1000 * max by (part, port, what, encrypted, login, opened_by) (area21_open_surface{lab=\"$lab\"} * on (part) group_left () (max by (part) (area21_surface_scan_timestamp_seconds{lab=\"$lab\"}) >= on (part) max by (part) (kube_pod_container_state_started{namespace=\"$lab\", part!=\"\"} or label_replace(kube_pod_container_state_started{namespace=\"$lab\", part=\"\"}, \"part\", \"$1\", \"pod\", \"(.+)\"))) or area21_surface_unseen{lab=\"$lab\"} * on (part) group_left () (max by (part) (area21_surface_scan_timestamp_seconds{lab=\"$lab\"}) >= on (part) max by (part) (kube_pod_container_state_started{namespace=\"$lab\", part!=\"\"} or label_replace(kube_pod_container_state_started{namespace=\"$lab\", part=\"\"}, \"part\", \"$1\", \"pod\", \"(.+)\"))) or label_replace(0 * (max by (part) (kube_pod_container_state_started{namespace=\"$lab\", part!=\"\"} or label_replace(kube_pod_container_state_started{namespace=\"$lab\", part=\"\"}, \"part\", \"$1\", \"pod\", \"(.+)\")) unless on (part) (max by (part) (area21_surface_scan_timestamp_seconds{lab=\"$lab\"}) >= on (part) max by (part) (kube_pod_container_state_started{namespace=\"$lab\", part!=\"\"} or label_replace(kube_pod_container_state_started{namespace=\"$lab\", part=\"\"}, \"part\", \"$1\", \"pod\", \"(.+)\")))), \"what\", \"NOT SCANNED since it last started: run a21 surfaces\", \"\", \"\") or label_replace(0 * (((sum by (part) (kube_deployment_spec_replicas{namespace=\"$lab\"}) > 0) or max by (part) (kube_pod_container_info{namespace=\"$lab\", part!=\"\"} or label_replace(kube_pod_container_info{namespace=\"$lab\", part=\"\"}, \"part\", \"$1\", \"pod\", \"(.+)\"))) unless on (part) max by (part) (kube_pod_container_state_started{namespace=\"$lab\", part!=\"\"} or label_replace(kube_pod_container_state_started{namespace=\"$lab\", part=\"\"}, \"part\", \"$1\", \"pod\", \"(.+)\"))), \"what\", \"NOT SCANNED: it is not running\", \"\", \"\") or label_replace(sum by (part) (kube_deployment_spec_replicas{namespace=\"$lab\"}) == 0, \"what\", \"NOT SCANNED: it is stopped\", \"\", \"\"))",
+          "instant": true,
+          "format": "table"
+        }
+      ],
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true
+            },
+            "indexByName": {
+              "part": 0,
+              "port": 1,
+              "what": 2,
+              "encrypted": 3,
+              "login": 4,
+              "opened_by": 5,
+              "Value": 6
+            },
+            "renameByName": {
+              "part": "Part",
+              "port": "Port",
+              "what": "What",
+              "encrypted": "Encrypted",
+              "login": "Login",
+              "opened_by": "Opened by",
+              "Value": "Scanned"
+            }
+          }
+        }
+      ],
+      "options": {
+        "showHeader": true,
+        "sortBy": [
+          {
+            "displayName": "Part",
+            "desc": false
+          }
+        ]
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Scanned"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "dateTimeFromNow"
+              },
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "0": {
+                        "text": "–",
+                        "index": 0
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "What"
+            },
+            "properties": [
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "text",
+                      "value": null
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "regex",
+                    "options": {
+                      "pattern": "^(NOT .*|unknown)$",
+                      "result": {
+                        "text": "$1",
+                        "color": "orange",
+                        "index": 0
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              },
+              {
+                "id": "custom.width",
+                "value": 355
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Encrypted"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 215
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Part"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 110
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Port"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 70
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Login"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 135
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Opened by"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 100
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
       "id": 3,
       "type": "timeseries",
       "title": "CPU (cores)",
@@ -466,7 +664,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 20
+        "y": 32
       },
       "datasource": {
         "type": "prometheus",
@@ -496,7 +694,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 20
+        "y": 32
       },
       "datasource": {
         "type": "prometheus",
@@ -527,7 +725,7 @@
         "h": 16,
         "w": 24,
         "x": 0,
-        "y": 28
+        "y": 40
       },
       "datasource": {
         "type": "loki",

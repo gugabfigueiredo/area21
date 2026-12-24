@@ -832,6 +832,7 @@ func TestRunVerify_LocalRelay(t *testing.T) {
 			require.ErrorContains(t, err, tc.expectedError)
 			assert.Equal(t, tc.stopsAfterUp, strings.Contains(err.Error(), "contract verification failed"))
 			assert.Contains(t, stderr.String(), tc.expectedStderr)
+			assert.Contains(t, stderr.String(), "a21: the results above do not say what is open in this lab: ")
 			assert.Equal(t, tc.expectedPushes, int(pushes.Load()))
 		})
 	}

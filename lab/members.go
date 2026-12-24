@@ -618,6 +618,20 @@ func (m *Manager) labMembers(ctx context.Context, kc, ns string) (members, error
 	return byLab[ns], nil
 }
 
+func (m *Manager) deploymentsOf(ctx context.Context, kc, ns string) ([]k8sDeployment, error) {
+	out, err := m.runner.Run(ctx, "kubectl", m.kubectlArgs(kc, "-n", ns, "get", "deployments", "-o", "json")...)
+	if err != nil {
+		return nil, fmt.Errorf("list the parts of %s: %w", ns, err)
+	}
+	var list struct {
+		Items []k8sDeployment `json:"items"`
+	}
+	if err := json.Unmarshal(out, &list); err != nil {
+		return nil, fmt.Errorf("decode the parts of %s: %w", ns, err)
+	}
+	return list.Items, nil
+}
+
 func (m *Manager) partsByLab(ctx context.Context, kc string, labs int) (map[string]members, error) {
 	if labs == 0 {
 		return nil, nil
