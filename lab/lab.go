@@ -146,7 +146,15 @@ type NamespaceInfo struct {
 	Phase     string
 	Ephemeral bool
 	Parts     []string
+	// NameServer is NameServerDown or NameServerMissing, and empty when nothing is wrong or the lab is empty.
+	NameServer string
 }
+
+// What can be wrong with the name server of a lab. Labs of an older a21 have none, and no network rule either.
+const (
+	NameServerDown    = "down"
+	NameServerMissing = "missing"
+)
 
 // Manager creates, inspects, deploys into, and deletes area21 Kubernetes namespaces.
 type Manager struct {
@@ -373,7 +381,7 @@ func (m *Manager) List(ctx context.Context) ([]NamespaceInfo, error) {
 		return nil, fmt.Errorf("decode namespace list: %w", err)
 	}
 
-	deployed, err := m.partsByLab(ctx, kc, len(list.Items))
+	deployed, nameless, err := m.partsByLab(ctx, kc, len(list.Items))
 	if err != nil {
 		return nil, err
 	}
@@ -381,11 +389,12 @@ func (m *Manager) List(ctx context.Context) ([]NamespaceInfo, error) {
 	for _, item := range list.Items {
 		ephemeral, _ := strconv.ParseBool(item.Metadata.Labels[EphemeralLabel])
 		infos = append(infos, NamespaceInfo{
-			Name:      item.Metadata.Name,
-			RunID:     item.Metadata.Labels[RunIDLabel],
-			Phase:     item.Status.Phase,
-			Ephemeral: ephemeral,
-			Parts:     deployed[item.Metadata.Name].labels(),
+			Name:       item.Metadata.Name,
+			RunID:      item.Metadata.Labels[RunIDLabel],
+			Phase:      item.Status.Phase,
+			Ephemeral:  ephemeral,
+			Parts:      deployed[item.Metadata.Name].labels(),
+			NameServer: nameless[item.Metadata.Name],
 		})
 	}
 	slices.SortFunc(infos, func(a, b NamespaceInfo) int {

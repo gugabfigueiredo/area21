@@ -412,18 +412,20 @@ func TestManager_List(t *testing.T) {
 				outputs: map[string][]byte{
 					"kubectl --kubeconfig /tmp/area21-kc.yaml get namespaces -l app.kubernetes.io/managed-by=area21 -o json": []byte(`{
 						"items": [
+							{"metadata":{"name":"a21-old","labels":{"area21.dev/run-id":"old","area21.dev/ephemeral":"true"}},"status":{"phase":"Active"}},
 							{"metadata":{"name":"a21-zzz","labels":{"area21.dev/run-id":"zzz","area21.dev/ephemeral":"false"}},"status":{"phase":"Active"}},
 							{"metadata":{"name":"a21-aaa","labels":{"area21.dev/run-id":"aaa","area21.dev/ephemeral":"true"}},"status":{"phase":"Active"}}
 						]
 					}`),
 					"kubectl --kubeconfig /tmp/area21-kc.yaml get deployments --all-namespaces -o json": []byte(deploymentList(
-						deploymentJSON("a21-aaa", "strfry", "strfry", "x:1"), stoppedJSON(deploymentJSON("a21-aaa", "backup", "khatru", "x:1")), deploymentJSON("a21-aaa", "cln-alice", "", "x:1"), stoppedJSON(deploymentJSON("a21-aaa", "cln-bob", "", "x:1")), deploymentJSON("a21-aaa", "bitcoind", "", "x:1"),
+						dnsJSON("a21-aaa", 0), dnsJSON("a21-zzz", 1), deploymentJSON("a21-old", "strfry", "strfry", "x:1"), deploymentJSON("a21-zzz", "khatru", "khatru", "x:1"), deploymentJSON("a21-aaa", "strfry", "strfry", "x:1"), stoppedJSON(deploymentJSON("a21-aaa", "backup", "khatru", "x:1")), deploymentJSON("a21-aaa", "cln-alice", "", "x:1"), stoppedJSON(deploymentJSON("a21-aaa", "cln-bob", "", "x:1")), deploymentJSON("a21-aaa", "bitcoind", "", "x:1"),
 					)),
 				},
 			},
 			expectedOutput: []NamespaceInfo{
-				{Name: "a21-aaa", RunID: "aaa", Phase: "Active", Ephemeral: true, Parts: []string{"bitcoind", "cln:stopped", "backup(khatru):stopped", "strfry"}},
-				{Name: "a21-zzz", RunID: "zzz", Phase: "Active", Ephemeral: false},
+				{Name: "a21-aaa", RunID: "aaa", Phase: "Active", Ephemeral: true, Parts: []string{"bitcoind", "cln:stopped", "backup(khatru):stopped", "strfry"}, NameServer: "down"},
+				{Name: "a21-old", RunID: "old", Phase: "Active", Ephemeral: true, Parts: []string{"strfry"}, NameServer: "missing"},
+				{Name: "a21-zzz", RunID: "zzz", Phase: "Active", Ephemeral: false, Parts: []string{"khatru"}},
 			},
 		},
 		{

@@ -128,10 +128,12 @@ func (s *Surfaces) add(view surfaceView, report scan.Report) {
 type surfacePod struct {
 	Metadata struct {
 		Name      string            `json:"name"`
+		UID       string            `json:"uid"`
 		Labels    map[string]string `json:"labels"`
 		DeletedAt string            `json:"deletionTimestamp"`
 	} `json:"metadata"`
 	Spec struct {
+		Node       string `json:"nodeName"`
 		Containers []struct {
 			Ports []struct {
 				Name   string `json:"name"`
@@ -223,7 +225,7 @@ func unseenParts(deployments []k8sDeployment, pods []surfacePod) []Unseen {
 			continue
 		}
 		reason := "has no pod"
-		if d.Spec.Replicas != nil && *d.Spec.Replicas == 0 {
+		if d.isStopped() {
 			reason = "is stopped"
 		}
 		found.miss(d.Metadata.Name, reason)

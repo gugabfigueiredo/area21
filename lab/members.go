@@ -645,19 +645,34 @@ func (m *Manager) deploymentsOf(ctx context.Context, kc, ns string) ([]k8sDeploy
 	return list.Items, nil
 }
 
-func (m *Manager) partsByLab(ctx context.Context, kc string, labs int) (map[string]members, error) {
+func (m *Manager) partsByLab(ctx context.Context, kc string, labs int) (map[string]members, map[string]string, error) {
 	if labs == 0 {
-		return nil, nil
+		return nil, nil, nil
 	}
 	out, err := m.runner.Run(ctx, "kubectl", m.kubectlArgs(kc, "get", "deployments", "--all-namespaces", "-o", "json")...)
 	if err != nil {
-		return nil, fmt.Errorf("list parts: %w", err)
+		return nil, nil, fmt.Errorf("list parts: %w", err)
 	}
-	byLab, err := decodeMembers(out)
-	if err != nil {
-		return nil, fmt.Errorf("decode parts: %w", err)
+	var list struct {
+		Items []k8sDeployment `json:"items"`
 	}
-	return byLab, nil
+	if err := json.Unmarshal(out, &list); err != nil {
+		return nil, nil, fmt.Errorf("decode parts: %w", err)
+	}
+	byLab, nameless := membersByLab(list.Items), map[string]string{}
+	for ns := range byLab {
+		nameless[ns] = NameServerMissing
+	}
+	for _, d := range list.Items {
+		if d.Metadata.Name != labDNS {
+			continue
+		}
+		delete(nameless, d.Metadata.Namespace)
+		if d.Status.Ready == 0 {
+			nameless[d.Metadata.Namespace] = NameServerDown
+		}
+	}
+	return byLab, nameless, nil
 }
 
 func decodeMembers(raw []byte) (map[string]members, error) {
@@ -667,8 +682,12 @@ func decodeMembers(raw []byte) (map[string]members, error) {
 	if err := json.Unmarshal(raw, &list); err != nil {
 		return nil, err
 	}
+	return membersByLab(list.Items), nil
+}
+
+func membersByLab(deployments []k8sDeployment) map[string]members {
 	byLab := map[string]members{}
-	for _, item := range list.Items {
+	for _, item := range deployments {
 		found, ok := item.member()
 		ns := item.Metadata.Namespace
 		if !ok {
@@ -685,7 +704,7 @@ func decodeMembers(raw []byte) (map[string]members, error) {
 			return cmp.Or(slices.Index(deployOrder, a.role)-slices.Index(deployOrder, b.role), strings.Compare(a.name, b.name))
 		})
 	}
-	return byLab, nil
+	return byLab
 }
 
 type k8sDeployment struct {
@@ -714,6 +733,9 @@ type k8sDeployment struct {
 			} `json:"spec"`
 		} `json:"template"`
 	} `json:"spec"`
+	Status struct {
+		Ready int `json:"readyReplicas"`
+	} `json:"status"`
 }
 
 func (d k8sDeployment) member() (member, bool) {
@@ -737,7 +759,7 @@ func (d k8sDeployment) member() (member, bool) {
 	if out.role == "" {
 		return member{}, false
 	}
-	out.stopped = d.Spec.Replicas != nil && *d.Spec.Replicas == 0
+	out.stopped = d.isStopped()
 	for _, volume := range d.Spec.Template.Spec.Volumes {
 		if volume.Name == "data" {
 			out.keepsData, out.scratchData = volume.Claim != nil, volume.Claim == nil

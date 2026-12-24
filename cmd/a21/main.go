@@ -47,7 +47,7 @@ commands:
   stop        stop one part and keep its address and data (stop <lab> <part>)
   start       bring a stopped part back (start <lab> <part>)
   down        delete an area21-managed Kubernetes namespace
-  status      list active area21-managed Kubernetes namespaces and their parts
+  status      list active area21-managed Kubernetes namespaces and their parts; with a <lab>, how each part is doing
   verify      run cross-seam contract checks in an ephemeral namespace (supports --override)
   obs         manage cluster-wide Prometheus + Grafana observability stack (up, down, status, seed, verify)
   relay       build and import the programmable a21-relay image into local k3d (build)
@@ -1181,11 +1181,12 @@ func runStatus(ctx context.Context, args []string, stdout, stderr io.Writer, d d
 	fs.SetOutput(stderr)
 	kubeconfig := fs.String("kubeconfig", "", "path to isolated kubeconfig")
 	kubeCtx := fs.String("context", "", "kubernetes context")
-	if err := parseFlags(fs, args); err != nil {
+	names, err := parseMixed(fs, args)
+	if err != nil {
 		return err
 	}
-	if err := requireNoArgs(fs, "status"); err != nil {
-		return err
+	if len(names) > 1 {
+		return fmt.Errorf("%w: status takes one <lab>, or none to list them all", errUsage)
 	}
 
 	kc, err := resolveKubeconfig(*kubeconfig)
@@ -1196,6 +1197,14 @@ func runStatus(ctx context.Context, args []string, stdout, stderr io.Writer, d d
 		Kubeconfig: kc,
 		Context:    *kubeCtx,
 	})
+	if len(names) == 1 {
+		state, err := mgr.Inspect(ctx, labNamespace(names[0]))
+		if err != nil {
+			return err
+		}
+		printLabState(stdout, state)
+		return nil
+	}
 	items, err := mgr.List(ctx)
 	if err != nil {
 		return err
@@ -1205,9 +1214,55 @@ func runStatus(ctx context.Context, args []string, stdout, stderr io.Writer, d d
 		return nil
 	}
 	for _, it := range items {
-		fmt.Fprintf(stdout, "%-20s run_id=%-12s phase=%-12s ephemeral=%t parts=%s\n", it.Name, it.RunID, it.Phase, it.Ephemeral, strings.Join(it.Parts, ","))
+		fmt.Fprintf(stdout, "%-20s run_id=%-12s phase=%-12s ephemeral=%t parts=%s%s\n", it.Name, it.RunID, it.Phase, it.Ephemeral, strings.Join(it.Parts, ","), namesNote(it))
 	}
 	return nil
+}
+
+func namesNote(it lab.NamespaceInfo) string {
+	switch it.NameServer {
+	case "":
+		return ""
+	case lab.NameServerMissing:
+		return " name-server=missing (made by an older a21: nothing keeps its parts in the lab)"
+	}
+	return " name-server=" + it.NameServer
+}
+
+func printLabState(w io.Writer, state lab.LabState) {
+	if len(state.Parts) == 0 && !state.Limited {
+		fmt.Fprintf(w, "%s: empty; the first `a21 add` starts its name server and its network rule\n", state.Namespace)
+		return
+	}
+	fmt.Fprintf(w, "%s: name server %s\n", state.Namespace, state.NameServer)
+	if !state.Limited {
+		fmt.Fprintln(w, "NOTHING KEEPS THESE PARTS IN THE LAB: its network rule is missing, so they can reach the internet and tries to leave are not counted. It was deleted, or an older a21 made the lab; take the lab down and create it again.")
+	}
+	fmt.Fprintf(w, "%-20s %-10s %s\n", "PART", "STATE", "REFUSED")
+	for _, part := range state.Parts {
+		fmt.Fprintf(w, "%-20s %-10s %s\n", part.Name, part.State, refusedText(part))
+	}
+	if !state.Limited {
+		return
+	}
+	fmt.Fprintln(w, `REFUSED counts what the network turned away since the pod started, or since its node did:
+  counted      tries to leave the lab, to reach a stopped part or a port that is not there, and UDP answers to a program that hung up
+  not counted  what got through (by address in the first second, and over IPv6 on the same node), multicast, most of many tries at once,
+               and names that do not exist, which are in the log of lab-dns`)
+}
+
+func refusedText(part lab.PartState) string {
+	text := strconv.Itoa(part.Refused)
+	switch {
+	case part.Uncounted != "":
+		text = "unknown: " + part.Uncounted
+	case part.Refused > 0:
+		text = "at least " + text
+	}
+	if part.OutsideLab {
+		text += "  (its bridge only: the relay runs on your machine, outside the network of the lab)"
+	}
+	return text
 }
 
 type k3dState int
