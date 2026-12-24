@@ -10,9 +10,14 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 )
 
-const logReaderPort = "12345"
+const (
+	logReaderPort  = "12345"
+	serverLabel    = "node-role.kubernetes.io/control-plane"
+	rulesTurnLimit = 30 * time.Second
+)
 
 // ErrRulesUnchecked means the cluster offers nothing to test its network rules on.
 var ErrRulesUnchecked = errors.New("network rules not checked")
@@ -35,7 +40,7 @@ func (e *BrokenRulesError) Error() string {
 	return "network rules do not hold, open against a rule: " + strings.Join(e.Routes, ", ")
 }
 
-// Repair names the command that makes the nodes apply their rules again.
+// Repair names the command that makes the nodes apply their rules again, servers first because agents need them to start.
 func (e *BrokenRulesError) Repair() string {
 	return "docker restart " + strings.Join(e.Nodes, " ")
 }
@@ -52,13 +57,22 @@ type route struct {
 
 // CheckNetworkRules asks the log reader of every node from every node: only its own node may get an answer.
 func CheckNetworkRules(ctx context.Context, runner CommandRunner, kubeconfig, kubeContext string) error {
-	if _, err := localClusterName(kubeconfig, kubeContext); err != nil {
+	cluster, err := localClusterName(kubeconfig, kubeContext)
+	if err != nil {
 		return fmt.Errorf("%w: this is not a local k3d cluster", ErrRulesUnchecked)
 	}
 	nodes, readers, err := ruledLogReaders(ctx, runner, kubeconfig, kubeContext)
 	if err != nil {
 		return err
 	}
+	// WHY: Linux sends one refusal per second to the same asker, so checks at the same time would miss theirs https://www.kernel.org/doc/html/latest/networking/ip-sysctl.html
+	turnCtx, cancel := context.WithTimeout(ctx, rulesTurnLimit)
+	defer cancel()
+	unlock, err := takeLock(turnCtx, "rules-"+cluster, func() {})
+	if err != nil {
+		return fmt.Errorf("check network rules: %w", err)
+	}
+	defer unlock()
 	broken := &BrokenRulesError{Nodes: nodes}
 	var unclear error
 	for _, r := range askRoutes(ctx, runner, readers) {
@@ -138,18 +152,21 @@ func ruledLogReaders(ctx context.Context, runner CommandRunner, kubeconfig, kube
 		return nil, nil, fmt.Errorf("check network rules: decode pods: %w", err)
 	}
 	ruled := false
-	var nodes []string
+	var servers, agents []string
 	var readers []logReader
 	for _, item := range list.Items {
 		switch {
+		case item.isServer():
+			servers = append(servers, item.Metadata.Name)
 		case item.Kind == "Node":
-			nodes = append(nodes, item.Metadata.Name)
+			agents = append(agents, item.Metadata.Name)
 		case item.Kind == "NetworkPolicy":
 			ruled = true
 		case item.runningLogReader():
 			readers = append(readers, logReader{node: item.Spec.NodeName, ip: item.Status.PodIP})
 		}
 	}
+	nodes := slices.Concat(servers, agents)
 	switch {
 	case len(list.Items) == len(nodes):
 		return nil, nil, fmt.Errorf("%w: the monitoring is not installed", ErrRulesUnchecked)
@@ -175,6 +192,11 @@ type ruleItem struct {
 		Phase string `json:"phase"`
 		PodIP string `json:"podIP"`
 	} `json:"status"`
+}
+
+func (i ruleItem) isServer() bool {
+	_, labelled := i.Metadata.Labels[serverLabel]
+	return i.Kind == "Node" && labelled
 }
 
 func (i ruleItem) runningLogReader() bool {

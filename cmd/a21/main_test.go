@@ -357,6 +357,7 @@ func (r *interruptedRunnerStub) Run(ctx context.Context, name string, args ...st
 }
 
 func TestWarnNetworkRules(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	kc := filepath.Join(t.TempDir(), "kc.yaml")
 	require.NoError(t, os.WriteFile(kc, []byte("current-context: k3d-area21\n"), 0o600))
 	reader := func(node, ip string) string {

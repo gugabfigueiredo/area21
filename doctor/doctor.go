@@ -283,7 +283,7 @@ func (c *Checker) checkNetworkRules(ctx context.Context, kc string) Finding {
 		finding.Hint = "run `" + broken.Repair() + "`; it interrupts every lab, keeps volumes, and empties parts that keep their data in memory"
 	default:
 		finding.Severity = SeverityError
-		finding.Hint = "if the cluster has just started, run it again in half a minute"
+		finding.Hint = "if the cluster has just started, run it again in half a minute; if that does not help, `docker restart` the node that `kubectl --kubeconfig " + kc + " get nodes` shows as NotReady"
 	}
 	finding.Message = err.Error()
 	return finding

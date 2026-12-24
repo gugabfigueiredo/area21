@@ -13,6 +13,7 @@ import (
 )
 
 func TestChecker_Run(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	home, _ := os.UserHomeDir()
 	defaultKC := filepath.Join(home, ".kube", "config")
 	presentStat := func(string) (os.FileInfo, error) { return nil, nil }
@@ -105,7 +106,7 @@ func TestChecker_Run(t *testing.T) {
 		{
 			name: "rules cannot be judged - should fail with the reason", opts: Options{Kubeconfig: localKC, Stat: presentStat}, lookup: tools,
 			runner:         runnerStub{outputs: healthy("{")},
-			expectedOutput: healthyThen(Finding{Severity: SeverityError, Component: "network-rules", Message: "check network rules: decode pods: unexpected end of JSON input", Hint: "if the cluster has just started, run it again in half a minute"}, 0),
+			expectedOutput: healthyThen(Finding{Severity: SeverityError, Component: "network-rules", Message: "check network rules: decode pods: unexpected end of JSON input", Hint: "if the cluster has just started, run it again in half a minute; if that does not help, `docker restart` the node that `kubectl --kubeconfig " + localKC + " get nodes` shows as NotReady"}, 0),
 		},
 		{
 			name: "cluster unreachable - should not go on to the rules", opts: Options{Kubeconfig: localKC, Stat: presentStat}, lookup: tools,

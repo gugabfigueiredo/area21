@@ -15,6 +15,7 @@ import (
 func TestCheckNetworkRules(t *testing.T) {
 	const (
 		rule   = `{"kind":"Node","metadata":{"name":"n0"}},{"kind":"Node","metadata":{"name":"n1"}},{"kind":"NetworkPolicy"}`
+		server = `{"kind":"Node","metadata":{"name":"s0","labels":{"node-role.kubernetes.io/control-plane":"true"}}}`
 		third  = `{"kind":"Node","metadata":{"name":"n2"}}`
 		n0     = `{"kind":"Pod","metadata":{"labels":{"app.kubernetes.io/name":"alloy"}},"spec":{"nodeName":"n0"},"status":{"phase":"Running","podIP":"10.0.0.1"}}`
 		n1     = `{"kind":"Pod","metadata":{"labels":{"app.kubernetes.io/name":"alloy"}},"spec":{"nodeName":"n1"},"status":{"phase":"Running","podIP":"10.0.1.1"}}`
@@ -71,6 +72,11 @@ func TestCheckNetworkRules(t *testing.T) {
 			expectedRepair: "docker restart n0 n1 n2",
 		},
 		{
+			name: "server listed after its agents - should be restarted first", pods: strings.Join([]string{rule, server, n0, n1}, ","),
+			expectedError:  "network rules do not hold, open against a rule: n0 -> n1, n1 -> n0",
+			expectedRepair: "docker restart s0 n0 n1",
+		},
+		{
 			name: "one node silent and another way open - should report the open way", pods: rule + "," + n0 + "," + n1,
 			errs:           map[string]error{ask("n0", "10.0.0.1"): errors.New("wget: download timed out")},
 			expectedError:  "network rules do not hold, open against a rule: n0 -> n1, n1 -> n0",
@@ -79,6 +85,7 @@ func TestCheckNetworkRules(t *testing.T) {
 		{name: "cluster of one node - should say it was not checked", pods: `{"kind":"NetworkPolicy"},{"kind":"Node","metadata":{"name":"n0"}},` + n0, expectedError: "network rules not checked: it takes two nodes, found 1"},
 		{name: "cluster elsewhere - should not ask it", context: "homelab", expectedError: "network rules not checked: this is not a local k3d cluster", expectedNotRun: true},
 	}
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	for _, tc := range tt {
 		t.Run(tc.name, func(t *testing.T) {
 			kc := filepath.Join(t.TempDir(), "kc.yaml")
