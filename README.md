@@ -100,14 +100,14 @@ The `bitcoind` part is the only miner of a lab. Outside there are many, so one t
 - The transaction was made while `bitcoind` was stopped, or before it had its peers back, about a minute after `start`.
 - `bitcoind` started again and its newest block is more than 24 hours old, as after a night and a reboot. It then ignores every transaction until it has a new block, so run `a21 mine a21-demo 1` before you send anything.
 
-area21 does not repair it. Hand the transaction to the node's own `bitcoind` again, which announces it again, and then mine; here for LND, and with `deploy/cln-alice` for CLN:
+area21 does not repair it. Mine one block and wait about a minute, so that the miner has its peers back and accepts transactions. Then hand the transaction to the node's own `bitcoind` again, which announces it again; here for LND, and with `deploy/cln-alice` for CLN:
 
 ```bash
 kubectl -n a21-demo exec deploy/lnd -c bitcoind -- sh -c \
   'bitcoin-cli -datadir=/bitcoin -regtest sendrawtransaction $(bitcoin-cli -datadir=/bitcoin -regtest getrawtransaction <txid>)'
 ```
 
-Stopping and starting LND does the same for its own transactions; for CLN a restart was not enough.
+Some seconds later the miner has it, and the next block you mine takes it. Stopping and starting LND does the same for its own transactions; for CLN a restart was not enough.
 
 ## Testing Your Own Relay
 

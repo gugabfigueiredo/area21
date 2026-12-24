@@ -169,13 +169,14 @@ func TestManager_StartPortForwards_IntoPods(t *testing.T) {
 	}, strings.Split(strings.TrimSpace(string(output)), "\n"))
 }
 
-// WHY: the test cache notices a changed chart only when the test itself reads the file, not when helm does https://pkg.go.dev/cmd/go#hdr-Test_packages
+// WHY: the test cache notices a changed chart only when the test itself reads the file, not when helm does, and after a t.Chdir only by its full path https://pkg.go.dev/cmd/go#hdr-Test_packages
 func renderChart(t *testing.T, chart string, args ...string) string {
 	t.Helper()
 	if _, err := exec.LookPath("helm"); err != nil {
 		t.Skip("helm is not installed")
 	}
-	dir := "../charts/" + chart
+	dir, err := filepath.Abs("../charts/" + chart)
+	require.NoError(t, err)
 	require.NoError(t, filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil || entry.IsDir() {
 			return err
