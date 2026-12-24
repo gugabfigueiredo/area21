@@ -45,8 +45,9 @@ func TestManager_Stop(t *testing.T) {
 		expectedCalls  []string
 		expectedError  string
 	}{
-		{name: "relay a wallet uses - should name the wallet", running: []string{strfry, walletJSON("ws://strfry:7777")}, part: " strfry ", expectedOutput: Stopped{Part: "strfry", UsedBy: []string{"alby-hub"}}, expectedCalls: []string{scaleCall("0", "strfry"), podsGoneCall("strfry")}},
+		{name: "relay a wallet uses - should name the wallet", running: []string{strfry, walletJSON("ws://strfry.example.com:7777")}, part: " strfry ", expectedOutput: Stopped{Part: "strfry", UsedBy: []string{"alby-hub"}}, expectedCalls: []string{scaleCall("0", "strfry"), podsGoneCall("strfry")}},
 		{name: "part of two nodes - should stop both", running: []string{bitcoind, alice, bob}, part: "cln", expectedOutput: Stopped{Part: "cln"}, expectedCalls: []string{scaleCall("0", "cln-alice", "cln-bob"), podsGoneCall("cln-alice,cln-bob")}},
+		{name: "relay a wallet of an older lab uses - should name the wallet", running: []string{strfry, walletJSON("ws://strfry:7777")}, part: "strfry", expectedOutput: Stopped{Part: "strfry", UsedBy: []string{"alby-hub"}}, expectedCalls: []string{scaleCall("0", "strfry"), podsGoneCall("strfry")}},
 		{name: "one user already stopped - should name the other alone", running: []string{bitcoind, stoppedJSON(alice), bob, lnd}, part: "bitcoind", expectedOutput: Stopped{Part: "bitcoind", UsedBy: []string{"lnd"}}, expectedCalls: []string{scaleCall("0", "bitcoind"), podsGoneCall("bitcoind")}},
 		{name: "already stopped - should finish what is left", running: []string{stoppedJSON(strfry)}, part: "strfry", expectedOutput: Stopped{Part: "strfry"}, expectedCalls: []string{scaleCall("0", "strfry"), podsGoneCall("strfry")}},
 		{name: "part without a volume - should say it forgets", running: []string{khatru}, part: "khatru", expectedOutput: Stopped{Part: "khatru", Forgets: true}, expectedCalls: []string{scaleCall("0", "khatru"), podsGoneCall("khatru")}},
@@ -77,7 +78,7 @@ func TestManager_Start(t *testing.T) {
 	alice := stoppedJSON(deploymentJSON("a21-demo", "cln-alice", "", "x:1"))
 	bob := stoppedJSON(deploymentJSON("a21-demo", "cln-bob", "", "x:1"))
 	lnd := deploymentJSON("a21-demo", "lnd", "", "x:1")
-	hub := stoppedJSON(walletJSON("ws://strfry:7777"))
+	hub := stoppedJSON(walletJSON("ws://strfry.example.com:7777"))
 	strfry := stoppedJSON(deploymentJSON("a21-demo", "strfry", "strfry", "x:1"))
 	refused := errors.New("refused")
 

@@ -868,6 +868,9 @@ func runVerify(ctx context.Context, args []string, stdout, stderr io.Writer, d d
 
 	deployed := chosen.deployed.Components()
 	for name := range overrides {
+		if name == "coredns" {
+			return fmt.Errorf("%w: --override coredns: the name server is equipment of the lab, not a part that verify judges; `a21 up` and `a21 add` take it", errUsage)
+		}
 		if !slices.Contains(deployed, name) {
 			return fmt.Errorf("%w: --override %s has no effect: %s deploys only %s", errUsage, name, chosen.name, strings.Join(deployed, ", "))
 		}
@@ -927,12 +930,25 @@ func runVerify(ctx context.Context, args []string, stdout, stderr io.Writer, d d
 	results := verify.RunAll(ctx, env, verifyOpts)
 	passed := verify.AllPassed(results)
 	var unjudged []verify.Result
+	lost := "the connection between the lab and " + string(env.Relay)
 	if !passed {
 		outages, refused := env.LocalProblems()
 		if refused != nil {
 			fmt.Fprintf(stderr, "a21: %s did not accept every connection: %v\n", env.Relay, refused)
 		}
 		results, unjudged = splitUnjudged(results, outages)
+		if mgr.NetworkLost(ctx, env) {
+			judged := results
+			results = nil
+			for _, r := range judged {
+				if r.Passed {
+					results = append(results, r)
+				} else {
+					unjudged = append(unjudged, r)
+				}
+			}
+			lost = "the lab-dns name server of the lab"
+		}
 	}
 	_ = env.Close()
 
@@ -942,10 +958,10 @@ func runVerify(ctx context.Context, args []string, stdout, stderr io.Writer, d d
 		verifyErr = publish(results)
 	}
 	for _, r := range unjudged {
-		fmt.Fprintf(stderr, "a21: not judged and not published: %s %s failed while the lab had lost its connection to %s: %v\n", r.Seam, r.Check, env.Relay, r.Err)
+		fmt.Fprintf(stderr, "a21: not judged and not published: %s %s ran while the lab had lost %s: %v\n", r.Seam, r.Check, lost, r.Err)
 	}
 	if len(unjudged) > 0 {
-		verifyErr = errors.Join(fmt.Errorf("%w: the connection between the lab and %s was lost during %d checks", lab.ErrLabFault, env.Relay, len(unjudged)), verifyErr)
+		verifyErr = errors.Join(fmt.Errorf("%w: %s was lost during %d checks", lab.ErrLabFault, lost, len(unjudged)), verifyErr)
 	}
 
 	if len(results) > 0 && !verify.AllPassed(results) {

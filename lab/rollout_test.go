@@ -304,7 +304,7 @@ func TestManager_DeployFailure(t *testing.T) {
 				cancel()
 			}
 			runner := &probeRunnerStub{failOn: tc.failOn, pods: `{"items":[{"metadata":{"name":"btc-1"}}]}`}
-			err := NewManager(runner, Options{}).deployFailure(ctx, "/tmp/kc.yaml", "a21-demo", tc.before, tc.component, tc.cause)
+			err := NewManager(runner, Options{}).deployFailure(ctx, &deployment{kc: "/tmp/kc.yaml", ns: "a21-demo", bitcoind: tc.before}, tc.component, tc.cause)
 			require.EqualError(t, err, tc.expectedError.Error())
 			var output string
 			var deployErr *DeployError
@@ -339,7 +339,7 @@ func TestManager_DeployCore_Blame(t *testing.T) {
 		{name: "bitcoind refuses to fund cln - should blame bitcoind", failOn: "sendtoaddress", expectedBlame: "bitcoind"},
 		{name: "bitcoind restarts while cln starts - should blame bitcoind", failOn: "newaddr", restarts: true, expectedBlame: "bitcoind"},
 	}
-	manifest := versions.Manifest{Components: map[string]versions.Component{"bitcoind": {Repository: "b", Tag: "1"}, "cln": {Repository: "c", Tag: "1"}}}
+	manifest := versions.Manifest{Components: map[string]versions.Component{"coredns": {Repository: "coredns/coredns", Tag: "1"}, "bitcoind": {Repository: "b", Tag: "1"}, "cln": {Repository: "c", Tag: "1"}}}
 
 	for _, tc := range tt {
 		t.Run(tc.name, func(t *testing.T) {
@@ -400,7 +400,7 @@ func TestManager_Up_CleansUp(t *testing.T) {
 					cancel()
 				}
 			}}
-			manifest := versions.Manifest{Components: map[string]versions.Component{"strfry": {Repository: "dockurr/strfry", Tag: "1.0.4"}}}
+			manifest := versions.Manifest{Components: map[string]versions.Component{"coredns": {Repository: "coredns/coredns", Tag: "1"}, "strfry": {Repository: "dockurr/strfry", Tag: "1.0.4"}}}
 			_, err := NewManager(runner, Options{Kubeconfig: "/tmp/kc.yaml"}).Up(ctx, UpOptions{
 				RunID: "demo", Profile: ProfileNostr, KeepOnFailure: tc.keep, Manifest: manifest, ChartsFS: fstest.MapFS{},
 			})
@@ -424,6 +424,9 @@ func (r *probeRunnerStub) Run(ctx context.Context, name string, args ...string) 
 }
 
 func (r *probeRunnerStub) RunInput(ctx context.Context, _ []byte, name string, args ...string) ([]byte, error) {
+	if out, ok := networkReply(name, args); ok {
+		return out, nil
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}

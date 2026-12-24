@@ -25,3 +25,7 @@ clnrest:
   protocol: http
 
 developerFlags: true
+
+dns:
+  server: ""
+  domain: example.com

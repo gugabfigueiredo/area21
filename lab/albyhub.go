@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"path/filepath"
 	"strings"
 	"time"
 )
@@ -57,7 +56,7 @@ func (m *Manager) installAlbyHub(ctx context.Context, t walletTarget) error {
 	if !ok {
 		return errors.New("install alby-hub: component missing from manifest")
 	}
-	args := m.helmArgs(t.kc, t.ns, albyHubNode, filepath.Join(t.chartRoot, "charts", albyHubNode),
+	args := m.partArgs(t.kc, t.ns, albyHubNode, t.charts, albyHubNode,
 		"--set-string", "image.repository="+comp.Repository,
 		"--set-string", "image.tag="+comp.Tag,
 		"--set-string", "image.digest="+comp.Digest,

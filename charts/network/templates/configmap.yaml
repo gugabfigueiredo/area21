@@ -1,0 +1,28 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Values.name }}
+  labels:
+    app.kubernetes.io/name: {{ .Values.name }}
+    app.kubernetes.io/managed-by: area21
+data:
+  Corefile: |
+    {{ .Values.domain }}:53 {
+      errors
+      log . "{remote} asked for {type} {name}: {rcode}"
+      # WHY: only <part>.{{ .Values.domain }} becomes a Service; what keeps its name must be refused here, or the real internet answers for it https://coredns.io/plugins/template/
+      rewrite name regex ^([a-z0-9-]+)\.{{ .Values.domain | replace "." "\\." }}\.$ {1}.{{ .Release.Namespace }}.svc.cluster.local. answer auto
+      template ANY ANY {{ .Values.domain }} {
+        rcode NXDOMAIN
+        authority "{{ .Values.domain }}. 5 IN SOA {{ .Values.name }}.{{ .Values.domain }}. {{ .Values.name }}.{{ .Values.domain }}. 1 5 5 5 5"
+      }
+      forward {{ .Release.Namespace }}.svc.cluster.local /etc/resolv.conf
+    }
+    .:53 {
+      errors
+      log . "{remote} asked for {type} {name}: {rcode}"
+      template ANY ANY {
+        rcode NXDOMAIN
+        authority ". 5 IN SOA {{ .Values.name }}.{{ .Values.domain }}. {{ .Values.name }}.{{ .Values.domain }}. 1 5 5 5 5"
+      }
+    }

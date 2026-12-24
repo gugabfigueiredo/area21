@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"path/filepath"
 	"time"
 
 	"github.com/gugabfigueiredo/area21/versions"
@@ -19,7 +18,7 @@ const (
 	lndMacaroonPath = "/root/.lnd/data/chain/bitcoin/regtest/admin.macaroon"
 )
 
-func (m *Manager) installLND(ctx context.Context, kc, ns, chartRoot string, manifest versions.Manifest, peers []string) error {
+func (m *Manager) installLND(ctx context.Context, kc, ns string, charts labCharts, manifest versions.Manifest, peers []string) error {
 	comp, ok := manifest.Components["lnd"]
 	if !ok {
 		return errors.New("install lnd: component missing from manifest")
@@ -28,7 +27,7 @@ func (m *Manager) installLND(ctx context.Context, kc, ns, chartRoot string, mani
 	if err != nil {
 		return fmt.Errorf("install lnd: %w", err)
 	}
-	args := m.helmArgs(kc, ns, lndNode, filepath.Join(chartRoot, "charts", "lnd"),
+	args := m.partArgs(kc, ns, lndNode, charts, "lnd",
 		"--set-string", "image.repository="+comp.Repository,
 		"--set-string", "image.tag="+comp.Tag,
 		"--set-string", "image.digest="+comp.Digest,

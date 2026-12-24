@@ -208,7 +208,7 @@ func (o OutsidePart) validate() error {
 
 // WHY: the name is also the scorecard target, and results of a user's part must never land on "baseline".
 func isReservedPartName(name string) bool {
-	return name == "baseline" || name == clnAliceNode || name == clnBobNode || slices.ContainsFunc(partSpecs(), func(p Part) bool { return p.Name == name })
+	return name == "baseline" || name == labDNS || name == clnAliceNode || name == clnBobNode || slices.ContainsFunc(partSpecs(), func(p Part) bool { return p.Name == name })
 }
 
 func defaultPartName(raw string) string {

@@ -18,6 +18,7 @@ const readInvoiceMacaroon = "cat /root/.lnd/data/chain/bitcoin/regtest/invoice.m
 
 func TestManager_DeployZaps(t *testing.T) {
 	manifest := versions.Manifest{Components: map[string]versions.Component{
+		"coredns":  {Repository: "coredns/coredns", Tag: "1"},
 		"bitcoind": {Repository: "bitcoin/bitcoin", Tag: "28.1"},
 		"cln":      {Repository: "elementsproject/lightningd", Tag: "v24.11.1"},
 		"lnd":      {Repository: "lightninglabs/lnd", Tag: "v0.18.5-beta"},

@@ -465,6 +465,9 @@ func (r *runnerStub) Run(ctx context.Context, name string, args ...string) ([]by
 }
 
 func (r *runnerStub) RunInput(ctx context.Context, stdin []byte, name string, args ...string) ([]byte, error) {
+	if out, ok := networkReply(name, args); ok {
+		return out, nil
+	}
 	key := name + " " + strings.Join(args, " ")
 	r.RunCalledWith = append(r.RunCalledWith, key)
 	if len(stdin) > 0 {

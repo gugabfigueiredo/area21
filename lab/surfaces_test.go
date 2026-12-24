@@ -51,7 +51,7 @@ func TestManager_Surfaces(t *testing.T) {
 		expectedError    string
 	}{
 		{
-			name: "every shipped Bitcoin and Lightning part - should describe each port", running: []string{bitcoind, alice, bob, lnd, zap, walletJSON("ws://strfry:7777")},
+			name: "every shipped Bitcoin and Lightning part - should describe each port", running: []string{bitcoind, alice, bob, lnd, zap, walletJSON("ws://strfry.example.com:7777")},
 			pods: []string{podJSON("bitcoind", 0), podJSON("cln-alice", 0), podJSON("cln-bob", 0), podJSON("lnd", 0), podJSON("zap", 0), podJSON("alby-hub", 0)},
 			reports: []scan.Report{
 				open(plain(8080, scan.LoginAsked)),

@@ -266,6 +266,9 @@ func surfaceViews(deployments []k8sDeployment, pods []surfacePod) []surfaceView 
 				view.facts = knownPorts(part, pod)
 			}
 		}
+		if pod.part() == labDNS {
+			view.facts = map[int]portFacts{53: {what: "names of the lab (DNS)", encrypted: "no", login: "no, by design", openedBy: byLab}}
+		}
 		for port, facts := range view.facts {
 			if facts.question != nil {
 				view.target.Questions[port] = *facts.question

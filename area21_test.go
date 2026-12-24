@@ -115,7 +115,9 @@ func TestStartWithDeps_Parts(t *testing.T) {
 	for _, tc := range tt {
 		t.Run(tc.name, func(t *testing.T) {
 			tc.opts.Kubeconfig, tc.opts.RunID = "/tmp/area21-test-kc.yaml", "test01"
-			env, _, err := startWithDeps(context.Background(), tc.opts, startDeps{runner: &runnerStub{}})
+			env, _, err := startWithDeps(context.Background(), tc.opts, startDeps{runner: &runnerStub{outputs: map[string][]byte{
+				"kubectl --kubeconfig /tmp/area21-test-kc.yaml -n a21-test01 get deployments,services -l app.kubernetes.io/name=lab-dns -o json": []byte(`{"items":[{"kind":"Deployment","status":{"readyReplicas":1}},{"kind":"Service","spec":{"clusterIP":"10.43.0.53"}}]}`),
+			}}})
 			require.NoError(t, err)
 			defer env.Close()
 			assert.Equal(t, "khatru", env.Parts.String())

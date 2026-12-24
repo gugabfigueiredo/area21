@@ -38,6 +38,12 @@ spec:
         fsGroup: 1000
       {{- end }}
       enableServiceLinks: false
+      {{- if .Values.dns.server }}
+      dnsPolicy: None
+      dnsConfig:
+        nameservers: [{{ .Values.dns.server | quote }}]
+        searches: [{{ .Values.dns.domain | quote }}]
+      {{- end }}
       containers:
         - name: relay
           image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}{{ if .Values.image.digest }}@{{ .Values.image.digest }}{{ end }}"

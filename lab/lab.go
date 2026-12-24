@@ -124,6 +124,7 @@ type Env struct {
 
 	forwarder *PortForwarder
 	link      *localLink
+	network   podInstance
 }
 
 // Close ends the local port-forwards and the connection to a program on this machine.
@@ -248,6 +249,7 @@ func (m *Manager) Up(ctx context.Context, opts UpOptions) (Env, error) {
 		CreatedAt:   m.opts.Now(),
 		Persistent:  opts.Persistent,
 		link:        opts.link,
+		network:     d.network,
 	}
 	if opts.Parts.Has(RoleRelay) {
 		env.Endpoints.NostrRelayIngress = relayIngress(opts.Parts.Filling(RoleRelay), runID)

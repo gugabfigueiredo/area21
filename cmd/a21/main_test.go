@@ -422,6 +422,9 @@ func (r *labRunnerStub) Run(ctx context.Context, name string, args ...string) ([
 }
 
 func (r *labRunnerStub) RunInput(ctx context.Context, stdin []byte, name string, args ...string) ([]byte, error) {
+	if out, ok := networkReply(name, args); ok {
+		return out, nil
+	}
 	key := name + " " + strings.Join(args, " ")
 	r.RunCalledWith = append(r.RunCalledWith, key)
 	return r.outputs[key], nil
@@ -626,6 +629,11 @@ func TestRunVerify_MisleadingFlags(t *testing.T) {
 			expectedError: errors.New("usage: --override bitcoind has no effect: profile nostr deploys only strfry"),
 		},
 		{
+			name:          "override of the name server - should say it is no part",
+			args:          []string{"--override", "coredns=99.9"},
+			expectedError: errors.New("usage: --override coredns: the name server is equipment of the lab, not a part that verify judges; `a21 up` and `a21 add` take it"),
+		},
+		{
 			name:          "wallet for a profile without one - should refuse",
 			args:          []string{"--wallet", "alby-hub"},
 			expectedError: errors.New("usage: --wallet has no effect: profile nostr deploys no wallet service"),
@@ -686,7 +694,7 @@ func TestRunUp_Parts(t *testing.T) {
 	err := run(context.Background(), []string{"up", "--kubeconfig", kc, "--run-id", "demo1", "--parts", "KHATRU"}, &stdout, io.Discard, deps{labRun: runner})
 	require.NoError(t, err)
 	assert.Equal(t, "namespace=a21-demo1 run_id=demo1 parts=khatru persistent=false\n"+
-		"relay=ws://khatru:7777\nrelay_ingress=ws://khatru.demo1.localhost:21080\n"+
+		"relay=ws://khatru.example.com:7777\nrelay_ingress=ws://khatru.demo1.localhost:21080\n"+
 		"port_forward_relay=kubectl --kubeconfig "+kc+" -n a21-demo1 port-forward svc/khatru :7777\n", stdout.String())
 	assert.Contains(t, strings.Join(runner.RunCalledWith, "\n"), "variant=khatru")
 }
@@ -793,7 +801,7 @@ func TestRunVerify_LocalRelay(t *testing.T) {
 		},
 		{
 			name:          "connection to the lab is lost during the checks - should not judge the relay",
-			expectedError: "the lab itself failed: the connection between the lab and local-relay was lost during 2 checks", expectedStderr: "a21: not judged and not published: nostr-relay nip11-info failed while the lab had lost its connection to local-relay: ",
+			expectedError: "the lab itself failed: the connection between the lab and local-relay was lost during 2 checks", expectedStderr: "a21: not judged and not published: nostr-relay nip11-info ran while the lab had lost the connection between the lab and local-relay: ",
 		},
 	}
 	for _, tc := range tt {
@@ -1091,7 +1099,10 @@ type failingHelmStub struct {
 	err    error
 }
 
-func (r *failingHelmStub) Run(_ context.Context, name string, _ ...string) ([]byte, error) {
+func (r *failingHelmStub) Run(_ context.Context, name string, args ...string) ([]byte, error) {
+	if out, ok := networkReply(name, args); ok {
+		return out, nil
+	}
 	if name == "helm" {
 		r.onHelm()
 		return nil, r.err
@@ -1108,6 +1119,9 @@ const oneNode = `[{"name":"n0","role":"server","runtimeLabels":{"k3d.cluster":"a
 type outsideRelayStub struct{ lab.Runner }
 
 func (outsideRelayStub) Run(_ context.Context, name string, args ...string) ([]byte, error) {
+	if out, ok := networkReply(name, args); ok {
+		return out, nil
+	}
 	call := name + " " + strings.Join(args, " ")
 	switch {
 	case name == "helm":
@@ -1147,6 +1161,9 @@ func (r *localRelayStub) relay() []byte {
 }
 
 func (r *localRelayStub) Run(ctx context.Context, name string, args ...string) ([]byte, error) {
+	if out, ok := networkReply(name, args); ok {
+		return out, nil
+	}
 	call := name + " " + strings.Join(args, " ")
 	switch {
 	case name == "helm":
@@ -1246,7 +1263,7 @@ func TestRunAddRemove(t *testing.T) {
 	}{
 		{
 			name: "relay by run id - should print how to reach it", args: []string{"add", "--kubeconfig", kc, "demo", "khatru"},
-			expectedOutput: "namespace=a21-demo run_id=demo added=khatru\nrelay=ws://khatru:7777\nrelay_ingress=ws://khatru.demo.localhost:21080\n" +
+			expectedOutput: "namespace=a21-demo run_id=demo added=khatru\nrelay=ws://khatru.example.com:7777\nrelay_ingress=ws://khatru.demo.localhost:21080\n" +
 				"port_forward_relay=kubectl --kubeconfig " + kc + " -n a21-demo port-forward svc/khatru :7777\n",
 		},
 		{name: "no part named - should explain the form", args: []string{"add", "demo"}, expectedError: usagePart},
@@ -1254,7 +1271,7 @@ func TestRunAddRemove(t *testing.T) {
 		{name: "unknown flag after the part - should refuse", args: []string{"add", "demo", "khatru", "--nope"}, expectedError: "flag provided but not defined: -nope", expectedUsage: true},
 		{
 			name: "flags around the part - should read them all", args: []string{"add", "--kubeconfig", kc, "demo", "khatru", "--name", "mine"}, running: []string{deployment("khatru", "khatru")},
-			expectedOutput: "namespace=a21-demo run_id=demo added=mine\nrelay=ws://mine:7777\nrelay_ingress=ws://mine.demo.localhost:21080\n" +
+			expectedOutput: "namespace=a21-demo run_id=demo added=mine\nrelay=ws://mine.example.com:7777\nrelay_ingress=ws://mine.demo.localhost:21080\n" +
 				"port_forward_relay=kubectl --kubeconfig " + kc + " -n a21-demo port-forward svc/mine :7777\n",
 		},
 		{
@@ -1264,8 +1281,8 @@ func TestRunAddRemove(t *testing.T) {
 		{name: "unknown override - should refuse", args: []string{"add", "--override", "nope=1", "demo", "khatru"}, expectedError: "unknown component: nope"},
 		{name: "relay nobody uses - should only confirm", args: []string{"rm", "--kubeconfig", kc, "a21-demo", "strfry"}, running: []string{deployment("strfry", "strfry")}, expectedOutput: "removed strfry from a21-demo\n"},
 		{
-			name: "relay a wallet uses - should say how to take over its address", args: []string{"rm", "--kubeconfig", kc, "demo", "strfry"}, running: []string{deployment("strfry", "strfry"), strings.Replace(deployment("alby-hub", ""), `}}}}}`, `}},"spec":{"containers":[{"env":[{"name":"RELAY","value":"ws://strfry:7777"}]}]}}}}`, 1)},
-			expectedOutput: "removed strfry from a21-demo\n", expectedStderr: "a21: alby-hub is set to use ws://strfry:7777; a relay you add with --name strfry takes over that address and starts empty\n",
+			name: "relay a wallet uses - should say how to take over its address", args: []string{"rm", "--kubeconfig", kc, "demo", "strfry"}, running: []string{deployment("strfry", "strfry"), strings.Replace(deployment("alby-hub", ""), `}}}}}`, `}},"spec":{"containers":[{"env":[{"name":"RELAY","value":"ws://strfry.example.com:7777"}]}]}}}}`, 1)},
+			expectedOutput: "removed strfry from a21-demo\n", expectedStderr: "a21: alby-hub is set to use ws://strfry.example.com:7777; a relay you add with --name strfry takes over that address and starts empty\n",
 		},
 		{
 			name: "chain under nodes - should say it cannot be replaced", args: []string{"rm", "--kubeconfig", kc, "demo", "bitcoind"}, running: []string{deployment("bitcoind", ""), deployment("cln-bob", ""), deployment("lnd", "")},
@@ -1384,6 +1401,9 @@ type addedRelayStub struct {
 }
 
 func (r *addedRelayStub) Run(ctx context.Context, name string, args ...string) ([]byte, error) {
+	if out, ok := networkReply(name, args); ok {
+		return out, nil
+	}
 	switch call := strings.Join(args, " "); {
 	case name == "helm" && args[0] == "uninstall":
 		r.uninstalls.Add(1)
@@ -1420,4 +1440,17 @@ func TestPrintParts_Lightning(t *testing.T) {
 		"port_forward_lnd=kubectl --kubeconfig kc -n a21-demo port-forward svc/lnd :10009 :8080",
 		"",
 	}, "\n"), stdout.String())
+}
+
+func networkReply(name string, args []string) ([]byte, bool) {
+	call := strings.Join(args, " ")
+	switch {
+	case name == "helm" && strings.HasPrefix(call, "upgrade --install lab-dns "):
+		return nil, true
+	case name == "kubectl" && strings.Contains(call, "get deployments,services -l app.kubernetes.io/name=lab-dns "):
+		return []byte(`{"items":[{"kind":"Deployment","status":{"readyReplicas":1}},{"kind":"Service","spec":{"clusterIP":"10.43.0.53"}}]}`), true
+	case name == "kubectl" && strings.Contains(call, "get pods ") && strings.Contains(call, "name=lab-dns "):
+		return []byte(`{"items":[{"metadata":{"name":"lab-dns-1"}}]}`), true
+	}
+	return nil, false
 }

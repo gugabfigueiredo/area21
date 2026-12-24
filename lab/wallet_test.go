@@ -22,6 +22,7 @@ const bakeWalletMacaroon = "lncli --network=regtest bakemacaroon info:read offch
 
 func TestManager_DeployWallet(t *testing.T) {
 	manifest := versions.Manifest{Components: map[string]versions.Component{
+		"coredns":  {Repository: "coredns/coredns", Tag: "1"},
 		"bitcoind": {Repository: "bitcoin/bitcoin", Tag: "28.1"},
 		"cln":      {Repository: "elementsproject/lightningd", Tag: "v24.11.1"},
 		"lnd":      {Repository: "lightninglabs/lnd", Tag: "v0.18.5-beta"},
@@ -186,7 +187,6 @@ func TestAlbyHubChart(t *testing.T) {
 		file  string
 		lines []string
 	}{
-		{name: "traffic out of the pod - should be limited to the lab and DNS", file: "networkpolicy.yaml", lines: []string{"policyTypes: [Egress]", "k8s-app: kube-dns"}},
 		{name: "reporting to Alby - should be off", file: "deployment.yaml", lines: []string{"- name: SEND_EVENTS_TO_ALBY\n              value: \"false\"", "- name: AUTO_LINK_ALBY_ACCOUNT\n              value: \"false\""}},
 		{name: "container restart - should unlock the wallet again", file: "deployment.yaml", lines: []string{"- name: AUTO_UNLOCK_PASSWORD\n              valueFrom:\n                secretKeyRef:\n                  name: {{ .Values.secretName }}\n                  key: password"}},
 	}

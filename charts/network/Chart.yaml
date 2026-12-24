@@ -1,0 +1,5 @@
+apiVersion: v2
+name: network
+description: Name server and way out of an area21 lab
+type: application
+version: 0.1.0

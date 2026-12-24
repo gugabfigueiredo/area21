@@ -32,13 +32,13 @@ var walletDeployers = map[WalletVariant]walletDeployer{
 type walletDeployer func(ctx context.Context, m *Manager, t walletTarget) ([]string, error)
 
 type walletTarget struct {
-	kc        string
-	ns        string
-	chartRoot string
-	manifest  versions.Manifest
-	lndCert   string
-	relays    []string
-	grants    []walletGrant
+	kc       string
+	ns       string
+	charts   labCharts
+	manifest versions.Manifest
+	lndCert  string
+	relays   []string
+	grants   []walletGrant
 }
 
 type walletGrant struct {

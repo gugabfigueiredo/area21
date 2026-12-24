@@ -5,7 +5,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"path/filepath"
 
 	"fiatjaf.com/nostr"
 	"github.com/gugabfigueiredo/area21/versions"
@@ -20,8 +19,8 @@ const (
 	lndInvoiceMacaroonPath = "/root/.lnd/data/chain/bitcoin/regtest/invoice.macaroon"
 )
 
-// RelayURL is the address of the relay called name for services inside the namespace.
-func RelayURL(name string) string { return fmt.Sprintf("ws://%s:%d", name, relayPort) }
+// RelayURL is the address of the relay called name for the other parts of its lab.
+func RelayURL(name string) string { return fmt.Sprintf("ws://%s.%s:%d", name, Domain, relayPort) }
 
 func (m *Manager) createZapSecret(ctx context.Context, kc, ns string, creds *Credentials) error {
 	macaroon, err := m.lndFile(ctx, kc, ns, lndInvoiceMacaroonPath)
@@ -40,12 +39,12 @@ func (m *Manager) createZapSecret(ctx context.Context, kc, ns string, creds *Cre
 	return nil
 }
 
-func (m *Manager) installZap(ctx context.Context, kc, ns, chartRoot string, manifest versions.Manifest) error {
+func (m *Manager) installZap(ctx context.Context, kc, ns string, charts labCharts, manifest versions.Manifest) error {
 	comp, ok := manifest.Components[zapNode]
 	if !ok {
 		return errors.New("install zap: component missing from manifest")
 	}
-	args := m.helmArgs(kc, ns, zapNode, filepath.Join(chartRoot, "charts", "zap"),
+	args := m.partArgs(kc, ns, zapNode, charts, "zap",
 		"--set-string", "image.repository="+comp.Repository,
 		"--set-string", "image.tag="+comp.Tag,
 		"--set-string", "image.digest="+comp.Digest,

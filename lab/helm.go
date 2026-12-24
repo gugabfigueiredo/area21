@@ -33,16 +33,17 @@ func (e *DeployError) Error() string { return e.Err.Error() }
 func (e *DeployError) Unwrap() error { return e.Err }
 
 type deployment struct {
-	kc        string
-	ns        string
-	runID     string
-	chartRoot string
-	opts      UpOptions
-	running   map[Role]bool
-	deployed  map[Role]bool
-	relays    []string
-	bitcoind  podInstance
-	creds     Credentials
+	kc       string
+	ns       string
+	runID    string
+	charts   labCharts
+	opts     UpOptions
+	running  map[Role]bool
+	deployed map[Role]bool
+	relays   []string
+	bitcoind podInstance
+	network  podInstance
+	creds    Credentials
 }
 
 func (m *Manager) deployParts(ctx context.Context, d *deployment) error {
@@ -58,14 +59,20 @@ func (m *Manager) deployParts(ctx context.Context, d *deployment) error {
 	}
 	defer cleanupCharts()
 
-	d.chartRoot = chartRoot
+	d.charts.root = chartRoot
+	if d.charts.dns == "" {
+		if d.charts.dns, err = m.installNetwork(ctx, d.kc, d.ns, chartRoot, d.opts.Manifest); err != nil {
+			return err
+		}
+	}
+	d.network = m.runningInstance(ctx, d.kc, d.ns, labDNS)
 	d.deployed = maps.Clone(d.running)
 	if d.deployed == nil {
 		d.deployed = map[Role]bool{}
 	}
 	for _, part := range d.opts.Parts {
 		if component, err := m.deployPart(ctx, d, part); err != nil {
-			return m.deployFailure(ctx, d.kc, d.ns, d.bitcoind, component, err)
+			return m.deployFailure(ctx, d, component, err)
 		}
 		d.deployed[part.Role] = true
 	}
@@ -75,7 +82,7 @@ func (m *Manager) deployParts(ctx context.Context, d *deployment) error {
 func (m *Manager) deployPart(ctx context.Context, d *deployment, part Part) (string, error) {
 	switch part.Role {
 	case RoleChain:
-		if err := m.installBitcoind(ctx, d.kc, d.ns, d.chartRoot, d.opts.Manifest); err != nil {
+		if err := m.installBitcoind(ctx, d.kc, d.ns, d.charts, d.opts.Manifest); err != nil {
 			return part.Name, err
 		}
 		if err := m.bootstrapBitcoind(ctx, d.kc, d.ns); err != nil {
@@ -89,26 +96,26 @@ func (m *Manager) deployPart(ctx context.Context, d *deployment, part Part) (str
 	case RoleCLN:
 		return part.Name, m.deployCLN(ctx, d)
 	case RoleLND:
-		if err := m.installLND(ctx, d.kc, d.ns, d.chartRoot, d.opts.Manifest, d.bitcoinNodes()); err != nil {
+		if err := m.installLND(ctx, d.kc, d.ns, d.charts, d.opts.Manifest, d.bitcoinNodes()); err != nil {
 			return part.Name, err
 		}
 		return part.Name, m.bootstrapLND(ctx, d.kc, d.ns, &d.creds)
 	case RoleRelay:
-		return part.Name, m.installRelay(ctx, d.kc, d.ns, d.runID, d.chartRoot, part.Name, d.opts)
+		return part.Name, m.installRelay(ctx, d.kc, d.ns, d.runID, d.charts, part.Name, d.opts)
 	case RoleZap:
 		if err := m.createZapSecret(ctx, d.kc, d.ns, &d.creds); err != nil {
 			return lndNode, err
 		}
-		return part.Name, m.installZap(ctx, d.kc, d.ns, d.chartRoot, d.opts.Manifest)
+		return part.Name, m.installZap(ctx, d.kc, d.ns, d.charts, d.opts.Manifest)
 	case RoleWallet:
-		t := walletTarget{kc: d.kc, ns: d.ns, chartRoot: d.chartRoot, manifest: d.opts.Manifest, relays: relayURLs(d.relays)}
+		t := walletTarget{kc: d.kc, ns: d.ns, charts: d.charts, manifest: d.opts.Manifest, relays: relayURLs(d.relays)}
 		return string(d.opts.Wallet), m.deployWallet(ctx, d.opts.Wallet, t, &d.creds)
 	}
 	return part.Name, fmt.Errorf("nothing deploys the %s role", part.Role)
 }
 
 func (m *Manager) deployCLN(ctx context.Context, d *deployment) error {
-	if err := m.installCLNPair(ctx, d.kc, d.ns, d.chartRoot, d.opts.Manifest, d.bitcoinNodes()); err != nil {
+	if err := m.installCLNPair(ctx, d.kc, d.ns, d.charts, d.opts.Manifest, d.bitcoinNodes()); err != nil {
 		return err
 	}
 	nodes, err := m.bootstrapCLN(ctx, d.kc, d.ns)
@@ -129,7 +136,8 @@ func (m *Manager) deployCLN(ctx context.Context, d *deployment) error {
 }
 
 // WHY: a dead cluster or bitcoind surfaces as whatever step came next, so both are probed before a component is blamed.
-func (m *Manager) deployFailure(ctx context.Context, kc, ns string, bitcoind podInstance, component string, err error) error {
+func (m *Manager) deployFailure(ctx context.Context, d *deployment, component string, err error) error {
+	kc, ns, bitcoind := d.kc, d.ns, d.bitcoind
 	if ctx.Err() != nil {
 		return &DeployError{Component: component, Err: err}
 	}
@@ -141,6 +149,9 @@ func (m *Manager) deployFailure(ctx context.Context, kc, ns string, bitcoind pod
 	}
 	if errors.Is(err, ErrLabFault) {
 		return err
+	}
+	if m.networkLost(ctx, kc, ns, d.network) {
+		return fmt.Errorf("%w: its name server %s stopped or restarted while %s started: %w", ErrLabFault, labDNS, component, err)
 	}
 	isWallet := slices.Contains(WalletVariants(), WalletVariant(component))
 	if component == "cln" || component == lndNode || isWallet {
@@ -198,7 +209,7 @@ func answers(ctx context.Context, probe func(context.Context) error) bool {
 	return probe(ctx) == nil
 }
 
-func (m *Manager) installCLNPair(ctx context.Context, kc, ns, chartRoot string, manifest versions.Manifest, peers []string) error {
+func (m *Manager) installCLNPair(ctx context.Context, kc, ns string, charts labCharts, manifest versions.Manifest, peers []string) error {
 	var (
 		wg       sync.WaitGroup
 		aliceErr error
@@ -207,22 +218,22 @@ func (m *Manager) installCLNPair(ctx context.Context, kc, ns, chartRoot string, 
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		aliceErr = m.installCLN(ctx, kc, ns, chartRoot, clnAliceNode, "alice", manifest, slices.Concat(peers, []string{clnBobNode}))
+		aliceErr = m.installCLN(ctx, kc, ns, charts, clnAliceNode, "alice", manifest, slices.Concat(peers, []string{clnBobNode}))
 	}()
 	go func() {
 		defer wg.Done()
-		bobErr = m.installCLN(ctx, kc, ns, chartRoot, clnBobNode, "bob", manifest, slices.Concat(peers, []string{clnAliceNode}))
+		bobErr = m.installCLN(ctx, kc, ns, charts, clnBobNode, "bob", manifest, slices.Concat(peers, []string{clnAliceNode}))
 	}()
 	wg.Wait()
 	return errors.Join(aliceErr, bobErr)
 }
 
-func (m *Manager) installBitcoind(ctx context.Context, kc, ns, chartRoot string, manifest versions.Manifest) error {
+func (m *Manager) installBitcoind(ctx context.Context, kc, ns string, charts labCharts, manifest versions.Manifest) error {
 	comp, ok := manifest.Components["bitcoind"]
 	if !ok {
 		return fmt.Errorf("install bitcoind: component missing from manifest")
 	}
-	args := m.helmArgs(kc, ns, "bitcoind", filepath.Join(chartRoot, "charts", "bitcoind"),
+	args := m.partArgs(kc, ns, "bitcoind", charts, "bitcoind",
 		"--set-string", "image.repository="+comp.Repository,
 		"--set-string", "image.tag="+comp.Tag,
 		"--set-string", "image.digest="+comp.Digest,
@@ -233,7 +244,7 @@ func (m *Manager) installBitcoind(ctx context.Context, kc, ns, chartRoot string,
 	return nil
 }
 
-func (m *Manager) installCLN(ctx context.Context, kc, ns, chartRoot, nodeName, alias string, manifest versions.Manifest, peers []string) error {
+func (m *Manager) installCLN(ctx context.Context, kc, ns string, charts labCharts, nodeName, alias string, manifest versions.Manifest, peers []string) error {
 	clnComp, ok := manifest.Components["cln"]
 	if !ok {
 		return fmt.Errorf("install %s: cln component missing from manifest", nodeName)
@@ -242,7 +253,7 @@ func (m *Manager) installCLN(ctx context.Context, kc, ns, chartRoot, nodeName, a
 	if err != nil {
 		return fmt.Errorf("install %s: %w", nodeName, err)
 	}
-	args := m.helmArgs(kc, ns, nodeName, filepath.Join(chartRoot, "charts", "cln"),
+	args := m.partArgs(kc, ns, nodeName, charts, "cln",
 		"--set-string", "nodeName="+nodeName,
 		"--set-string", "alias="+alias,
 		"--set-string", "image.repository="+clnComp.Repository,
@@ -274,7 +285,7 @@ func (d *deployment) bitcoinNodes() []string {
 	return nodes
 }
 
-func (m *Manager) installRelay(ctx context.Context, kc, ns, runID, chartRoot, name string, opts UpOptions) error {
+func (m *Manager) installRelay(ctx context.Context, kc, ns, runID string, charts labCharts, name string, opts UpOptions) error {
 	compKey := string(opts.Relay)
 	comp, ok := opts.Manifest.Components[compKey]
 	if !ok {
@@ -284,7 +295,7 @@ func (m *Manager) installRelay(ctx context.Context, kc, ns, runID, chartRoot, na
 	if local != nil {
 		comp = local.bridge
 	}
-	args := m.helmArgs(kc, ns, name, filepath.Join(chartRoot, "charts", "nostr-relay"),
+	args := m.partArgs(kc, ns, name, charts, "nostr-relay",
 		"--set-string", "name="+name,
 		"--set-string", "variant="+string(opts.Relay),
 		"--set-string", "runID="+runID,

@@ -166,6 +166,7 @@ var lightningReplies = map[string]string{
 func TestManager_DeployLightning(t *testing.T) {
 	runner := &execRunnerStub{replies: lightningReplies}
 	manifest := versions.Manifest{Components: map[string]versions.Component{
+		"coredns":  {Repository: "coredns/coredns", Tag: "1"},
 		"bitcoind": {Repository: "bitcoin/bitcoin", Tag: "28.1"},
 		"cln":      {Repository: "elementsproject/lightningd", Tag: "v24.11.1"},
 		"lnd":      {Repository: "lightninglabs/lnd", Tag: "v0.18.5-beta"},
@@ -226,7 +227,7 @@ func TestManager_LNDFailure(t *testing.T) {
 	for _, tc := range tt {
 		t.Run(tc.name, func(t *testing.T) {
 			runner := &execRunnerStub{failOn: tc.failOn, replies: map[string]string{bitcoind: "119", "lightning-cli --network=regtest getinfo": `{"id":"03cln"}`}}
-			err := NewManager(runner, Options{}).deployFailure(context.Background(), "/tmp/kc.yaml", "a21-demo", podInstance{}, "lnd", tc.cause)
+			err := NewManager(runner, Options{}).deployFailure(context.Background(), &deployment{kc: "/tmp/kc.yaml", ns: "a21-demo"}, "lnd", tc.cause)
 			require.EqualError(t, err, tc.expectedError.Error())
 			var output *DeployError
 			require.ErrorAs(t, err, &output)
@@ -237,7 +238,7 @@ func TestManager_LNDFailure(t *testing.T) {
 
 func TestManager_LNDFailure_ClusterDown(t *testing.T) {
 	cause := &DeployError{Component: "cln<->lnd", Err: errors.New("open channel lnd->cln-alice: refused")}
-	err := NewManager(&probeRunnerStub{failOn: "namespace"}, Options{}).deployFailure(context.Background(), "/tmp/kc.yaml", "a21-demo", podInstance{}, "lnd", cause)
+	err := NewManager(&probeRunnerStub{failOn: "namespace"}, Options{}).deployFailure(context.Background(), &deployment{kc: "/tmp/kc.yaml", ns: "a21-demo"}, "lnd", cause)
 	require.EqualError(t, err, "the lab itself failed: the cluster does not answer: open channel lnd->cln-alice: refused")
 	var output *DeployError
 	assert.False(t, errors.As(err, &output))
@@ -270,6 +271,9 @@ func (r *execRunnerStub) RunInput(_ context.Context, stdin []byte, _ string, _ .
 }
 
 func (r *execRunnerStub) Run(_ context.Context, name string, args ...string) ([]byte, error) {
+	if out, ok := networkReply(name, args); ok {
+		return out, nil
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if name == "helm" {

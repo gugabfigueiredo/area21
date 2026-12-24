@@ -1,18 +1,30 @@
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: alby-hub-lab-only
+  name: lab-only
   labels:
-    app.kubernetes.io/name: alby-hub
+    app.kubernetes.io/name: {{ .Values.name }}
     app.kubernetes.io/managed-by: area21
 spec:
-  podSelector:
-    matchLabels:
-      app.kubernetes.io/name: alby-hub
+  podSelector: {}
   policyTypes: [Egress]
   egress:
     - to:
         - podSelector: {}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ .Values.name }}
+  labels:
+    app.kubernetes.io/name: {{ .Values.name }}
+    app.kubernetes.io/managed-by: area21
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: {{ .Values.name }}
+  policyTypes: [Egress]
+  egress:
     - to:
         - namespaceSelector:
             matchLabels:

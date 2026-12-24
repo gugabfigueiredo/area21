@@ -22,3 +22,7 @@ outside: {}
 ingress:
   enabled: true
   hostSuffix: localhost
+
+dns:
+  server: ""
+  domain: example.com

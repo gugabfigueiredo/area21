@@ -380,15 +380,17 @@ func TestManager_InstallRelay_Outside(t *testing.T) {
 	opts := UpOptions{
 		Relay: "my-relay", ChartsFS: fstest.MapFS{},
 		Parts:    Parts{{Name: "my-relay", Role: RoleRelay, Outside: &part}},
-		Manifest: versions.Manifest{Components: map[string]versions.Component{"my-relay": {Repository: "a21-part/my-relay", Tag: "0123456789abcdef"}}},
+		Manifest: versions.Manifest{Components: map[string]versions.Component{"coredns": {Repository: "coredns/coredns", Tag: "1"}, "my-relay": {Repository: "a21-part/my-relay", Tag: "0123456789abcdef"}}},
 	}
-	runner := &scriptedRunner{}
+	runner := &scriptedRunner{replies: map[string][]scriptedReply{strings.Replace(nameServerCall, " kc ", " /tmp/kc.yaml ", 1): {{out: readyNetwork}}}}
 	_, err := deployAll(NewManager(runner, Options{}), context.Background(), "/tmp/kc.yaml", "a21-demo", "demo", opts)
 	require.NoError(t, err)
-	require.Len(t, runner.calls, 1)
-	assert.Contains(t, runner.calls[0], "variant=my-relay")
-	assert.Contains(t, runner.calls[0], "image.repository=a21-part/my-relay --set-string image.tag=0123456789abcdef")
-	assert.Contains(t, runner.calls[0], `--set-string image.pullPolicy=Never --set-json outside={"args":null,"data":"","env":{"A":"x,y={\"z\"}"},"health":"","metrics":"","name":"my-relay","port":9}`)
+	assert.Contains(t, runner.calls[0], "helm upgrade --install lab-dns ", "network of the lab - should be there before any part")
+	call := runner.calls[len(runner.calls)-1]
+	assert.Contains(t, call, "--set-string dns.server=10.43.0.53 --set-string dns.domain=example.com")
+	assert.Contains(t, call, "variant=my-relay")
+	assert.Contains(t, call, "image.repository=a21-part/my-relay --set-string image.tag=0123456789abcdef")
+	assert.Contains(t, call, `--set-string image.pullPolicy=Never --set-json outside={"args":null,"data":"","env":{"A":"x,y={\"z\"}"},"health":"","metrics":"","name":"my-relay","port":9}`)
 }
 
 func TestManager_InstallRelay_NeverAnswers(t *testing.T) {
@@ -416,7 +418,7 @@ func TestManager_InstallRelay_NeverAnswers(t *testing.T) {
 				Relay: "my-relay", Parts: Parts{{Name: "my-relay", Role: RoleRelay, Outside: tc.part}},
 				Manifest: versions.Manifest{Components: map[string]versions.Component{"my-relay": {Repository: "r", Tag: "1"}}},
 			}
-			err := NewManager(runner, Options{Now: func() time.Time { return now }}).installRelay(context.Background(), "/tmp/kc.yaml", "a21-demo", "demo", "/charts", string(opts.Relay), opts)
+			err := NewManager(runner, Options{Now: func() time.Time { return now }}).installRelay(context.Background(), "/tmp/kc.yaml", "a21-demo", "demo", labCharts{root: "/charts"}, string(opts.Relay), opts)
 			require.EqualError(t, err, tc.expectedError)
 		})
 	}
@@ -461,7 +463,7 @@ func TestNostrRelayChart_Outside(t *testing.T) {
 }
 
 func TestManager_DeployParts_EveryRole(t *testing.T) {
-	manifest := versions.Manifest{Components: map[string]versions.Component{}}
+	manifest := versions.Manifest{Components: map[string]versions.Component{"coredns": {Repository: "coredns/coredns", Tag: "1"}}}
 	for _, name := range PartNames() {
 		manifest.Components[name] = versions.Component{Repository: "me/" + name, Tag: "1"}
 	}

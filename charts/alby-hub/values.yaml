@@ -4,8 +4,12 @@ image:
   digest: ""
   pullPolicy: IfNotPresent
 
-lndAddress: lnd:10009
+lndAddress: lnd.example.com:10009
 network: regtest
-relay: ws://strfry:7777
+relay: ws://strfry.example.com:7777
 secretName: alby-hub-secrets
 port: 8080
+
+dns:
+  server: ""
+  domain: example.com

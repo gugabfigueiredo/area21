@@ -23,6 +23,12 @@ spec:
         kubectl.kubernetes.io/default-container: lightningd
     spec:
       enableServiceLinks: false
+      {{- if .Values.dns.server }}
+      dnsPolicy: None
+      dnsConfig:
+        nameservers: [{{ .Values.dns.server | quote }}]
+        searches: [{{ .Values.dns.domain | quote }}]
+      {{- end }}
       securityContext:
         fsGroup: 101
       containers:

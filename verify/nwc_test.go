@@ -67,7 +67,7 @@ func TestCheckNWC(t *testing.T) {
 		{name: "relay refuses the request - should fail", world: &nwcWorld{relayRefuses: true}, expectedError: "payer: get_info: relay refused the request: blocked"},
 		{name: "relay never confirms the request - should not count silence as a refusal", world: &nwcWorld{relayDrops: true}, expectedError: "payment from an unknown key: wait for the answer: "},
 		{name: "relay closes the subscription - should fail", world: &nwcWorld{relayCloses: true}, expectedError: "wallet info: subscribe: relay closed the subscription: auth-required"},
-		{name: "wallet uses another relay - should fail", world: &nwcWorld{relay: "wss://relay.example"}, expectedError: `payer connection: wallet uses relay "wss://relay.example", want "ws://khatru:7777"`},
+		{name: "wallet uses another relay - should fail", world: &nwcWorld{relay: "wss://relay.example"}, expectedError: `payer connection: wallet uses relay "wss://relay.example", want "ws://khatru.example.com:7777"`},
 		{name: "wallet is on mainnet - should fail", world: &nwcWorld{network: "mainnet"}, expectedError: `payer: wallet is on network "mainnet", want regtest`},
 		{name: "wallet offers payments to the reader - should fail", world: &nwcWorld{readerMethods: []string{"get_info", "pay_invoice"}}, expectedError: `reader: wallet offers ["get_info" "pay_invoice"], want pay_invoice offered: false`},
 		{name: "wallet offers no payments to the payer - should fail", world: &nwcWorld{payerMethods: []string{"get_info"}}, expectedError: `payer: wallet offers ["get_info"], want pay_invoice offered: true`},

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -42,7 +43,7 @@ func TestManager_Add_Refusals(t *testing.T) {
 	login := strings.Replace(deploymentJSON("a21-demo", "khatru", "khatru", "x:1"), `"env":[]`, `"env":[{"name":"A21_RELAY_REQUIRE_AUTH","value":"true"}]`, 1)
 	zap := deploymentJSON("a21-demo", "zap", "", "x:1")
 	hub := deploymentJSON("a21-demo", "alby-hub", "", "x:1")
-	hubOnStrfry := walletJSON("ws://khatru:7777,ws://strfry:7777")
+	hubOnStrfry := walletJSON("ws://khatru.example.com:7777,ws://strfry.example.com:7777")
 	nostrRS := deploymentJSON("a21-demo", "nostr-rs-relay", "nostr-rs-relay", "x:1")
 
 	tt := []struct {
@@ -63,6 +64,7 @@ func TestManager_Add_Refusals(t *testing.T) {
 		{name: "same part already there - should say so", running: []string{strfry}, part: "strfry", expectedError: "invalid parts: strfry is already in a21-demo; choose another name with --name, or remove it first if an interrupted command left it half set up"},
 		{name: "name taken by another relay - should say so", running: []string{strfry}, part: "khatru", as: "strfry", expectedError: "invalid parts: strfry is already in a21-demo; choose another name with --name, or remove it first if an interrupted command left it half set up"},
 		{name: "name of a part that is no relay - should refuse", part: "khatru", as: "lnd", expectedError: `invalid parts: name "lnd" is taken by area21`},
+		{name: "name of the lab's name server - should refuse", part: "khatru", as: "lab-dns", expectedError: `invalid parts: name "lab-dns" is taken by area21`},
 		{name: "name of half a pair - should refuse", part: "khatru", as: "cln-bob", expectedError: `invalid parts: name "cln-bob" is taken by area21`},
 		{name: "name that is no address - should refuse", part: "khatru", as: "My_Relay", expectedError: `invalid parts: name "My_Relay" must start with a letter and have only lowercase letters, digits and dashes, at most 40 in all`},
 		{name: "name that starts with a digit - should refuse", part: "khatru", as: "2nd", expectedError: `invalid parts: name "2nd" must start with a letter and have only lowercase letters, digits and dashes, at most 40 in all`},
@@ -104,7 +106,8 @@ func TestManager_Add_Refusals(t *testing.T) {
 func TestManager_Add(t *testing.T) {
 	useTempCache(t)
 	manifest := versions.Manifest{Components: map[string]versions.Component{
-		"strfry": {Repository: "strfry", Tag: "1"}, "cln": {Repository: "cln", Tag: "1"}, "bitcoind": {Repository: "bitcoin/bitcoin", Tag: "default"},
+		"coredns": {Repository: "coredns/coredns", Tag: "1"},
+		"strfry":  {Repository: "strfry", Tag: "1"}, "cln": {Repository: "cln", Tag: "1"}, "bitcoind": {Repository: "bitcoin/bitcoin", Tag: "default"},
 		"lnd": {Repository: "lnd", Tag: "1"}, "zap": {Repository: "zap", Tag: "1"}, "khatru": {Repository: "khatru", Tag: "1"},
 	}}
 	now := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
@@ -134,6 +137,8 @@ func TestManager_Add(t *testing.T) {
 		assert.Equal(t, RelayKhatru, output.Relay)
 		assert.Equal(t, "ws://khatru-2.demo.localhost:21080", output.Endpoints.NostrRelayIngress)
 		assert.Equal(t, []string{"uninstall khatru-2", "install khatru-2"}, runner.helm)
+		assert.Contains(t, runner.installArgs, "--set-string dns.server=10.43.0.53 --set-string dns.domain=example.com")
+		assert.False(t, runner.networkStarted, "lab with a name server - should not start another")
 		assert.Contains(t, runner.installArgs, "--set-string name=khatru-2 --set-string variant=khatru --set-string runID=demo --set-string image.repository=khatru")
 	})
 
@@ -276,7 +281,7 @@ func TestManager_Remove(t *testing.T) {
 	strfry := deploymentJSON("a21-demo", "strfry", "strfry", "x:1")
 	zap := deploymentJSON("a21-demo", "zap", "", "x:1")
 	khatru := deploymentJSON("a21-demo", "khatru", "khatru", "x:1")
-	hub := walletJSON("ws://strfry:7777,ws://strfry-2:7777")
+	hub := walletJSON("ws://strfry.example.com:7777,ws://strfry-2.example.com:7777")
 	uninstall := func(name string) string { return strings.Replace(uninstallRelay, "strfry", name, 1) }
 	local := deploymentJSON("a21-demo", "local-relay", "local-relay", "area21/bridge:0123")
 	foreign := strings.Replace(deploymentJSON("a21-demo", "zap", "", "x:1"), `"app.kubernetes.io/managed-by":"area21"`, `"app.kubernetes.io/managed-by":"someone"`, 1)
@@ -333,7 +338,7 @@ func TestManager_WalletGetsItsRelays(t *testing.T) {
 		return []string{"payer", "reader"}, nil
 	}
 	t.Cleanup(func() { delete(walletDeployers, "other") })
-	manifest := versions.Manifest{Components: map[string]versions.Component{}}
+	manifest := versions.Manifest{Components: map[string]versions.Component{"coredns": {Repository: "coredns/coredns", Tag: "1"}}}
 	for _, name := range PartNames() {
 		manifest.Components[name] = versions.Component{Repository: name, Tag: "1"}
 	}
@@ -352,15 +357,15 @@ func TestManager_WalletGetsItsRelays(t *testing.T) {
 
 	t.Run("one relay in the lab - should use it", func(t *testing.T) {
 		require.NoError(t, add(running()))
-		assert.Equal(t, []string{"ws://strfry:7777"}, output)
+		assert.Equal(t, []string{"ws://strfry.example.com:7777"}, output)
 	})
 	t.Run("its relay is stopped - should still use it", func(t *testing.T) {
 		require.NoError(t, add(strings.Replace(running(), strfryJSON, stoppedJSON(strfryJSON), 1)))
-		assert.Equal(t, []string{"ws://strfry:7777"}, output)
+		assert.Equal(t, []string{"ws://strfry.example.com:7777"}, output)
 	})
 	t.Run("relays named - should use those in that order", func(t *testing.T) {
 		require.NoError(t, add(running(khatru), "strfry", " khatru"))
-		assert.Equal(t, []string{"ws://strfry:7777", "ws://khatru:7777"}, output)
+		assert.Equal(t, []string{"ws://strfry.example.com:7777", "ws://khatru.example.com:7777"}, output)
 	})
 	t.Run("another wallet is there - should refuse", func(t *testing.T) {
 		require.EqualError(t, add(running(deploymentJSON("a21-demo", "alby-hub", "", "x:1"))), "invalid parts: alby-hub already fills the wallet role in a21-demo; remove it first")
@@ -370,13 +375,13 @@ func TestManager_WalletGetsItsRelays(t *testing.T) {
 		runner := &labRunner{execRunnerStub: execRunnerStub{replies: lightningReplies}}
 		_, err := NewManager(runner, Options{Kubeconfig: membersKC}).Up(context.Background(), UpOptions{RunID: "demo", Parts: mustParts("bitcoind", "cln", "lnd", "khatru", "other"), Manifest: manifest, ChartsFS: fstest.MapFS{}})
 		require.NoError(t, err)
-		assert.Equal(t, []string{"ws://khatru:7777"}, output)
+		assert.Equal(t, []string{"ws://khatru.example.com:7777"}, output)
 	})
 	t.Run("alby-hub on two relays - should pass both past helm, which splits at commas", func(t *testing.T) {
 		runner := &labRunner{}
-		target := walletTarget{kc: membersKC, ns: "a21-demo", chartRoot: "/charts", manifest: manifest, relays: []string{"ws://a:7777", "ws://b:7777"}}
+		target := walletTarget{kc: membersKC, ns: "a21-demo", charts: labCharts{root: "/charts", dns: "10.43.0.53"}, manifest: manifest, relays: []string{"ws://a.example.com:7777", "ws://b.example.com:7777"}}
 		require.NoError(t, NewManager(runner, Options{}).installAlbyHub(context.Background(), target))
-		assert.Contains(t, runner.installArgs, `--set-string relay=ws://a:7777\,ws://b:7777`)
+		assert.Contains(t, runner.installArgs, `--set-string relay=ws://a.example.com:7777\,ws://b.example.com:7777`)
 	})
 }
 
@@ -515,6 +520,7 @@ type labRunner struct {
 	foreignService string
 	foreignClaim   string
 	installArgs    string
+	networkStarted bool
 	releasesLeft   string
 	manifest       string
 	helm           []string
@@ -522,6 +528,12 @@ type labRunner struct {
 }
 
 func (r *labRunner) Run(ctx context.Context, name string, args ...string) ([]byte, error) {
+	r.mu.Lock()
+	r.networkStarted = r.networkStarted || name == "helm" && slices.Contains(args, labDNS)
+	r.mu.Unlock()
+	if out, ok := networkReply(name, args); ok {
+		return out, nil
+	}
 	call := strings.Join(args, " ")
 	r.mu.Lock()
 	switch {
@@ -582,4 +594,17 @@ func orDefault(value, fallback string) string {
 		return fallback
 	}
 	return value
+}
+
+func networkReply(name string, args []string) ([]byte, bool) {
+	call := strings.Join(args, " ")
+	switch {
+	case name == "helm" && strings.HasPrefix(call, "upgrade --install lab-dns "):
+		return nil, true
+	case name == "kubectl" && strings.Contains(call, "get deployments,services -l app.kubernetes.io/name=lab-dns "):
+		return []byte(`{"items":[{"kind":"Deployment","status":{"readyReplicas":1}},{"kind":"Service","spec":{"clusterIP":"10.43.0.53"}}]}`), true
+	case name == "kubectl" && strings.Contains(call, "get pods ") && strings.Contains(call, "name=lab-dns "):
+		return []byte(`{"items":[{"metadata":{"name":"lab-dns-1"}}]}`), true
+	}
+	return nil, false
 }

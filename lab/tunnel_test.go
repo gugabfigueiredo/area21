@@ -313,7 +313,7 @@ func TestManager_Up_LocalDeployFails(t *testing.T) {
 	defer srv.Close()
 	parts, err := NewParts("bitcoind", "cln", "lnd", "local:"+strings.TrimPrefix(srv.URL, "http://"), "zap")
 	require.NoError(t, err)
-	manifest := versions.Manifest{Components: map[string]versions.Component{}}
+	manifest := versions.Manifest{Components: map[string]versions.Component{"coredns": {Repository: "coredns/coredns", Tag: "1"}}}
 	for _, name := range PartNames() {
 		manifest.Components[name] = versions.Component{Repository: "me/" + name, Tag: "1"}
 	}
@@ -366,7 +366,7 @@ func TestManager_InstallRelay_Local(t *testing.T) {
 		m := NewManager(runner, Options{})
 		m.forwarder = func(string, string) forwarder { return fw }
 		opts.link = &localLink{owner: testOwner}
-		return opts.link, m.installRelay(ctx, "/tmp/kc.yaml", "a21-demo", "demo", "/charts", "local-relay", opts)
+		return opts.link, m.installRelay(ctx, "/tmp/kc.yaml", "a21-demo", "demo", labCharts{root: "/charts"}, "local-relay", opts)
 	}
 
 	t.Run("bridge comes up - should run its image and connect", func(t *testing.T) {

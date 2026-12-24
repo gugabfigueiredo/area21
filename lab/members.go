@@ -142,12 +142,14 @@ func (ms members) usersOf(used member) []string {
 func (ms members) usingRelay(name string) []string {
 	var out []string
 	for _, m := range ms {
-		if slices.Contains(m.relays, RelayURL(name)) {
+		if slices.Contains(m.relays, RelayURL(name)) || slices.Contains(m.relays, shortRelayURL(name)) {
 			out = append(out, m.name)
 		}
 	}
 	return out
 }
+
+func shortRelayURL(name string) string { return fmt.Sprintf("ws://%s:%d", name, relayPort) }
 
 func relayURLs(names []string) []string {
 	var out []string
@@ -197,6 +199,10 @@ func (m *Manager) Add(ctx context.Context, namespace string, opts AddOptions) (E
 	if err := checkLogin(ns, present, part, relays, opts.RequireAuth); err != nil {
 		return Env{}, err
 	}
+	server, err := m.checkNetwork(ctx, kc, ns, present)
+	if err != nil {
+		return Env{}, err
+	}
 	up := UpOptions{Parts: Parts{part}, RequireAuth: opts.RequireAuth, Manifest: opts.Manifest, ChartsFS: opts.ChartsFS}
 	switch part.Role {
 	case RoleRelay:
@@ -210,9 +216,10 @@ func (m *Manager) Add(ctx context.Context, namespace string, opts AddOptions) (E
 	if up.Parts.local() != nil {
 		up.link = &localLink{relay: part.Name, owner: up.Parts.local().owner}
 	}
-	d := &deployment{kc: kc, ns: ns, runID: strings.TrimPrefix(ns, NamespacePrefix), opts: up, relays: relays}
+	d := &deployment{kc: kc, ns: ns, runID: strings.TrimPrefix(ns, NamespacePrefix), opts: up, relays: relays, charts: labCharts{dns: server}}
+	d.network = m.runningInstance(ctx, kc, ns, labDNS)
 	if component, err := m.readRunning(ctx, d, present, part); err != nil {
-		return Env{}, fmt.Errorf("add %s: %w", part.Name, d.blame(m.deployFailure(ctx, kc, ns, d.bitcoind, component, err)))
+		return Env{}, fmt.Errorf("add %s: %w", part.Name, d.blame(m.deployFailure(ctx, d, component, err)))
 	}
 	if err := m.clearLeftovers(ctx, kc, ns, part.Role, part.Name); err != nil {
 		return Env{}, fmt.Errorf("add %s: %w", part.Name, err)
@@ -451,6 +458,9 @@ func (m *Manager) handlePartialAddFailure(ctx context.Context, d *deployment, pa
 	diagCtx, diagCancel := context.WithTimeout(base, 30*time.Second)
 	defer diagCancel()
 	diag := m.collectDiagnostics(diagCtx, d.kc, d.ns)
+	if d.charts.dns == "" {
+		return fmt.Errorf("add %s: %w (%s was not started; the next add starts the network of %s again)\n\n%s", part.Name, cause, part.Name, d.ns, diag)
+	}
 	if keep {
 		return fmt.Errorf("add %s: %w\n\n%s", part.Name, cause, diag)
 	}

@@ -15,3 +15,7 @@ zmq:
   rawTxPort: 28333
 
 fallbackFee: "0.0002"
+
+dns:
+  server: ""
+  domain: example.com

@@ -19,6 +19,12 @@ spec:
         app.kubernetes.io/managed-by: area21
     spec:
       enableServiceLinks: false
+      {{- if .Values.dns.server }}
+      dnsPolicy: None
+      dnsConfig:
+        nameservers: [{{ .Values.dns.server | quote }}]
+        searches: [{{ .Values.dns.domain | quote }}]
+      {{- end }}
       securityContext:
         runAsUser: 101
         runAsGroup: 101
