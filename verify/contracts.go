@@ -7,7 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -319,7 +321,56 @@ func probePrometheusTargets(ctx context.Context, client *http.Client, baseURL, h
 			return "", fmt.Errorf("prometheus cannot read %s yet (activeTargets=%d)", job, len(payload.Data.ActiveTargets))
 		}
 	}
-	return fmt.Sprintf("activeTargets=%d up=%s", len(payload.Data.ActiveTargets), strings.Join(expectedScrapes, ",")), nil
+	refused, err := probeRefusedLogs(ctx, client, baseURL, hostHeader)
+	if err != nil {
+		return "", err
+	}
+	detail := fmt.Sprintf("activeTargets=%d up=%s", len(payload.Data.ActiveTargets), strings.Join(expectedScrapes, ","))
+	if refused > 0 {
+		detail += fmt.Sprintf(" (loki refused up to %.0f log lines in the last 10 minutes: lost, or read twice after a reader was replaced)", math.Ceil(refused))
+	}
+	return detail, nil
+}
+
+func probeRefusedLogs(ctx context.Context, client *http.Client, baseURL, hostHeader string) (float64, error) {
+	target := strings.TrimRight(baseURL, "/") + "/api/v1/query?query=" + url.QueryEscape("sum(increase(loki_write_dropped_entries_total[10m]))")
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	if err != nil {
+		return 0, err
+	}
+	if hostHeader != "" {
+		req.Host = hostHeader
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return 0, fmt.Errorf("prometheus refused logs: %w", err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return 0, fmt.Errorf("read prometheus refused logs: %w", err)
+	}
+	if resp.StatusCode/100 != 2 {
+		return 0, fmt.Errorf("prometheus refused logs status %d: %s", resp.StatusCode, bytes.TrimSpace(body))
+	}
+	var payload struct {
+		Data struct {
+			Result []struct {
+				Value [2]any `json:"value"`
+			} `json:"result"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return 0, fmt.Errorf("decode prometheus refused logs: %w", err)
+	}
+	if len(payload.Data.Result) == 0 {
+		return 0, nil
+	}
+	refused, err := strconv.ParseFloat(fmt.Sprint(payload.Data.Result[0].Value[1]), 64)
+	if err != nil {
+		return 0, fmt.Errorf("decode prometheus refused logs: %w", err)
+	}
+	return refused, nil
 }
 
 func checkGrafanaDashboards(ctx context.Context, client *http.Client, baseURL, hostHeader string) (string, error) {

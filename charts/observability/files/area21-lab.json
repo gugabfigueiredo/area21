@@ -522,7 +522,7 @@
       "id": 5,
       "title": "Logs",
       "type": "logs",
-      "description": "What the parts chosen above wrote, newest first, also from starts that ended at once. Search finds plain text in upper or lower case. Open a line to see its pod and which start of the part it came from, counted from 0. Lines stay readable for 7 days, also after the lab is gone.",
+      "description": "What the parts chosen above wrote, newest first, also from starts that ended at once. Shows the newest 1,000 lines that fit: choose a part, search or pick a shorter time to see others. Search finds plain text in upper or lower case, but not a backtick. A line over 256 KB is cut off. Open a line to see its pod and which start of the part it came from, counted from 0. Lines stay readable for 7 days, also after the lab is gone.",
       "gridPos": {
         "h": 16,
         "w": 24,

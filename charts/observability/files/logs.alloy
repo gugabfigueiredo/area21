@@ -16,7 +16,12 @@ loki.process "parts" {
 
   stage.regex {
     source     = "filename"
-    expression = "^/var/log/pods/(?P<namespace>[^_]+)_(?P<pod>(?P<part>.+)-[a-z0-9]+-[a-z0-9]{5})_[^/]+/(?P<container>[^/]+)/(?P<start>[0-9]+)\\.log$"
+    expression = "^/var/log/pods/(?P<namespace>[^_]+)_(?P<pod>(?P<part>[^_]+))_[^/]+/(?P<container>[^/]+)/(?P<start>[0-9]+)\\.log$"
+  }
+
+  stage.regex {
+    source     = "pod"
+    expression = "^(?P<part>.+)-[bcdfghjklmnpqrstvwxz2456789]{6,10}-[bcdfghjklmnpqrstvwxz2456789]{5}$"
   }
 
   stage.labels {

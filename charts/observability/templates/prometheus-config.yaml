@@ -58,7 +58,7 @@ data:
             action: keep
             regex: a21-.*
           - source_labels: [pod]
-            regex: (.+)-[a-z0-9]+-[a-z0-9]{5}
+            regex: (.+)-[bcdfghjklmnpqrstvwxz2456789]{6,10}-[bcdfghjklmnpqrstvwxz2456789]{5}
             target_label: part
           - source_labels: [deployment]
             regex: (.+)
@@ -87,7 +87,7 @@ data:
             action: keep
             regex: a21-.*
           - source_labels: [pod]
-            regex: (.+)-[a-z0-9]+-[a-z0-9]{5}
+            regex: (.+)-[bcdfghjklmnpqrstvwxz2456789]{6,10}-[bcdfghjklmnpqrstvwxz2456789]{5}
             target_label: part
       - job_name: lab-logs
         scrape_interval: 5s

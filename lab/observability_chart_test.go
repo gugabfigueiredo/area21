@@ -63,6 +63,8 @@ func TestObservabilityChart(t *testing.T) {
 				require.Len(t, output, 2, pod)
 				assert.Equal(t, part, output[1])
 			}
+			assert.NotRegexp(t, "^(?:"+pattern[1]+")$", "strfry-seed-v75mj")
+			assert.NotRegexp(t, "^(?:"+pattern[1]+")$", "strfry-db-v75mj")
 		}
 	})
 	t.Run("part without a known state - should not look up", func(t *testing.T) {
@@ -86,29 +88,63 @@ func TestObservabilityChart(t *testing.T) {
 	t.Run("log line - should carry the lab, the part and the start it came from", func(t *testing.T) {
 		raw, err := os.ReadFile("../charts/observability/files/logs.alloy")
 		require.NoError(t, err)
-		found := regexp.MustCompile(`expression = "(.+)"`).FindSubmatch(raw)
+		found := regexp.MustCompile(`source\s+= "(\w+)"\s+expression = "(.+)"`).FindAllSubmatch(raw, -1)
 		require.Len(t, found, 2)
-		pattern := regexp.MustCompile(strings.ReplaceAll(string(found[1]), `\\`, `\`))
-		match := pattern.FindStringSubmatch("/var/log/pods/a21-demo_a-bcde-fghij-84bf4747-sh6ks_0f281c34-d28c-4682-bdd4-4bfd7e27904b/relay/12.log")
-		require.NotNil(t, match)
-		output := map[string]string{}
-		for i, name := range pattern.SubexpNames() {
-			if name != "" {
-				output[name] = match[i]
+		for file, expected := range map[string]map[string]string{
+			"a21-demo_a-bcde-fghij-84bf4747-sh6ks_0f281c34-d28c/relay/12.log": {"namespace": "a21-demo", "pod": "a-bcde-fghij-84bf4747-sh6ks", "part": "a-bcde-fghij", "container": "relay", "start": "12"},
+			"a21-demo_strfry-seed-v75mj_0f281c34-d28c/c/0.log":                {"namespace": "a21-demo", "pod": "strfry-seed-v75mj", "part": "strfry-seed-v75mj", "container": "c", "start": "0"},
+			"a21-demo_strfry-db-v75mj_0f281c34-d28c/c/0.log":                  {"namespace": "a21-demo", "pod": "strfry-db-v75mj", "part": "strfry-db-v75mj", "container": "c", "start": "0"},
+			"a21-demo_chaos_0f281c34-d28c/c/0.log":                            {"namespace": "a21-demo", "pod": "chaos", "part": "chaos", "container": "c", "start": "0"},
+		} {
+			output := map[string]string{"filename": "/var/log/pods/" + file}
+			for _, stage := range found {
+				pattern := regexp.MustCompile(strings.ReplaceAll(string(stage[2]), `\\`, `\`))
+				match := pattern.FindStringSubmatch(output[string(stage[1])])
+				for i, name := range pattern.SubexpNames() {
+					if name != "" && match != nil {
+						output[name] = match[i]
+					}
+				}
 			}
+			delete(output, "filename")
+			assert.Equal(t, expected, output)
 		}
-		assert.Equal(t, map[string]string{
-			"namespace": "a21-demo", "pod": "a-bcde-fghij-84bf4747-sh6ks", "part": "a-bcde-fghij", "container": "relay", "start": "12",
-		}, output)
+		assert.Contains(t, string(raw), "stage.cri { }")
+		assert.Contains(t, string(raw), `url = "http://loki:3100/loki/api/v1/push"`)
 		assert.Contains(t, string(raw), `values = { namespace = "", part = "", container = "" }`)
 		assert.Contains(t, string(raw), `values = { pod = "", start = "" }`)
 		assert.Contains(t, string(raw), `"/var/log/pods/a21-*_*/*/*.log"`)
 	})
 	t.Run("logs - should be kept as long as the metrics", func(t *testing.T) {
-		assert.Contains(t, render(t, "--show-only", "templates/loki.yaml"), "retention_period: 7d\n")
-		assert.Contains(t, render(t, "--show-only", "templates/loki.yaml"), "retention_enabled: true\n")
+		assert.Contains(t, render(t, "--show-only", "templates/loki-config.yaml"), "retention_period: 7d\n")
+		assert.Contains(t, render(t, "--show-only", "templates/loki-config.yaml"), "retention_enabled: true\n")
+		assert.Contains(t, render(t, "--show-only", "templates/loki-config.yaml"), "delete_request_store: filesystem\n")
+		assert.Contains(t, render(t, "--show-only", "templates/loki-config.yaml"), "max_line_size_truncate: true\n")
 		assert.Contains(t, render(t, "--show-only", "templates/prometheus.yaml"), "--storage.tsdb.retention.time=7d\"")
-		assert.Contains(t, render(t, "--show-only", "templates/grafana.yaml"), "uid: loki\n")
+		assert.Contains(t, render(t, "--show-only", "templates/grafana-provisioning.yaml"), "uid: loki\n")
+	})
+	t.Run("log store and every reader - should be watched", func(t *testing.T) {
+		_, logs, _ := strings.Cut(render(t, "--show-only", "templates/prometheus-config.yaml"), "job_name: lab-logs")
+		assert.Contains(t, logs, "regex: alloy|loki\n")
+		assert.Contains(t, logs, "regex: loki_write_(sent|dropped)_entries_total\n")
+	})
+	t.Run("changed settings - should restart what reads them", func(t *testing.T) {
+		assert.Contains(t, render(t, "--show-only", "templates/loki-config.yaml"), "kind: ConfigMap")
+		for template, change := range map[string]string{"loki.yaml": "loki.retention=1d", "prometheus.yaml": "", "grafana.yaml": "", "alloy.yaml": ""} {
+			raw, err := os.ReadFile("../charts/observability/templates/" + template)
+			require.NoError(t, err)
+			assert.Regexp(t, `checksum/\w+: \{\{ (include \(print \$\.Template\.BasePath "/\S+(config|provisioning)\.yaml"\) \.|\.Files\.Get "files/logs\.alloy") \| sha256sum \}\}`, string(raw), template)
+			if change != "" {
+				before, after := render(t, "--show-only", "templates/"+template), render(t, "--show-only", "templates/"+template, "--set", change)
+				assert.NotEqual(t, before, after)
+			}
+		}
+	})
+	t.Run("logs panel - should follow the chosen parts and the search text", func(t *testing.T) {
+		raw, err := os.ReadFile("../charts/observability/files/area21-lab.json")
+		require.NoError(t, err)
+		assert.Contains(t, string(raw), `{namespace=\"$lab\", part=~\"${part:regex}\"} |~ `+"`(?i)${search:regex}` | line_format `{{.part}} | {{__line__}}`"+`"`)
+		assert.Contains(t, string(raw), `/d/area21-lab?var-lab=${lab}&var-part=${__value.raw}&${__url_time_range}`)
 	})
 	t.Run("removed part - should lose its row in every column", func(t *testing.T) {
 		raw, err := os.ReadFile("../charts/observability/files/area21-lab.json")

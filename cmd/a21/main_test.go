@@ -771,7 +771,7 @@ func TestRunObsUp_Target(t *testing.T) {
 		switch {
 		case strings.HasSuffix(r.URL.Path, "/targets"):
 			_, _ = w.Write([]byte(`{"data":{"activeTargets":[{"labels":{"job":"pushgateway"},"health":"up"},{"labels":{"job":"lab-state"},"health":"up"},{"labels":{"job":"lab-usage"},"health":"up"},{"labels":{"job":"lab-logs"},"health":"up"}]}}`))
-		case strings.HasSuffix(r.URL.Path, "/query"):
+		case strings.HasSuffix(r.URL.Path, "/uid/prometheus/api/v1/query"):
 			_, _ = w.Write([]byte(`{"data":{"result":[{"value":[1,"36"]}]}}`))
 		default:
 			_, _ = w.Write([]byte(`{"dashboard":{"uid":"` + filepath.Base(r.URL.Path) + `"}}`))
@@ -838,7 +838,7 @@ func TestRunObsVerify(t *testing.T) {
 		switch {
 		case strings.HasSuffix(r.URL.Path, "/targets"):
 			_, _ = w.Write([]byte(`{"data":{"activeTargets":[{"labels":{"job":"pushgateway"},"health":"up"},{"labels":{"job":"lab-state"},"health":"up"},{"labels":{"job":"lab-usage"},"health":"up"},{"labels":{"job":"lab-logs"},"health":"up"}]}}`))
-		case strings.HasSuffix(r.URL.Path, "/query"):
+		case strings.HasSuffix(r.URL.Path, "/uid/prometheus/api/v1/query"):
 			_, _ = w.Write([]byte(`{"data":{"result":[{"value":[1,"36"]}]}}`))
 		default:
 			_, _ = w.Write([]byte(`{"dashboard":{"uid":"` + filepath.Base(r.URL.Path) + `"}}`))

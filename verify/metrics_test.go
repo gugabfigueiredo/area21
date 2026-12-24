@@ -190,6 +190,10 @@ func TestCheckObservability(t *testing.T) {
 			})
 		case r.URL.Path == "/api/datasources/proxy/uid/prometheus/api/v1/query":
 			_, _ = w.Write([]byte(`{"data":{"result":[{"value":[1797933600,"36"]}]}}`))
+		case r.URL.Path == "/api/v1/query":
+			assert.Equal(t, "prometheus.localhost", r.Host)
+			assert.Equal(t, "sum(increase(loki_write_dropped_entries_total[10m]))", r.URL.Query().Get("query"))
+			_, _ = w.Write([]byte(`{"data":{"result":[{"value":[1797933600,"0"]}]}}`))
 		case r.URL.Path == "/api/datasources/proxy/uid/loki/loki/api/v1/labels":
 			assert.Equal(t, "grafana.localhost", r.Host)
 			_, _ = w.Write([]byte(`{"status":"success"}`))
@@ -422,6 +426,42 @@ func TestProbeGrafanaLogs_Refusal(t *testing.T) {
 	output, err := probeGrafanaDashboards(context.Background(), srv.Client(), srv.URL, "")
 	require.EqualError(t, err, "grafana logs query status 502: no loki")
 	assert.Empty(t, output)
+}
+
+func TestProbeRefusedLogs(t *testing.T) {
+	tt := []struct {
+		name           string
+		status         int
+		body           string
+		expectedOutput string
+		expectedError  error
+	}{
+		{name: "nothing was sent yet - should pass", status: http.StatusOK, body: `{"data":{"result":[]}}`, expectedOutput: "activeTargets=4 up=pushgateway,lab-state,lab-usage,lab-logs"},
+		{name: "some lines were refused - should pass and say how many", status: http.StatusOK, body: `{"data":{"result":[{"value":[1,"2.07"]}]}}`, expectedOutput: "activeTargets=4 up=pushgateway,lab-state,lab-usage,lab-logs (loki refused up to 3 log lines in the last 10 minutes: lost, or read twice after a reader was replaced)"},
+		{name: "prometheus refuses the query - should fail", status: http.StatusBadRequest, body: "no", expectedError: errors.New("prometheus refused logs status 400: no")},
+		{name: "answer is not json - should fail", status: http.StatusOK, body: "no", expectedError: errors.New("decode prometheus refused logs: invalid character 'o' in literal null (expecting 'u')")},
+		{name: "count is not a number - should fail", status: http.StatusOK, body: `{"data":{"result":[{"value":[1,"many"]}]}}`, expectedError: errors.New(`decode prometheus refused logs: strconv.ParseFloat: parsing "many": invalid syntax`)},
+	}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/api/v1/targets" {
+					_, _ = w.Write([]byte(`{"data":{"activeTargets":[{"labels":{"job":"pushgateway"},"health":"up"},{"labels":{"job":"lab-state"},"health":"up"},{"labels":{"job":"lab-usage"},"health":"up"},{"labels":{"job":"lab-logs"},"health":"up"}]}}`))
+					return
+				}
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer srv.Close()
+			output, err := probePrometheusTargets(context.Background(), srv.Client(), srv.URL, "")
+			if tc.expectedError != nil {
+				require.EqualError(t, err, tc.expectedError.Error())
+			} else {
+				require.NoError(t, err)
+			}
+			assert.Equal(t, tc.expectedOutput, output)
+		})
+	}
 }
 
 func decodePushPath(t *testing.T, path string) string {
