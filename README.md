@@ -122,7 +122,7 @@ It holds no key, so it cannot read encrypted content or sign for anybody, like t
 
 ## An App That Pays
 
-`app` plays an app that pays through a wallet, such as a shop's checkout. Its steps say what it buys, and what it does when the wallet does not answer:
+`app` plays an app that pays through a wallet, such as a shop's checkout. It is a stand-in until a real app takes its place, and makes no mistake of its own: it never buys again when it does not know whether it paid. Its steps say what it buys, and what it does when the wallet does not answer:
 
 ```bash
 a21 add demo app --steps buy.yaml      # needs cln and a wallet in the lab
@@ -144,8 +144,7 @@ steps:
 |---|---|
 | `give-up` | nothing more |
 | `ask` | asks the wallet with `lookup_invoice` |
-| `same-invoice` | asks the wallet to pay the same invoice again |
-| `new-invoice` | buys again with a new invoice: a careless app, there on purpose |
+| `same-invoice` | asks the wallet to pay the same invoice again, which no wallet should pay twice |
 
 Its log says what it `sent`, what it `received` and what it did with that, and what it `believes` about each invoice: `paid`, `not paid` or `unknown`. It believes `paid` only with the preimage, and it takes every refusal of a payment for `not paid`, because Nostr Wallet Connect has no error for "maybe". When it asks, it takes `NOT_FOUND` for `not paid` too, but goes on asking while it has tries, because the payment request may still be on its way. What it believes can be wrong, which is the point. The truth is with cln-alice:
 

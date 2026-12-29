@@ -28,10 +28,6 @@ type book struct {
 type entry struct {
 	Rounds   int     `json:"rounds"`
 	Done     bool    `json:"done"`
-	Invoices []paper `json:"invoices"`
-}
-
-type paper struct {
 	Belief   Belief  `json:"belief,omitempty"`
 	Requests []asked `json:"requests,omitempty"`
 }
@@ -43,31 +39,16 @@ type asked struct {
 	Answered   bool   `json:"answered,omitempty"`
 }
 
-func (p paper) paymentSent() bool {
-	return slices.ContainsFunc(p.Requests, func(a asked) bool { return a.Method == payInvoice })
+func (e entry) paymentSent() bool {
+	return slices.ContainsFunc(e.Requests, func(a asked) bool { return a.Method == payInvoice })
 }
 
-func (e entry) belief() Belief {
-	belief := NotPaid
-	for _, invoice := range e.Invoices {
-		switch {
-		case invoice.Belief == Paid:
-			return Paid
-		case invoice.Belief == Unknown:
-			belief = Unknown
-		}
-	}
-	return belief
-}
-
-func openBook(path string, purchases []purchase) (*book, error) {
+func openBook(path string, purchases int) (*book, error) {
 	b := &book{path: path}
 	raw, err := os.ReadFile(path)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
-		for _, p := range purchases {
-			b.Purchases = append(b.Purchases, entry{Invoices: make([]paper, len(p.invoices))})
-		}
+		b.Purchases = make([]entry, purchases)
 		return b, b.save()
 	case err != nil:
 		return nil, fmt.Errorf("read the book: %w", err)
@@ -75,7 +56,7 @@ func openBook(path string, purchases []purchase) (*book, error) {
 	if err := json.Unmarshal(raw, b); err != nil {
 		return nil, fmt.Errorf("read the book: %w", err)
 	}
-	if !slices.EqualFunc(b.Purchases, purchases, func(e entry, p purchase) bool { return len(e.Invoices) == len(p.invoices) }) {
+	if len(b.Purchases) != purchases {
 		return nil, errors.New("the book belongs to other steps")
 	}
 	return b, nil

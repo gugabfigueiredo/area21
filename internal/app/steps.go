@@ -17,7 +17,6 @@ const (
 	GiveUp      Reaction = "give-up"
 	Ask         Reaction = "ask"
 	SameInvoice Reaction = "same-invoice"
-	NewInvoice  Reaction = "new-invoice"
 
 	defaultWithin = wait.Time(30 * time.Second)
 	mostInvoices  = 50
@@ -39,9 +38,8 @@ type Steps []Step
 
 type purchase struct {
 	Step
-	number   int
-	step     int
-	invoices []int
+	number int
+	step   int
 }
 
 // Validate reports the first step that cannot be followed.
@@ -55,7 +53,7 @@ func (s Steps) Validate() error {
 		}
 	}
 	if needed := len(s.Prices()); needed > mostInvoices {
-		return fmt.Errorf("these steps can use %d invoices, and an app can use %d at most", needed, mostInvoices)
+		return fmt.Errorf("these steps use %d invoices, and an app can use %d at most", needed, mostInvoices)
 	}
 	return nil
 }
@@ -69,8 +67,8 @@ func (s Step) validate() error {
 		return errors.New("times and tries cannot be negative")
 	case s.Wait < 0 || s.Within < 0:
 		return errors.New("wait and within cannot be negative")
-	case s.NoAnswer != "" && !slices.Contains([]Reaction{GiveUp, Ask, SameInvoice, NewInvoice}, s.NoAnswer):
-		return fmt.Errorf("no-answer %q is not known (valid: give-up, ask, same-invoice, new-invoice)", s.NoAnswer)
+	case s.NoAnswer != "" && !slices.Contains([]Reaction{GiveUp, Ask, SameInvoice}, s.NoAnswer):
+		return fmt.Errorf("no-answer %q is not known (valid: give-up, ask, same-invoice)", s.NoAnswer)
 	case s.Tries > 0 && !reacts:
 		return errors.New("tries says how often to ask, or to pay again; set no-answer too")
 	case s.Tries > mostInvoices:
@@ -79,35 +77,23 @@ func (s Step) validate() error {
 	return nil
 }
 
-// Prices lists the amount in sat of every invoice the steps can need, in the order the app uses them.
+// Prices lists the amount in sat of every invoice the steps need, in the order the app uses them.
 func (s Steps) Prices() []int {
 	var out []int
 	for _, p := range s.purchases() {
-		for range p.invoices {
-			out = append(out, p.Pay)
-		}
+		out = append(out, p.Pay)
 	}
 	return out
 }
 
 func (s Steps) purchases() []purchase {
 	var out []purchase
-	used := 0
 	for i, step := range s {
 		if step.Within == 0 {
 			step.Within = defaultWithin
 		}
 		for range max(step.Times, 1) {
-			p := purchase{Step: step, number: len(out) + 1, step: i + 1}
-			needed := 1
-			if step.NoAnswer == NewInvoice {
-				needed += p.reactions()
-			}
-			for range needed {
-				p.invoices = append(p.invoices, used)
-				used++
-			}
-			out = append(out, p)
+			out = append(out, purchase{Step: step, number: len(out) + 1, step: i + 1})
 		}
 	}
 	return out

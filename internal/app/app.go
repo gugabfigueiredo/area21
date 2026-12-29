@@ -92,7 +92,7 @@ func New(settings Settings, bookPath string, log io.Writer) (*App, error) {
 	if len(wallet.Relays) == 0 {
 		return nil, errors.New("wallet connection: it names no relay")
 	}
-	b, err := openBook(bookPath, purchases)
+	b, err := openBook(bookPath, len(purchases))
 	if err != nil {
 		return nil, err
 	}
@@ -101,10 +101,8 @@ func New(settings Settings, bookPath string, log io.Writer) (*App, error) {
 		requests: map[string]*request{}, answers: make(chan nwc.Reply, 1), changed: make(chan struct{}),
 	}
 	for _, e := range b.Purchases {
-		for _, p := range e.Invoices {
-			for _, r := range p.Requests {
-				a.requests[r.ID] = &request{method: r.Method, encryption: r.Encryption, answered: r.Answered}
-			}
+		for _, r := range e.Requests {
+			a.requests[r.ID] = &request{method: r.Method, encryption: r.Encryption, answered: r.Answered}
 		}
 	}
 	filters := []any{
@@ -140,7 +138,7 @@ func (a *App) Run(ctx context.Context) error {
 }
 
 func (a *App) buy(ctx context.Context, p purchase) error {
-	e := &a.book.Purchases[p.number-1]
+	e, invoice := &a.book.Purchases[p.number-1], a.invoices[p.number-1]
 	if e.Done {
 		return nil
 	}
@@ -150,7 +148,6 @@ func (a *App) buy(ctx context.Context, p purchase) error {
 	} else {
 		log.Info("started again in the middle of this purchase", "rounds", e.Rounds)
 	}
-	current := 0
 	for e.Rounds <= p.reactions() {
 		if ctx.Err() != nil {
 			return nil
@@ -159,11 +156,8 @@ func (a *App) buy(ctx context.Context, p purchase) error {
 		if e.Rounds > 0 && p.NoAnswer == Ask {
 			method = lookupInvoice
 		}
-		if p.NoAnswer == NewInvoice {
-			current = e.Rounds
-		}
 		e.Rounds++
-		final, err := a.try(ctx, log, &e.Invoices[current], a.invoices[p.invoices[current]], method, time.Duration(p.Within))
+		final, err := a.try(ctx, log, e, invoice, method, time.Duration(p.Within))
 		switch {
 		case errors.Is(err, errStopped):
 			return nil
@@ -174,24 +168,26 @@ func (a *App) buy(ctx context.Context, p purchase) error {
 			break
 		}
 	}
-	a.settle(log, e, p)
+	if e.Belief == "" && e.paymentSent() {
+		a.believe(log, e, invoice, outcome{belief: Unknown, because: "it stopped before an answer came"})
+	}
 	e.Done = true
 	if err := a.book.save(); err != nil {
 		return err
 	}
-	log.Info("purchase over", "belief", e.belief())
+	log.Info("purchase over", "belief", e.Belief)
 	return nil
 }
 
 // try asks once and takes the whole of within for it, unless the answer settles the payment.
-func (a *App) try(ctx context.Context, log *slog.Logger, p *paper, invoice Invoice, method string, within time.Duration) (final bool, err error) {
+func (a *App) try(ctx context.Context, log *slog.Logger, e *entry, invoice Invoice, method string, within time.Duration) (final bool, err error) {
 	round, cancel := context.WithTimeout(ctx, within)
 	defer cancel()
-	out, err := a.ask(round, log, p, invoice, method, within)
+	out, err := a.ask(round, log, e, invoice, method, within)
 	if err != nil {
 		return false, err
 	}
-	a.believe(log, p, invoice, out)
+	a.believe(log, e, invoice, out)
 	if out.final {
 		return true, nil
 	}
@@ -202,24 +198,16 @@ func (a *App) try(ctx context.Context, log *slog.Logger, p *paper, invoice Invoi
 	return false, nil
 }
 
-func (a *App) settle(log *slog.Logger, e *entry, p purchase) {
-	for i := range e.Invoices {
-		if invoice := &e.Invoices[i]; invoice.Belief == "" && invoice.paymentSent() {
-			a.believe(log, invoice, a.invoices[p.invoices[i]], outcome{belief: Unknown, because: "it stopped before an answer came"})
-		}
-	}
-}
-
-func (a *App) believe(log *slog.Logger, p *paper, invoice Invoice, out outcome) {
-	p.Belief = out.belief
+func (a *App) believe(log *slog.Logger, e *entry, invoice Invoice, out outcome) {
+	e.Belief = out.belief
 	log.Info("believes", "invoice", invoice.Hash, "belief", out.belief, "because", out.because)
 }
 
 // ask returns errStopped when the app was stopped before an answer came.
-func (a *App) ask(round context.Context, log *slog.Logger, p *paper, invoice Invoice, method string, within time.Duration) (outcome, error) {
+func (a *App) ask(round context.Context, log *slog.Logger, e *entry, invoice Invoice, method string, within time.Duration) (outcome, error) {
 	wallet, why := a.waitReady(round)
 	if why != "" {
-		return unanswered(round, p, why)
+		return unanswered(round, e, why)
 	}
 	params := map[string]any{"invoice": invoice.Bolt11}
 	if method == lookupInvoice {
@@ -231,9 +219,9 @@ func (a *App) ask(round context.Context, log *slog.Logger, p *paper, invoice Inv
 	}
 	id := ev.ID.Hex()
 	if method == payInvoice {
-		p.Belief = ""
+		e.Belief = ""
 	}
-	p.Requests = append(p.Requests, asked{ID: id, Method: method, Encryption: wallet.Encryption})
+	e.Requests = append(e.Requests, asked{ID: id, Method: method, Encryption: wallet.Encryption})
 	if err := a.book.save(); err != nil {
 		return outcome{}, err
 	}
@@ -250,17 +238,17 @@ func (a *App) ask(round context.Context, log *slog.Logger, p *paper, invoice Inv
 		reply, answered = a.stopWaiting()
 	}
 	if !answered {
-		return unanswered(round, p, "no answer within "+within.String())
+		return unanswered(round, e, "no answer within "+within.String())
 	}
-	p.Requests[len(p.Requests)-1].Answered = true
+	e.Requests[len(e.Requests)-1].Answered = true
 	return judge(method, reply, invoice), nil
 }
 
-func unanswered(round context.Context, p *paper, why string) (outcome, error) {
+func unanswered(round context.Context, e *entry, why string) (outcome, error) {
 	if !errors.Is(round.Err(), context.DeadlineExceeded) {
 		return outcome{}, errStopped
 	}
-	if !p.paymentSent() {
+	if !e.paymentSent() {
 		return outcome{belief: NotPaid, because: "no request to pay it was sent: " + why}, nil
 	}
 	return outcome{belief: Unknown, because: why}, nil

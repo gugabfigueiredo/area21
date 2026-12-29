@@ -72,8 +72,6 @@ func TestApp_Beliefs(t *testing.T) {
 		{name: "wallet does not know the payment yet - should ask again while it has tries", step: Step{NoAnswer: Ask, Tries: 2}, wallet: []answer{silent, refused("NOT_FOUND"), settled}, expectedAsked: []string{pay, lookup, lookup}, expectedBeliefs: []string{"0 unknown: " + noAnswer, "0 not paid: wallet refused lookup_invoice: NOT_FOUND: no", "0 paid: wallet looked it up: settled, with the preimage"}, expectedEnd: Paid},
 		{name: "wallet cannot look it up - should not know", step: Step{NoAnswer: Ask}, wallet: []answer{silent, refused("INTERNAL")}, expectedAsked: []string{pay, lookup}, expectedBeliefs: []string{"0 unknown: " + noAnswer, "0 unknown: wallet refused lookup_invoice: INTERNAL: no"}, expectedEnd: Unknown},
 		{name: "same invoice again, refused as paid - should wrongly believe it is not paid", step: Step{NoAnswer: SameInvoice}, wallet: []answer{silent, refused("INTERNAL")}, expectedAsked: []string{pay, pay}, expectedBeliefs: []string{"0 unknown: " + noAnswer, "0 not paid: wallet refused pay_invoice: INTERNAL: no"}, expectedEnd: NotPaid},
-		{name: "new invoice - should leave the first one open", step: Step{NoAnswer: NewInvoice}, wallet: []answer{silent, secondPaid}, expectedAsked: []string{pay, "pay_invoice 1"}, expectedBeliefs: []string{"0 unknown: " + noAnswer, "1 paid: wallet answered with the preimage"}, expectedEnd: Paid},
-		{name: "new invoices until the tries are used up - should not know", step: Step{NoAnswer: NewInvoice, Tries: 2}, wallet: []answer{silent, silent, silent}, expectedAsked: []string{pay, "pay_invoice 1", "pay_invoice 2"}, expectedBeliefs: []string{"0 unknown: " + noAnswer, "1 unknown: " + noAnswer, "2 unknown: " + noAnswer}, expectedEnd: Unknown},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -197,7 +195,7 @@ func TestApp_SavesAnAnswerThatSettlesNothing(t *testing.T) {
 func TestApp_StoppedWhenTheAnswerComes(t *testing.T) {
 	t.Parallel()
 	relay, book := newRelay(t, answer{result: map[string]any{"preimage": preimage(0)}}), filepath.Join(t.TempDir(), "book")
-	settings := relay.settings(Steps{{Pay: 21, Within: wait.Time(patient), NoAnswer: NewInvoice}})
+	settings := relay.settings(Steps{{Pay: 21, Within: wait.Time(patient), NoAnswer: SameInvoice}})
 	ctx, stop := context.WithCancel(context.Background())
 	defer stop()
 	log := &logBuffer{onWrite: func(line string) {
@@ -230,7 +228,7 @@ func TestApp_AnswerInTheLastInstant(t *testing.T) {
 		a.links[0].hold(conn)
 		a.wallet.Encryption = "nip44_v2"
 		a.answers <- nwc.Reply{ResultType: payInvoice, Result: result}
-		output, err := a.ask(ended, a.log, &paper{}, a.invoices[0], payInvoice, time.Second)
+		output, err := a.ask(ended, a.log, &entry{}, a.invoices[0], payInvoice, time.Second)
 		require.NoError(t, err)
 		require.Equal(t, outcome{belief: Paid, because: "wallet answered with the preimage", final: true}, output)
 	}
@@ -347,7 +345,7 @@ func TestApp_StartedAgain(t *testing.T) {
 		t.Parallel()
 		relay, book := newRelay(t, answer{silent: true}), filepath.Join(t.TempDir(), "book")
 		steps := Steps{{Pay: 21, Within: wait.Time(patient)}}
-		require.NoError(t, os.WriteFile(book, []byte(`{"purchases":[{"invoices":[{"belief":"not paid"}]}]}`), 0o600))
+		require.NoError(t, os.WriteFile(book, []byte(`{"purchases":[{"belief":"not paid"}]}`), 0o600))
 		runApp(t, relay.settings(steps), book, `"type":"OK"`)
 		log := runApp(t, relay.settings(steps), book, "all steps done")
 		assert.Equal(t, []string{"0 unknown: it stopped before an answer came"}, log.beliefs())
@@ -356,7 +354,7 @@ func TestApp_StartedAgain(t *testing.T) {
 		t.Parallel()
 		relay, book, log := newRelay(t), filepath.Join(t.TempDir(), "book"), &logBuffer{}
 		asked := nostr.Event{ID: nostr.ID{1}, PubKey: appKey.Public(), Tags: nostr.Tags{{"encryption", "nip44_v2"}}}
-		saved := `{"purchases":[{"rounds":1,"done":true,"invoices":[{"requests":[{"id":"` + asked.ID.Hex() + `","method":"pay_invoice","encryption":"nip44_v2"}]}]}]}`
+		saved := `{"purchases":[{"rounds":1,"done":true,"requests":[{"id":"` + asked.ID.Hex() + `","method":"pay_invoice","encryption":"nip44_v2"}]}]}`
 		require.NoError(t, os.WriteFile(book, []byte(saved), 0o600))
 		a, err := New(relay.settings(Steps{{Pay: 21}}), book, log)
 		require.NoError(t, err)
@@ -366,7 +364,7 @@ func TestApp_StartedAgain(t *testing.T) {
 	t.Run("stopped in a purchase with a wait before it - should not wait again", func(t *testing.T) {
 		t.Parallel()
 		relay, book := newRelay(t), filepath.Join(t.TempDir(), "book")
-		require.NoError(t, os.WriteFile(book, []byte(`{"purchases":[{"rounds":1,"invoices":[{"requests":[{"id":"1","method":"pay_invoice"}]}]}]}`), 0o600))
+		require.NoError(t, os.WriteFile(book, []byte(`{"purchases":[{"rounds":1,"requests":[{"id":"1","method":"pay_invoice"}]}]}`), 0o600))
 		log := runApp(t, relay.settings(Steps{{Pay: 21, Wait: wait.Time(time.Hour)}}), book, "all steps done")
 		assert.Equal(t, []string{"0 unknown: it stopped before an answer came"}, log.beliefs())
 	})
@@ -398,7 +396,7 @@ func TestNew_Refusals(t *testing.T) {
 	dir := t.TempDir()
 	broken, other := filepath.Join(dir, "broken"), filepath.Join(dir, "other")
 	require.NoError(t, os.WriteFile(broken, []byte("{"), 0o600))
-	require.NoError(t, os.WriteFile(other, []byte(`{"purchases":[{"invoices":[{},{}]}]}`), 0o600))
+	require.NoError(t, os.WriteFile(other, []byte(`{"purchases":[{},{}]}`), 0o600))
 	for _, tc := range []struct {
 		name          string
 		input         Settings

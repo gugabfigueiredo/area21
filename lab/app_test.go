@@ -19,7 +19,7 @@ import (
 	"github.com/gugabfigueiredo/area21/versions"
 )
 
-const paySteps = "steps: [{pay: 21}, {pay: 7, no-answer: new-invoice}]"
+const paySteps = "steps: [{pay: 21}, {pay: 7, no-answer: ask}]"
 
 func appLab(items ...string) string {
 	return deploymentList(append(items,
@@ -48,7 +48,7 @@ func TestManager_Add_App(t *testing.T) {
 		return output, runner, err
 	}
 
-	t.Run("wallet and shop there - should hand it the connection and one invoice for each it can need", func(t *testing.T) {
+	t.Run("wallet and shop there - should hand it the connection and one invoice for each purchase", func(t *testing.T) {
 		output, runner, err := add(appLab(wallet), AddOptions{Steps: []byte(paySteps)}, nil)
 		require.NoError(t, err)
 		assert.Equal(t, "app", output.Parts.String())
@@ -62,12 +62,11 @@ func TestManager_Add_App(t *testing.T) {
 		var settings app.Settings
 		require.NoError(t, json.Unmarshal(secrets[0].Data["app.json"], &settings))
 		bill := app.Invoice{Bolt11: "lnbcrt1", Hash: "beef"}
-		assert.Equal(t, app.Settings{Connection: "nostr+walletconnect://app", Steps: app.Steps{{Pay: 21}, {Pay: 7, NoAnswer: app.NewInvoice}}, Invoices: []app.Invoice{bill, bill, bill}}, settings)
+		assert.Equal(t, app.Settings{Connection: "nostr+walletconnect://app", Steps: app.Steps{{Pay: 21}, {Pay: 7, NoAnswer: app.Ask}}, Invoices: []app.Invoice{bill, bill}}, settings)
 
-		require.Len(t, runner.invoices, 3)
+		require.Len(t, runner.invoices, 2)
 		assert.Regexp(t, regexp.MustCompile(`^invoice 21000 a21-app-[0-9a-f]{8}-1 area21 shop$`), runner.invoices[0])
 		assert.Regexp(t, regexp.MustCompile(`^invoice 7000 a21-app-[0-9a-f]{8}-2 area21 shop$`), runner.invoices[1])
-		assert.Regexp(t, regexp.MustCompile(`^invoice 7000 a21-app-[0-9a-f]{8}-3 area21 shop$`), runner.invoices[2])
 		assert.NotContains(t, runner.installArgs, "walletconnect")
 	})
 
@@ -81,7 +80,7 @@ func TestManager_Add_App(t *testing.T) {
 		expectedError string
 	}{
 		{name: "no steps - should ask for some", present: appLab(wallet), expectedError: "invalid steps: app does only what its steps say; give it a file with at least one, such as `steps: [{pay: 21}]`"},
-		{name: "wrong step - should say which", present: appLab(wallet), opts: AddOptions{Steps: []byte("steps: [{pay: 21, no-answer: cry}]")}, expectedError: `invalid steps: step 1: no-answer "cry" is not known (valid: give-up, ask, same-invoice, new-invoice)`},
+		{name: "wrong step - should say which", present: appLab(wallet), opts: AddOptions{Steps: []byte("steps: [{pay: 21, no-answer: cry}]")}, expectedError: `invalid steps: step 1: no-answer "cry" is not known (valid: give-up, ask, same-invoice)`},
 		{name: "step of the hostile relay - should refuse it", present: appLab(wallet), opts: AddOptions{Steps: []byte("steps: [{do: drop}]")}, expectedError: "invalid steps: yaml: unmarshal errors:\n  line 1: field do not found in type app.Step"},
 		{name: "told which relay to use - should refuse", present: appLab(wallet), opts: AddOptions{Steps: []byte(paySteps), Relays: []string{"strfry"}}, expectedError: "invalid relay option: --relay is for wallets, app is not told which relays to use"},
 		{name: "own name - should refuse", present: appLab(wallet), opts: AddOptions{Steps: []byte(paySteps), Name: "shopper"}, expectedError: "invalid parts: only a relay can have a name of its own, app keeps its name"},
