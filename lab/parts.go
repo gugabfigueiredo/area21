@@ -67,6 +67,9 @@ func NewParts(names ...string) (Parts, error) {
 		if err != nil {
 			return nil, err
 		}
+		if part.Name == HostileRelay {
+			return nil, fmt.Errorf("%w: %s stands in front of a relay that runs; add it to the running lab", ErrInvalidParts, HostileRelay)
+		}
 		if other, taken := filled[part.Role]; taken {
 			if other.Name == part.Name {
 				return nil, fmt.Errorf("%w: %s is listed twice", ErrInvalidParts, part.Name)
@@ -109,6 +112,9 @@ func findPart(raw string) (Part, error) {
 		return Part{Name: outside.Name, Role: outside.Role, Outside: &outside}, nil
 	}
 	name := strings.ToLower(raw)
+	if name == HostileRelay {
+		return Part{Name: HostileRelay, Role: RoleRelay}, nil
+	}
 	for _, spec := range partSpecs() {
 		if spec.Name == name {
 			return spec, nil

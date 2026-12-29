@@ -1344,10 +1344,12 @@ func fakeKubectl(t *testing.T, clients, tunnels net.Listener) string {
 
 func TestRunAddRemove(t *testing.T) {
 	kc := filepath.Join(t.TempDir(), "area21.yaml")
+	stepsFile := filepath.Join(t.TempDir(), "steps.yaml")
+	require.NoError(t, os.WriteFile(stepsFile, []byte("steps: [{do: delay, from: relay}]"), 0o600))
 	deployment := func(name, variant string) string {
 		return `{"metadata":{"name":"` + name + `","namespace":"a21-demo"},"spec":{"template":{"metadata":{"labels":{"app.kubernetes.io/managed-by":"area21","area21.dev/relay-variant":"` + variant + `"}}}}}`
 	}
-	usagePart := "usage: add takes <lab> <part>; parts: " + strings.Join(lab.PartNames(), ", ") + ", or your own as in up --relay"
+	usagePart := "usage: add takes <lab> <part>; parts: " + strings.Join(lab.PartNames(), ", ") + ", hostile-relay, or your own as in up --relay"
 
 	tt := []struct {
 		name           string
@@ -1375,6 +1377,16 @@ func TestRunAddRemove(t *testing.T) {
 			name: "wallet on two relays, one unknown - should pass the list on", args: []string{"add", "--kubeconfig", kc, "demo", "alby-hub", "--relay", "strfry,nope"}, running: []string{deployment("lnd", ""), deployment("strfry", "strfry")},
 			expectedError: `a21-demo has no relay called "nope" (it has: strfry)`,
 		},
+		{
+			name: "hostile relay in front of an unknown one - should pass the name on", args: []string{"add", "--kubeconfig", kc, "demo", "hostile-relay", "--in-front-of", "nope"}, running: []string{deployment("strfry", "strfry")},
+			expectedError: `a21-demo has no relay called "nope" (it has: strfry)`, expectedStderr: "a21: preparing hostile-relay; a first build can take a minute\n",
+		},
+		{
+			name: "hostile relay with a wrong steps file - should read the file", args: []string{"add", "--kubeconfig", kc, "demo", "hostile-relay", "--steps", stepsFile}, running: []string{deployment("strfry", "strfry")},
+			expectedError: "invalid steps: step 1: delay needs wait, such as 5s", expectedStderr: "a21: preparing hostile-relay; a first build can take a minute\n",
+		},
+		{name: "steps file that is not there - should say so", args: []string{"add", "--kubeconfig", kc, "demo", "hostile-relay", "--steps", kc + ".none"}, expectedError: "read steps: open " + kc + ".none: no such file or directory"},
+		{name: "stop a hostile relay - should not speak of data", args: []string{"stop", "--kubeconfig", kc, "demo", "front"}, running: []string{deployment("front", "hostile-relay")}, expectedOutput: "stopped front in a21-demo\n"},
 		{name: "unknown override - should refuse", args: []string{"add", "--override", "nope=1", "demo", "khatru"}, expectedError: "unknown component: nope"},
 		{name: "relay nobody uses - should only confirm", args: []string{"rm", "--kubeconfig", kc, "a21-demo", "strfry"}, running: []string{deployment("strfry", "strfry")}, expectedOutput: "removed strfry from a21-demo\n"},
 		{

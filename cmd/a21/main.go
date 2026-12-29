@@ -555,6 +555,8 @@ func runAdd(ctx context.Context, args []string, stdout, stderr io.Writer, d deps
 	name := fs.String("name", "", "name and address of a relay in the lab (default: the part's own name)")
 	relays := fs.String("relay", "", "relays a wallet uses, by name, separated by commas (default: the only relay)")
 	requireAuth := fs.Bool("require-auth", false, "require NIP-42 login on khatru")
+	inFrontOf := fs.String("in-front-of", "", "relay that "+lab.HostileRelay+" hides, by name (default: the only relay)")
+	stepsFile := fs.String("steps", "", "file with what "+lab.HostileRelay+" does to the messages (default: it passes on everything)")
 	keepOnFailure := fs.Bool("keep-on-failure", false, "keep the part if it does not start")
 	file := fs.String("file", "", "path to versions.yaml (defaults to embedded manifest)")
 	overrides := overrideMap{}
@@ -564,7 +566,7 @@ func runAdd(ctx context.Context, args []string, stdout, stderr io.Writer, d deps
 		return err
 	}
 	if len(rest) != 2 {
-		return fmt.Errorf("%w: add takes <lab> <part>; parts: %s, or your own as in up --relay", errUsage, strings.Join(lab.PartNames(), ", "))
+		return fmt.Errorf("%w: add takes <lab> <part>; parts: %s, "+lab.HostileRelay+", or your own as in up --relay", errUsage, strings.Join(lab.PartNames(), ", "))
 	}
 	parts, err := lab.ParsePart(rest[1])
 	if err != nil {
@@ -578,10 +580,19 @@ func runAdd(ctx context.Context, args []string, stdout, stderr io.Writer, d deps
 	if err != nil {
 		return err
 	}
+	var steps []byte
+	if *stepsFile != "" {
+		if steps, err = os.ReadFile(*stepsFile); err != nil {
+			return fmt.Errorf("read steps: %w", err)
+		}
+	}
 	mgr := lab.NewManager(d.labRun, lab.Options{Kubeconfig: kc, Context: *kubeCtx, Notice: notice(stderr)})
 	announceOutside(stderr, parts)
+	if parts.Filling(lab.RoleRelay) == lab.HostileRelay {
+		fmt.Fprintf(stderr, "a21: preparing %s; a first build can take a minute\n", lab.HostileRelay)
+	}
 	env, err := mgr.Add(ctx, labNamespace(rest[0]), lab.AddOptions{
-		Part: rest[1], Name: *name, Relays: splitList(*relays), RequireAuth: *requireAuth, KeepOnFailure: *keepOnFailure, Manifest: m, ChartsFS: area21.ChartsFS(),
+		Part: rest[1], Name: *name, Relays: splitList(*relays), InFrontOf: *inFrontOf, Steps: steps, RequireAuth: *requireAuth, KeepOnFailure: *keepOnFailure, Manifest: m, ChartsFS: area21.ChartsFS(),
 	})
 	if err != nil {
 		return err

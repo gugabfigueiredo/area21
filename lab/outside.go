@@ -18,6 +18,7 @@ import (
 	"strings"
 
 	"github.com/gugabfigueiredo/area21/internal/bridge"
+	"github.com/gugabfigueiredo/area21/internal/hostile"
 	"github.com/gugabfigueiredo/area21/versions"
 	"gopkg.in/yaml.v3"
 )
@@ -52,8 +53,9 @@ type OutsidePart struct {
 	Env     map[string]string `yaml:"env"`
 	Data    string            `yaml:"data"`
 
-	bridge versions.Component
-	owner  string
+	bridge  versions.Component
+	owner   string
+	hostile bool
 }
 
 // Source says where the part comes from, in the form --relay takes.
@@ -208,7 +210,7 @@ func (o OutsidePart) validate() error {
 
 // WHY: the name is also the scorecard target, and results of a user's part must never land on "baseline".
 func isReservedPartName(name string) bool {
-	return name == "baseline" || name == labDNS || name == clnAliceNode || name == clnBobNode || slices.ContainsFunc(partSpecs(), func(p Part) bool { return p.Name == name })
+	return name == "baseline" || name == labDNS || name == clnAliceNode || name == clnBobNode || name == HostileRelay || slices.ContainsFunc(partSpecs(), func(p Part) bool { return p.Name == name })
 }
 
 func defaultPartName(raw string) string {
@@ -266,6 +268,10 @@ func (m *Manager) prepareOutsideParts(ctx context.Context, kc string, opts UpOpt
 func (m *Manager) prepareOutsidePart(ctx context.Context, cluster string, part OutsidePart) (OutsidePart, versions.Component, error) {
 	if part.Local != "" {
 		return m.prepareLocalPart(ctx, cluster, part)
+	}
+	if part.hostile {
+		image, err := m.ownImage(ctx, cluster, HostileRelay, hostileImageRepo, hostile.WriteSource)
+		return part, image, err
 	}
 	image, err := m.outsideImage(ctx, part)
 	if err != nil {

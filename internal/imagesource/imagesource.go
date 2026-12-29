@@ -10,8 +10,13 @@ import (
 
 const goMod = "module github.com/gugabfigueiredo/area21\n\ngo 1.25\n"
 
-// Write copies files, given as embedded path to path below dir, and adds a go.mod without dependencies.
-func Write(dir string, source embed.FS, files map[string]string) error {
+// Module is a dependency of an image, with its two lines of go.sum.
+type Module struct {
+	Path, Version, Sum, ModSum string
+}
+
+// Write copies files, given as embedded path to path below dir, and adds a go.mod and go.sum with the modules.
+func Write(dir string, source embed.FS, files map[string]string, modules ...Module) error {
 	for from, to := range files {
 		raw, err := source.ReadFile(from)
 		if err != nil {
@@ -21,7 +26,17 @@ func Write(dir string, source embed.FS, files map[string]string) error {
 			return err
 		}
 	}
-	return writeFile(filepath.Join(dir, "go.mod"), []byte(goMod))
+	mod, sum := goMod, ""
+	for _, m := range modules {
+		mod += fmt.Sprintf("\nrequire %s %s\n", m.Path, m.Version)
+		sum += fmt.Sprintf("%s %s %s\n%s %s/go.mod %s\n", m.Path, m.Version, m.Sum, m.Path, m.Version, m.ModSum)
+	}
+	if sum != "" {
+		if err := writeFile(filepath.Join(dir, "go.sum"), []byte(sum)); err != nil {
+			return err
+		}
+	}
+	return writeFile(filepath.Join(dir, "go.mod"), []byte(mod))
 }
 
 func writeFile(path string, raw []byte) error {

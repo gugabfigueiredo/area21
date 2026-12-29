@@ -1,6 +1,7 @@
 package lab
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -530,6 +531,7 @@ func (r *localUpRunner) Run(ctx context.Context, name string, args ...string) ([
 type bridgeBuildRunner struct {
 	Runner
 	err            error
+	image          string
 	dir            string
 	sourceComplete bool
 }
@@ -547,7 +549,7 @@ func (r *bridgeBuildRunner) Run(_ context.Context, name string, args ...string) 
 	case name == "k3d" && args[0] == "node":
 		return []byte(twoNodes), nil
 	case name == "docker" && args[0] == "exec":
-		return []byte("docker.io/area21/bridge:0123456789abcdef"), nil
+		return []byte("docker.io/" + cmp.Or(r.image, "area21/bridge") + ":0123456789abcdef"), nil
 	}
 	return nil, nil
 }

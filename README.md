@@ -39,6 +39,7 @@ a21 add demo bitcoind           # add one part at a time; also your own, as in -
 a21 add demo strfry
 a21 add demo strfry --name strfry-2       # another relay, at ws://strfry-2.example.com:7777
 a21 add demo alby-hub --relay strfry,strfry-2   # a wallet is told its relays (needs lnd)
+a21 add demo hostile-relay --in-front-of strfry --steps steps.yaml   # a relay that works against its users
 a21 rm demo strfry              # remove one part and its data; the rest keeps running
 a21 stop demo lnd               # switch one part off; its address and data stay
 a21 start demo lnd              # and on again; returns when it is ready
@@ -96,6 +97,29 @@ Inside `area21/`, `.mise.toml` automatically scopes `KUBECONFIG` to `~/.config/a
 KUBECONFIG=$(a21 kubeconfig) kubectl get ns
 ```
 
+## A Relay That Works Against Its Users
+
+`hostile-relay` stands in front of a relay of the lab and looks like any other relay to whoever uses it. Tell a wallet or a client to use it, and see how it copes:
+
+```bash
+a21 add demo hostile-relay --in-front-of strfry --steps lose-answers.yaml
+a21 add demo alby-hub --relay hostile-relay
+```
+
+```yaml
+# lose-answers.yaml: the wallet pays, and the app never hears of it
+steps:
+  - do: drop        # drop, delay, repeat, change or hang-up
+    from: relay     # relay: on its way to a client; client: sent by one
+    kind: 23195     # only events of this kind; or message: REQ, EOSE, ...; neither: everything
+    skip: 2         # leave the first two alone
+    times: 1        # act once; without it, always
+```
+
+`delay` and `repeat` take `wait: 5s`; later messages that are not delayed overtake it, which is how to put them out of order, while messages with the same delay keep theirs. An event dropped from a client can be answered with `say: accepted` or `say: refused`; without `say` the client hears nothing. `change` replaces one letter of the content on its way to a client and keeps the signature, so a client that checks it notices. The first step that fits a message and still has a turn acts on it. A step counts, for `skip` and `times`, only messages that no earlier step acted on. Turns are counted over all connections and start again when the part does. A step that could never act is refused. Without `--steps` it passes everything on, and it never loses a message by itself: when it cannot deliver one, it ends the connection.
+
+It holds no key, so it cannot read encrypted content or sign for anybody, like the operator of a real relay. Its log, on the lab dashboard, has one line per message with what such an operator sees: address, kind, author, receiver and size, and what it did with it. It cannot stand in front of a relay that asks for a login, because a login names the relay it is meant for. The first `add` builds its image and needs the internet for that.
+
 ## A Transaction No Block Takes
 
 The `bitcoind` part is the only miner of a lab. Outside there are many, so one that misses a transaction does not matter. Here a payment or a channel stays unconfirmed when that one miner never hears of it, however many blocks you mine, while the `bitcoind` of every Lightning node holds the transaction. Bitcoin Core announces a transaction to the peers it has at that moment and does not repeat it to one that comes back. It happens in two cases:
@@ -141,6 +165,8 @@ data: /var/lib/relay   # an empty folder for each lab; hides what the image has 
 A `local` relay needs no container: start it yourself, on any address `a21` can reach. The lab reaches it through `a21`, so `up` stays in the foreground and Ctrl-C takes that lab down; restarting your relay in between is fine. It takes only `health` and `metrics` from the fields after `port`, and it is not the way to measure load, because every byte passes through a port-forward; one client that stops reading a heavy stream can hold up the others for up to half a minute. Every `local:<port>` is called `local-relay` on the scorecard, so give each relay its own name in a part file when you test more than one.
 
 Results go to the scorecard under the relay's own name as target, never under `baseline`. `--require-auth` checks that your relay demands a login; switching that on is up to its own settings. Each build stays in Docker and on the nodes as `a21-part/<name>:<id>`.
+
+Small defects that are known and left are in [docs/known-issues.md](docs/known-issues.md), and what was measured in [docs/measurements.md](docs/measurements.md).
 
 ## Go Harness Usage
 

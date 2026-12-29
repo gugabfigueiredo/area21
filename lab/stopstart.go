@@ -35,7 +35,7 @@ func (m *Manager) Stop(ctx context.Context, namespace, name string) (Stopped, er
 		if err := m.waitPodsGone(ctx, kc, ns, releases); err != nil {
 			return changeFailure(ctx, "stop", part.name, err)
 		}
-		out = Stopped{Part: part.name, Forgets: !part.keepsData}
+		out = Stopped{Part: part.name, Forgets: !part.keepsData && part.component != HostileRelay}
 		for _, user := range present.usersOf(part) {
 			if m, ok := present.named(user); ok && !m.stopped {
 				out.UsedBy = append(out.UsedBy, user)

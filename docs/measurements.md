@@ -1,0 +1,24 @@
+# Measurements
+
+What was tried or measured while area21 was built, and is not said in [architecture.md](architecture.md). Each holds for the versions and the machine of its day.
+
+| Date | What | Result |
+|---|---|---|
+| 2026-12-23 | A pod calling a program on this machine directly, `ufw` active | times out, for a program on 127.0.0.1 and on 0.0.0.0 |
+| 2026-12-23 | The same through the bridge | 200 of 200 requests, 20 at once |
+| 2026-12-23 | One volume per part | 3 to 4 s each, so a lab of four parts starts in 44 s instead of 27 s |
+| 2026-12-23 | `stop bitcoind` while CLN still used that part (before each node had its own) | CLN exits after about a minute and returns by itself; LND rides it out |
+| 2026-12-23 | A relay's address moves to another relay | Alby Hub keeps its open connection; it announces itself (kind 13194) only at start, so a new relay behind an old address stays silent |
+| 2026-12-23 | Alby Hub on two relays, one removed | payments go on over the other |
+| 2026-12-23 | Any kind of kill, on the lab dashboard | shown within about 5 s |
+| 2026-12-23 | Metrics that parts publish themselves | nostr-rs-relay has 48 series on `7777/metrics`; what strfry serves there is a web page |
+| 2026-12-24 | Restarting agents before servers to repair network rules, three nodes | a node stayed dead in 2 of 22 tries; servers first did not |
+| 2026-12-24 | Fixing node addresses with k3d's own `subnet` setting | fixes the server alone and can keep it from starting |
+| 2026-12-24 | Scan of 65535 ports of one part | about 1 s |
+| 2026-12-24 | One more `bitcoind` on an almost empty chain | about 45 MB of memory |
+| 2026-12-24 | A `bitcoind` started before its peer | 57 s to sync, 9 s when the peer was already up |
+| 2026-12-24 | A new part's name in the lab's name server | answers after 0.14 s |
+| 2026-12-24 | Packet counter of a pod's REJECT rule | 6 for 3 tries, and back to 0 when any pod comes or goes |
+| 2026-12-29 | Alby Hub v1.24.11, the relay loses its answer to a payment | cln-alice has the money; the app hears nothing for 30 s |
+| 2026-12-29 | The same, the relay changes the answer | cln-alice has the money; the check refuses the answer by its signature |
+| 2026-12-29 | The same, every request reaches it twice | one answer and one payment each |

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/gugabfigueiredo/area21/internal/bridge"
+	"github.com/gugabfigueiredo/area21/internal/hostile"
 	"github.com/gugabfigueiredo/area21/versions"
 )
 
@@ -39,10 +40,13 @@ var (
 
 // AddOptions configures one part to add to a running lab. Part is a name or reference as NewParts takes it.
 // Name gives a relay an address of its own. Relays names the relays a wallet uses; the only relay when empty.
+// InFrontOf and Steps are for HostileRelay: the relay it hides, the only one when empty, and a steps file in YAML.
 type AddOptions struct {
 	Part          string
 	Name          string
 	Relays        []string
+	InFrontOf     string
+	Steps         []byte
 	RequireAuth   bool
 	KeepOnFailure bool
 	Manifest      versions.Manifest
@@ -170,6 +174,10 @@ func (m *Manager) Add(ctx context.Context, namespace string, opts AddOptions) (E
 	if part, err = part.called(opts.Name); err != nil {
 		return Env{}, err
 	}
+	steps, err := readSteps(part, opts)
+	if err != nil {
+		return Env{}, err
+	}
 	kc, ns, err := m.labTarget(namespace)
 	if err != nil {
 		return Env{}, err
@@ -192,9 +200,14 @@ func (m *Manager) Add(ctx context.Context, namespace string, opts AddOptions) (E
 	if err := checkAddition(ns, present, part, persistent); err != nil {
 		return Env{}, err
 	}
-	relays, err := chooseRelays(ns, present, part, opts.Relays)
+	relays, err := chooseRelays(ns, present, part, opts)
 	if err != nil {
 		return Env{}, err
+	}
+	if part.component() == HostileRelay {
+		if part.Outside, err = hostilePart(part.Name, relays[0], steps); err != nil {
+			return Env{}, err
+		}
 	}
 	if err := checkLogin(ns, present, part, relays, opts.RequireAuth); err != nil {
 		return Env{}, err
@@ -350,7 +363,11 @@ func checkLocalLab(part Part, persistent bool) error {
 	return nil
 }
 
-func chooseRelays(ns string, present members, part Part, asked []string) ([]string, error) {
+func chooseRelays(ns string, present members, part Part, opts AddOptions) ([]string, error) {
+	asked := opts.Relays
+	if part.component() == HostileRelay && len(asked) == 0 {
+		return chooseHidden(ns, present, part, opts.InFrontOf)
+	}
 	if part.Role != RoleWallet {
 		if len(asked) > 0 {
 			return nil, fmt.Errorf("%w: --relay is for wallets, %s is not told which relays to use", ErrInvalidRelayOption, part.Name)
@@ -774,6 +791,9 @@ func (d k8sDeployment) member() (member, bool) {
 			}
 			if out.role == RoleWallet && env.Name == walletRelaysEnv {
 				out.relays = strings.Split(env.Value, ",")
+			}
+			if out.component == HostileRelay && env.Name == hostile.UpstreamEnv {
+				out.relays = []string{env.Value}
 			}
 			out.requireAuth = out.requireAuth || (env.Name == requireAuthEnv && env.Value == "true")
 		}
