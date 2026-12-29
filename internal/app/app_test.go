@@ -173,6 +173,27 @@ func TestApp_SavesBeforeItSends(t *testing.T) {
 	assert.Equal(t, []bool{true, true}, saved)
 }
 
+func TestApp_SavesAnAnswerThatSettlesNothing(t *testing.T) {
+	t.Parallel()
+	relay, book := newRelay(t, answer{silent: true}, answer{result: map[string]any{"state": "pending"}}), filepath.Join(t.TempDir(), "book")
+	settings := relay.settings(Steps{{Pay: 21, Within: wait.Time(2 * time.Second), NoAnswer: Ask}})
+	log := &logBuffer{}
+	a, err := New(settings, book, log)
+	require.NoError(t, err)
+	ctx, stop := context.WithCancel(context.Background())
+	ended := make(chan error, 1)
+	go func() { ended <- a.Run(ctx) }()
+	saved := false
+	for end := time.Now().Add(patient); !saved && time.Now().Before(end) && !strings.Contains(log.String(), "all steps done"); time.Sleep(5 * time.Millisecond) {
+		raw, err := os.ReadFile(book)
+		require.NoError(t, err)
+		saved = strings.Contains(string(raw), `"answered":true`) && strings.Contains(string(raw), `"done":false`)
+	}
+	stop()
+	require.NoError(t, <-ended)
+	assert.True(t, saved)
+}
+
 func TestApp_StoppedWhenTheAnswerComes(t *testing.T) {
 	t.Parallel()
 	relay, book := newRelay(t, answer{result: map[string]any{"preimage": preimage(0)}}), filepath.Join(t.TempDir(), "book")

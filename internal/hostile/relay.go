@@ -243,14 +243,16 @@ type delivery struct {
 	before func()
 }
 
-// WHY: after a failed write the connection takes no more messages, so it ends instead of losing them in silence https://pkg.go.dev/github.com/gorilla/websocket#hdr-Concurrency
+// WHY: after a failed write a connection takes no more messages, so the one to the relay ends; the client's may still hold events to read, and its reader ends it https://pkg.go.dev/github.com/gorilla/websocket#hdr-Concurrency
 func (d delivery) send(did string) {
 	if d.before != nil {
 		d.before()
 	}
 	if err := d.target.send(d.frame, d.raw); err != nil {
 		d.log.Info("not delivered", "did", did, "err", err.Error())
-		_ = d.target.conn.Close()
+		if d.from == FromClient {
+			_ = d.target.conn.Close()
+		}
 		return
 	}
 	d.log.Info("message", "did", did)
@@ -302,7 +304,6 @@ func (v *visit) drop(step Step, m message, d delivery) {
 	}
 	if err := v.client.send(websocket.TextMessage, answer); err != nil {
 		d.log.Info("answer not delivered", "err", err.Error())
-		_ = v.client.conn.Close()
 	}
 }
 

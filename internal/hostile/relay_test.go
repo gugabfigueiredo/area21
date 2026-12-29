@@ -106,14 +106,42 @@ func TestRelay_HangUp_SentInOnePacket(t *testing.T) {
 }
 
 func TestDelivery_FailedWrite(t *testing.T) {
-	honest := newHonestRelay(t)
-	conn := connect(t, honest.address)
-	require.NoError(t, conn.SetWriteDeadline(time.Now().Add(-time.Second)))
+	for _, tc := range []struct {
+		name          string
+		from          Sender
+		expectedError error
+	}{
+		{name: "to the relay behind - should end that connection", from: FromClient, expectedError: net.ErrClosed},
+		{name: "to a client - should leave what the client sent readable", from: FromRelay},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			conn := connect(t, newHonestRelay(t).address)
+			require.NoError(t, conn.WriteMessage(websocket.TextMessage, []byte(`["REQ","s",{}]`)))
+			require.NoError(t, conn.SetWriteDeadline(time.Now().Add(-time.Second)))
+			var log bytes.Buffer
+			delivery{from: tc.from, target: &side{conn: conn}, frame: websocket.TextMessage, raw: []byte("x"), log: slog.New(slog.NewJSONHandler(&log, nil))}.send("passed")
+			assert.Contains(t, log.String(), `"msg":"not delivered","did":"passed"`)
+			_, _, err := conn.ReadMessage()
+			require.ErrorIs(t, err, tc.expectedError)
+		})
+	}
+}
+
+func TestDelivery_CountsBeforeItWrites(t *testing.T) {
+	conn := connect(t, newHonestRelay(t).address)
 	var log bytes.Buffer
-	delivery{target: &side{conn: conn}, frame: websocket.TextMessage, raw: []byte("x"), log: slog.New(slog.NewJSONHandler(&log, nil))}.send("passed")
-	assert.Contains(t, log.String(), `"msg":"not delivered","did":"passed"`)
-	_, _, err := conn.ReadMessage()
-	require.ErrorIs(t, err, net.ErrClosed)
+	failFromNow := func() { require.NoError(t, conn.SetWriteDeadline(time.Now().Add(-time.Second))) }
+	delivery{target: &side{conn: conn}, frame: websocket.TextMessage, raw: []byte("x"), before: failFromNow, log: slog.New(slog.NewJSONHandler(&log, nil))}.send("passed")
+	assert.Contains(t, log.String(), "not delivered")
+}
+
+func TestHandover_RelayGone(t *testing.T) {
+	h, gone := newHandover(), make(chan struct{})
+	h.sent("1")
+	close(gone)
+	start := time.Now()
+	assert.False(t, h.wait(gone, patient))
+	assert.Less(t, time.Since(start), patient/2)
 }
 
 func TestRelay_HangUp_LosesWhatWasPostponed(t *testing.T) {
