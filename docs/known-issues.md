@@ -15,6 +15,13 @@ Small defects and limits that were found, judged not to block, and left. Read th
 - When `lab/network.go` is touched next: `checkNetwork` accepts a ready lab-dns without looking for the rule `lab-only`, so an emptied lab whose rule was deleted by hand gets parts without it, although `status` promises it (`status` warns once a part is there). Let it require the rule too. Reviewer P3, 2026-12-24.
 - When a lab dashboard panel for refused tries is wanted: `a21 status <lab>` prints them, the dashboard does not have them; a pushed number would be a snapshot, so it needs a reader on the node.
 
+## Actors
+
+- When `internal/hostile` is touched next (reviewer of pv-w25a-2, 2026-12-29): a visit stays open while the relay behind is frozen and its buffers are full, also when the client is gone, until that relay reads again or ends. A step that is dead only because of several earlier steps together is accepted.
+- When the app has to imitate a careful one: NIP-47 lets a request carry an `expiration`, after which the wallet ignores it. The app sends none, so a request that a relay holds back can still be paid hours later (Alby Hub ignores those older than 6 hours).
+
+- When `lab/members.go` is touched next (reviewer of pv-w25b-1, 2026-12-29, by reading): parts are known by the name of their deployment, so a relay of your own that is called `app` and was added by an older a21 is read as the simulated app, and a part file with that name is refused; give it another `--name`. And `rm` of a relay does not name the app as its user once the wallet is gone, because the app's relays are read from the wallet.
+
 ## Starting, adding and blaming parts
 
 - When `add` or `up` is touched next: a failed `add` of one part prints the logs of every other part after the reason, which buries it (seen 2026-12-24, `add` of a relay that dies, in a lab with lnd).

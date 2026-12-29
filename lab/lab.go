@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/gugabfigueiredo/area21/internal/app"
 	"github.com/gugabfigueiredo/area21/versions"
 )
 
@@ -68,6 +69,7 @@ type UpOptions struct {
 	ChartsFS      fs.FS
 
 	link *localLink
+	app  *app.Settings
 }
 
 // DownOptions configures teardown guards for a namespace deletion.
@@ -104,6 +106,7 @@ type Credentials struct {
 	ZapNostrPubKey  string
 	WalletPayerURI  string
 	WalletReaderURI string
+	WalletAppURI    string
 }
 
 // Env represents a running area21 namespace, endpoints, credentials, and resolved manifest.

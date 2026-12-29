@@ -89,8 +89,11 @@ func checkStoppable(part member) error {
 	return nil
 }
 
-// WHY: relays are left out, because a wallet or a zap service without its relay is a state worth testing (NIP-47, NIP-57), and so is a Lightning node whose own bitcoind hears of no new blocks https://github.com/lightning/bolts/blob/master/05-onchain.md
+// WHY: relays are left out, because a wallet or a zap service without its relay is a state worth testing (NIP-47, NIP-57), and so are an app without its wallet and a Lightning node whose own bitcoind hears of no new blocks https://github.com/lightning/bolts/blob/master/05-onchain.md
 func needsOf(part member) []Role {
+	if part.role == RoleApp {
+		return nil
+	}
 	for _, spec := range partSpecs() {
 		if spec.Role == part.role && spec.Name == part.component {
 			return slices.DeleteFunc(slices.Clone(spec.Needs), func(r Role) bool { return r == RoleRelay || r == RoleChain })

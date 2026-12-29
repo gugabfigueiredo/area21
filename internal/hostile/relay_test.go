@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -53,6 +54,7 @@ func TestRelay_Steps(t *testing.T) {
 		{name: "delay of what the client sends - should hand it on after the later one", steps: Steps{{Do: Delay, From: FromClient, Kind: &kind, Times: 1, Wait: Wait(150 * time.Millisecond)}}, expectedAnswers: []string{ok2, echo2, ok1, echo1}, expectedUpstream: []string{two, one}},
 		{name: "repeat after a wait - should deliver the copy after the later one", steps: Steps{{Do: Repeat, From: FromRelay, Kind: &kind, Times: 1, Wait: Wait(150 * time.Millisecond)}}, expectedAnswers: []string{ok1, echo1, ok2, echo2, echo1}, expectedUpstream: []string{one, two}},
 		{name: "same delay for all - should keep the order", steps: Steps{{Do: Delay, From: FromRelay, Wait: Wait(50 * time.Millisecond)}}, sent: []string{one, two, one, two, one, two}, expectedAnswers: []string{ok1, echo1, ok2, echo2, ok1, echo1, ok2, echo2, ok1, echo1, ok2, echo2}, expectedUpstream: []string{one, two, one, two, one, two}},
+		{name: "long delay before a short one - should deliver each when it is due", steps: Steps{{Do: Delay, From: FromRelay, Kind: &kind, Times: 1, Wait: Wait(450 * time.Millisecond)}, {Do: Delay, From: FromRelay, Kind: &kind, Times: 1, Wait: Wait(150 * time.Millisecond)}}, expectedAnswers: []string{ok1, ok2, echo2, echo1}, expectedUpstream: []string{one, two}},
 		{name: "two steps for one message - should let the second act once the first is used up", steps: Steps{{Do: Drop, From: FromClient, Kind: &kind, Times: 1}, {Do: Drop, From: FromClient, Kind: &kind, Times: 1, Say: Refused}}, expectedAnswers: []string{`["OK","2",false,"blocked: not accepted here"]`}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -101,6 +103,30 @@ func TestRelay_HangUp_SentInOnePacket(t *testing.T) {
 	require.Error(t, err)
 	time.Sleep(silence)
 	assert.Empty(t, honest.received())
+}
+
+func TestDelivery_FailedWrite(t *testing.T) {
+	honest := newHonestRelay(t)
+	conn := connect(t, honest.address)
+	require.NoError(t, conn.SetWriteDeadline(time.Now().Add(-time.Second)))
+	var log bytes.Buffer
+	delivery{target: &side{conn: conn}, frame: websocket.TextMessage, raw: []byte("x"), log: slog.New(slog.NewJSONHandler(&log, nil))}.send("passed")
+	assert.Contains(t, log.String(), `"msg":"not delivered","did":"passed"`)
+	_, _, err := conn.ReadMessage()
+	require.ErrorIs(t, err, net.ErrClosed)
+}
+
+func TestRelay_HangUp_LosesWhatWasPostponed(t *testing.T) {
+	kind := 1
+	honest, log := newHonestRelay(t), &syncBuffer{}
+	client := connect(t, serve(t, honest.address, Steps{{Do: Delay, From: FromRelay, Kind: &kind, Wait: Wait(time.Hour)}, {Do: HangUp, From: FromClient, Message: "CLOSE"}}, log))
+	require.NoError(t, client.WriteMessage(websocket.TextMessage, []byte(`["EVENT",`+event("1", 1)+`]`)))
+	assert.Equal(t, []string{`["OK","1",true,"honest"]`}, answers(client, 1))
+	time.Sleep(silence)
+	require.NoError(t, client.WriteMessage(websocket.TextMessage, []byte(`["CLOSE","s"]`)))
+	assert.Eventually(t, func() bool {
+		return strings.Contains(log.String(), `"did":"delayed","err":"the connection ended first"`)
+	}, patient, 10*time.Millisecond)
 }
 
 func TestRelay_SlowSides(t *testing.T) {
@@ -221,14 +247,48 @@ func TestImage_FollowsItsSteps(t *testing.T) {
 	assert.Equal(t, []string{`["OK","1",false,"blocked: not accepted here"]`}, answers(client, 1))
 }
 
-func TestRelay_ClientLeavesWhileItsEventIsDelayed(t *testing.T) {
-	t.Parallel()
+func TestRelay_ClientLeavesAtOnce(t *testing.T) {
 	kind := 1
-	honest := newHonestRelay(t)
-	client := connect(t, serve(t, honest.address, Steps{{Do: Delay, From: FromClient, Kind: &kind, Wait: Wait(200 * time.Millisecond)}}, io.Discard))
+	for _, tc := range []struct {
+		name  string
+		steps Steps
+	}{
+		{name: "no steps - should still deliver its events"},
+		{name: "events held back - should still deliver them", steps: Steps{{Do: Delay, From: FromClient, Kind: &kind, Wait: Wait(200 * time.Millisecond)}}},
+		{name: "events repeated - should deliver both copies", steps: Steps{{Do: Repeat, From: FromClient, Kind: &kind}}},
+		{name: "client is hung up on - should still deliver what it sent before", steps: Steps{{Do: HangUp, From: FromClient, Message: "CLOSE"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			honest, log := newHonestRelay(t), &syncBuffer{}
+			honest.handling = 100 * time.Millisecond
+			client := connect(t, serve(t, honest.address, tc.steps, log))
+			expected := []string{event("1", 1), event("2", 1)}
+			for _, ev := range expected {
+				require.NoError(t, client.WriteMessage(websocket.TextMessage, []byte(`["EVENT",`+ev+`]`)))
+			}
+			require.NoError(t, client.WriteMessage(websocket.TextMessage, []byte(`["CLOSE","s"]`)))
+			require.NoError(t, client.Close())
+			if tc.steps != nil && tc.steps[0].Do == Repeat {
+				expected = []string{expected[0], expected[0], expected[1], expected[1]}
+			}
+			assert.Eventually(t, func() bool { return strings.Contains(log.String(), `"msg":"disconnected"`) }, patient, 10*time.Millisecond)
+			assert.Equal(t, expected, honest.received())
+			assert.NotContains(t, log.String(), "left without an answer")
+		})
+	}
+}
+
+func TestRelay_HonestRelayNeverAnswers(t *testing.T) {
+	t.Parallel()
+	honest, log := newHonestRelay(t), &syncBuffer{}
+	honest.handling = time.Hour
+	client := connect(t, serve(t, honest.address, nil, log))
 	require.NoError(t, client.WriteMessage(websocket.TextMessage, []byte(`["EVENT",`+event("1", 1)+`]`)))
 	require.NoError(t, client.Close())
-	assert.Eventually(t, func() bool { return len(honest.received()) == 1 }, patient, 10*time.Millisecond)
+	assert.Eventually(t, func() bool {
+		return strings.Contains(log.String(), "left without an answer to every event") && strings.Contains(log.String(), `"msg":"disconnected"`)
+	}, patient, 10*time.Millisecond)
 }
 
 func TestRelay_HonestRelayCloses(t *testing.T) {
@@ -395,14 +455,15 @@ func answers(conn *websocket.Conn, expected int) []string {
 }
 
 type honestRelay struct {
-	address string
-	stored  int
-	filler  string
-	pause   time.Duration
-	mu      sync.Mutex
-	events  []string
-	reqs    []string
-	closed  error
+	address  string
+	stored   int
+	filler   string
+	pause    time.Duration
+	handling time.Duration
+	mu       sync.Mutex
+	events   []string
+	reqs     []string
+	closed   error
 }
 
 func newHonestRelay(t *testing.T) *honestRelay {
@@ -446,6 +507,23 @@ func (h *honestRelay) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	})
 	time.Sleep(h.pause)
 	say := func(text string) { _ = conn.WriteMessage(websocket.TextMessage, []byte(text)) }
+	gone, turns := make(chan struct{}), make(chan func(), 100)
+	defer close(gone)
+	go func() {
+		for {
+			select {
+			case <-gone:
+				return
+			case handle := <-turns:
+				select {
+				case <-gone:
+					return
+				case <-time.After(h.handling):
+					handle()
+				}
+			}
+		}
+	}()
 	for {
 		frame, raw, err := conn.ReadMessage()
 		if err != nil {
@@ -457,11 +535,18 @@ func (h *honestRelay) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		switch m := read(raw); m.Type {
 		case "EVENT":
 			ev := string(bytes.TrimSuffix(bytes.TrimPrefix(raw, []byte(`["EVENT",`)), []byte("]")))
-			h.mu.Lock()
-			h.events = append(h.events, ev)
-			h.mu.Unlock()
-			say(`["OK","` + m.ID + `",true,"honest"]`)
-			say(`["EVENT","s",` + ev + `]`)
+			handle := func() {
+				h.mu.Lock()
+				h.events = append(h.events, ev)
+				h.mu.Unlock()
+				say(`["OK","` + m.ID + `",true,"honest"]`)
+				say(`["EVENT","s",` + ev + `]`)
+			}
+			if h.handling > 0 {
+				turns <- handle
+				continue
+			}
+			handle()
 		case "REQ":
 			h.mu.Lock()
 			h.reqs = append(h.reqs, fmt.Sprint(req.URL, " ", frame))
@@ -471,6 +556,9 @@ func (h *honestRelay) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 			}
 			say(`["EOSE","s"]`)
 		case "CLOSE":
+			if h.handling > 0 {
+				continue
+			}
 			_ = conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.ClosePolicyViolation, "bye"), time.Now().Add(time.Second))
 			return
 		}

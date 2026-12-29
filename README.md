@@ -116,9 +116,44 @@ steps:
     times: 1        # act once; without it, always
 ```
 
-`delay` and `repeat` take `wait: 5s`; later messages that are not delayed overtake it, which is how to put them out of order, while messages with the same delay keep theirs. An event dropped from a client can be answered with `say: accepted` or `say: refused`; without `say` the client hears nothing. `change` replaces one letter of the content on its way to a client and keeps the signature, so a client that checks it notices. The first step that fits a message and still has a turn acts on it. A step counts, for `skip` and `times`, only messages that no earlier step acted on. Turns are counted over all connections and start again when the part does. A step that could never act is refused. Without `--steps` it passes everything on, and it never loses a message by itself: when it cannot deliver one, it ends the connection.
+`delay` and `repeat` take `wait: 5s`; later messages that are not delayed overtake it, which is how to put them out of order, while messages with the same delay keep theirs. An event dropped from a client can be answered with `say: accepted` or `say: refused`; without `say` the client hears nothing. `change` replaces one letter of the content on its way to a client and keeps the signature, so a client that checks it notices. The first step that fits a message and still has a turn acts on it. A step counts, for `skip` and `times`, only messages that no earlier step acted on. Turns are counted over all connections and start again when the part does. Relays hand stored events to everybody who connects, old answers of a wallet too, and those use up turns: for steps that count, use a lab without earlier payments, or leave out `times`. A step that could never act is refused. Without `--steps` it passes everything on, and it never loses a message by itself: when it cannot deliver one, it ends the connection.
 
 It holds no key, so it cannot read encrypted content or sign for anybody, like the operator of a real relay. Its log, on the lab dashboard, has one line per message with what such an operator sees: address, kind, author, receiver and size, and what it did with it. It cannot stand in front of a relay that asks for a login, because a login names the relay it is meant for. The first `add` builds its image and needs the internet for that.
+
+## An App That Pays
+
+`app` plays an app that pays through a wallet, such as a shop's checkout. Its steps say what it buys, and what it does when the wallet does not answer:
+
+```bash
+a21 add demo app --steps buy.yaml      # needs cln and a wallet in the lab
+kubectl --kubeconfig ~/.config/area21/kubeconfig.yaml -n a21-demo logs deploy/app
+```
+
+```yaml
+# buy.yaml
+steps:
+  - pay: 21                  # sat, for one invoice of cln-alice
+    times: 3                 # purchases like this one, one after another; default 1
+    wait: 5s                 # before each of them; default 0s
+    within: 10s              # how long each try may take, reaching a relay included; default 30s
+    no-answer: same-invoice  # what it does then; default give-up
+    tries: 2                 # how often it does that; default 1
+```
+
+| `no-answer` | What the app does |
+|---|---|
+| `give-up` | nothing more |
+| `ask` | asks the wallet with `lookup_invoice` |
+| `same-invoice` | asks the wallet to pay the same invoice again |
+| `new-invoice` | buys again with a new invoice: a careless app, there on purpose |
+
+Its log says what it `sent`, what it `received` and what it did with that, and what it `believes` about each invoice: `paid`, `not paid` or `unknown`. It believes `paid` only with the preimage, and it takes every refusal of a payment for `not paid`, because Nostr Wallet Connect has no error for "maybe". When it asks, it takes `NOT_FOUND` for `not paid` too, but goes on asking while it has tries, because the payment request may still be on its way. What it believes can be wrong, which is the point. The truth is with cln-alice:
+
+```bash
+kubectl --kubeconfig ~/.config/area21/kubeconfig.yaml -n a21-demo exec -c lightningd deploy/cln-alice -- lightning-cli --network=regtest listinvoices
+```
+
+It has a connection of its own to the wallet, which may spend 10,000 sat in total, and uses the relays named in it. It remembers what it did over `stop` and `start`: a request that was waiting for its answer counts as not answered, and nothing done is done again. To run other steps, remove it and add it again. All its invoices, 50 at most, are made when it is added.
 
 ## A Transaction No Block Takes
 

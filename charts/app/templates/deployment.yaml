@@ -1,0 +1,51 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: app
+  labels:
+    app.kubernetes.io/name: app
+    app.kubernetes.io/managed-by: area21
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: app
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: app
+        app.kubernetes.io/managed-by: area21
+    spec:
+      enableServiceLinks: false
+      {{- if .Values.dns.server }}
+      dnsPolicy: None
+      dnsConfig:
+        nameservers: [{{ .Values.dns.server | quote }}]
+        searches: [{{ .Values.dns.domain | quote }}]
+      {{- end }}
+      securityContext:
+        fsGroup: 10001
+      containers:
+        - name: app
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: Never
+          env:
+            - name: A21_APP_SETTINGS
+              value: /settings/app.json
+            - name: A21_APP_BOOK
+              value: /data/book.json
+          volumeMounts:
+            - name: settings
+              mountPath: /settings
+              readOnly: true
+            - name: data
+              mountPath: /data
+      volumes:
+        - name: settings
+          secret:
+            secretName: {{ .Values.secretName }}
+        - name: data
+          persistentVolumeClaim:
+            claimName: app-data

@@ -1,0 +1,9 @@
+image:
+  repository: area21/app
+  tag: ""
+
+secretName: app-secrets
+
+dns:
+  server: ""
+  domain: example.com

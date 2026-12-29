@@ -20,6 +20,10 @@ const (
 
 	// WalletBudgetSat is the total the payer connection may spend.
 	WalletBudgetSat = 100
+	// AppBudgetSat is the total the connection of the simulated app may spend.
+	AppBudgetSat = 10_000
+
+	connectionsSuffix = "-connections"
 )
 
 // ErrUnknownWalletVariant reports a wallet name area21 has no deployer for.
@@ -50,6 +54,7 @@ type walletGrant struct {
 var walletGrants = []walletGrant{
 	{name: "payer", methods: []string{"get_info", "pay_invoice", "make_invoice", "lookup_invoice"}, budgetSat: WalletBudgetSat},
 	{name: "reader", methods: []string{"get_info"}},
+	{name: appGrant, methods: []string{"get_info", "pay_invoice", "make_invoice", "lookup_invoice"}, budgetSat: AppBudgetSat},
 }
 
 // WalletVariants lists the supported wallet services in name order.
@@ -86,7 +91,14 @@ func (m *Manager) deployWallet(ctx context.Context, variant WalletVariant, t wal
 	if len(uris) != len(t.grants) {
 		return fmt.Errorf("%s gave %d wallet connections, want %d", variant, len(uris), len(t.grants))
 	}
-	creds.WalletPayerURI, creds.WalletReaderURI = uris[0], uris[1]
+	connections := map[string][]byte{}
+	for i, grant := range t.grants {
+		connections[grant.name] = []byte(uris[i])
+	}
+	if err := m.createSecret(ctx, t.kc, t.ns, string(variant)+connectionsSuffix, connections); err != nil {
+		return err
+	}
+	creds.WalletPayerURI, creds.WalletReaderURI, creds.WalletAppURI = uris[0], uris[1], uris[2]
 	return nil
 }
 

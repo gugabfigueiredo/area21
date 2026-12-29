@@ -40,7 +40,7 @@ var (
 
 // AddOptions configures one part to add to a running lab. Part is a name or reference as NewParts takes it.
 // Name gives a relay an address of its own. Relays names the relays a wallet uses; the only relay when empty.
-// InFrontOf and Steps are for HostileRelay: the relay it hides, the only one when empty, and a steps file in YAML.
+// InFrontOf is the relay that HostileRelay hides, the only one when empty. Steps is a steps file in YAML for HostileRelay or AppPart.
 type AddOptions struct {
 	Part          string
 	Name          string
@@ -127,7 +127,7 @@ func (ms members) filling(role Role) (member, bool) {
 
 func (ms members) needing(role Role) []string {
 	var out []string
-	for _, spec := range partSpecs() {
+	for _, spec := range knownSpecs() {
 		if m, ok := ms.filling(spec.Role); ok && m.name == spec.Name && slices.Contains(spec.Needs, role) {
 			out = append(out, m.name)
 		}
@@ -205,7 +205,7 @@ func (m *Manager) Add(ctx context.Context, namespace string, opts AddOptions) (E
 		return Env{}, err
 	}
 	if part.component() == HostileRelay {
-		if part.Outside, err = hostilePart(part.Name, relays[0], steps); err != nil {
+		if part.Outside, err = hostilePart(part.Name, relays[0], steps.hostile); err != nil {
 			return Env{}, err
 		}
 	}
@@ -225,6 +225,11 @@ func (m *Manager) Add(ctx context.Context, namespace string, opts AddOptions) (E
 	}
 	if up, err = m.prepareOutsideParts(ctx, kc, up); err != nil {
 		return Env{}, err
+	}
+	if part.Role == RoleApp {
+		if up, err = m.prepareApp(ctx, kc, ns, up, steps.app); err != nil {
+			return Env{}, err
+		}
 	}
 	if up.Parts.local() != nil {
 		up.link = &localLink{relay: part.Name, owner: up.Parts.local().owner}
@@ -553,7 +558,9 @@ func partReleases(role Role, name string) (releases, secrets []string) {
 	case RoleZap:
 		return []string{zapNode}, []string{zapSecretName}
 	case RoleWallet:
-		return []string{name}, []string{name + "-secrets"}
+		return []string{name}, []string{name + "-secrets", name + connectionsSuffix}
+	case RoleApp:
+		return []string{AppPart}, []string{appSecretName}
 	}
 	return nil, nil
 }
@@ -717,11 +724,22 @@ func membersByLab(deployments []k8sDeployment) map[string]members {
 		byLab[ns] = append(byLab[ns], found)
 	}
 	for _, ms := range byLab {
+		ms.shareWalletRelays()
 		slices.SortFunc(ms, func(a, b member) int {
 			return cmp.Or(slices.Index(deployOrder, a.role)-slices.Index(deployOrder, b.role), strings.Compare(a.name, b.name))
 		})
 	}
 	return byLab
+}
+
+// shareWalletRelays notes that an app uses the relays of the wallet whose connection it holds.
+func (ms members) shareWalletRelays() {
+	wallet, ok := ms.filling(RoleWallet)
+	for i := range ms {
+		if ok && ms[i].role == RoleApp {
+			ms[i].relays = wallet.relays
+		}
+	}
 }
 
 type k8sDeployment struct {
@@ -765,7 +783,7 @@ func (d k8sDeployment) member() (member, bool) {
 	if variant := labels[relayVariantLabel]; variant != "" {
 		out.role, out.name, out.component = RoleRelay, d.Metadata.Name, variant
 	}
-	for _, spec := range partSpecs() {
+	for _, spec := range knownSpecs() {
 		if spec.Role == RoleRelay {
 			continue
 		}

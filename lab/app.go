@@ -1,0 +1,114 @@
+package lab
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"strconv"
+
+	"github.com/gugabfigueiredo/area21/internal/app"
+	"github.com/gugabfigueiredo/area21/versions"
+)
+
+const (
+	// AppPart is the part that plays an app which pays over Nostr Wallet Connect.
+	AppPart = "app"
+
+	appGrant       = "app"
+	appSecretName  = "app-secrets"
+	appSettingsKey = "app.json"
+	appImageRepo   = "area21/app"
+)
+
+func (m *Manager) prepareApp(ctx context.Context, kc, ns string, opts UpOptions, steps app.Steps) (UpOptions, error) {
+	present, err := m.labMembers(ctx, kc, ns)
+	if err != nil {
+		return UpOptions{}, err
+	}
+	wallet, _ := present.filling(RoleWallet)
+	connection, err := m.walletConnection(ctx, kc, ns, wallet.name)
+	if err != nil {
+		return UpOptions{}, err
+	}
+	cluster, err := localClusterName(kc, m.opts.Context)
+	if err != nil {
+		return UpOptions{}, err
+	}
+	image, err := m.ownImage(ctx, cluster, AppPart, appImageRepo, app.WriteSource)
+	if err != nil {
+		return UpOptions{}, fmt.Errorf("prepare %s: %w", AppPart, err)
+	}
+	opts.Manifest.Components = maps.Clone(opts.Manifest.Components)
+	if opts.Manifest.Components == nil {
+		opts.Manifest.Components = map[string]versions.Component{}
+	}
+	opts.Manifest.Components[AppPart] = image
+	opts.app = &app.Settings{Connection: connection, Steps: steps}
+	return opts, nil
+}
+
+func (m *Manager) walletConnection(ctx context.Context, kc, ns, wallet string) (string, error) {
+	name := wallet + connectionsSuffix
+	out, err := m.runner.Run(ctx, "kubectl", m.kubectlArgs(kc, "-n", ns, "get", "secret", name, "--ignore-not-found=true", "-o", "jsonpath={.data."+appGrant+"}")...)
+	if err != nil {
+		return "", fmt.Errorf("read the connections of %s: %w", wallet, err)
+	}
+	connection, err := base64.StdEncoding.DecodeString(string(out))
+	if err != nil {
+		return "", fmt.Errorf("read the connections of %s: %w", wallet, err)
+	}
+	if len(connection) == 0 {
+		return "", fmt.Errorf("%w: %s in %s has no connection for an app, because an older a21 added it; remove it and add it again", ErrInvalidParts, wallet, ns)
+	}
+	return string(connection), nil
+}
+
+func (m *Manager) deployApp(ctx context.Context, d *deployment) (string, error) {
+	settings := *d.opts.app
+	batch, err := randomSecret()
+	if err != nil {
+		return AppPart, fmt.Errorf("%w: name the invoices: %w", ErrLabFault, err)
+	}
+	for i, sat := range settings.Steps.Prices() {
+		invoice, err := m.shopInvoice(ctx, d.kc, d.ns, fmt.Sprintf("a21-app-%s-%d", batch[:8], i+1), sat)
+		if err != nil {
+			return "cln", err
+		}
+		settings.Invoices = append(settings.Invoices, invoice)
+	}
+	raw, err := json.Marshal(settings)
+	if err != nil {
+		return AppPart, fmt.Errorf("encode the settings of %s: %w", AppPart, err)
+	}
+	if err := m.createSecret(ctx, d.kc, d.ns, appSecretName, map[string][]byte{appSettingsKey: raw}); err != nil {
+		return AppPart, err
+	}
+	image := d.opts.Manifest.Components[AppPart]
+	args := m.partArgs(d.kc, d.ns, AppPart, d.charts, AppPart,
+		"--set-string", "image.repository="+image.Repository,
+		"--set-string", "image.tag="+image.Tag,
+		"--set-string", "secretName="+appSecretName,
+	)
+	if err := m.installRelease(ctx, d.kc, d.ns, AppPart, args); err != nil {
+		return AppPart, fmt.Errorf("helm install %s: %w", AppPart, err)
+	}
+	return AppPart, nil
+}
+
+func (m *Manager) shopInvoice(ctx context.Context, kc, ns, label string, sat int) (app.Invoice, error) {
+	out, err := m.clnCLI(ctx, kc, ns, clnAliceNode, "invoice", strconv.Itoa(sat*1000), label, "area21 shop")
+	if err != nil {
+		return app.Invoice{}, fmt.Errorf("cln-alice invoice: %w", err)
+	}
+	var invoice app.Invoice
+	if err := json.Unmarshal(out, &invoice); err != nil {
+		return app.Invoice{}, fmt.Errorf("cln-alice parse invoice: %w", err)
+	}
+	if invoice.Bolt11 == "" || invoice.Hash == "" {
+		return app.Invoice{}, errors.New("cln-alice returned an incomplete invoice")
+	}
+	return invoice, nil
+}

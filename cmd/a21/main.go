@@ -516,7 +516,7 @@ func printParts(stdout io.Writer, env lab.Env) {
 	}
 	if env.Parts.Has(lab.RoleWallet) {
 		fmt.Fprintf(stdout, "wallet=%s wallet_budget_sat=%d\n", env.Wallet, lab.WalletBudgetSat)
-		fmt.Fprintf(stdout, "wallet_payer_uri=%s\nwallet_reader_uri=%s\n", env.Credentials.WalletPayerURI, env.Credentials.WalletReaderURI)
+		fmt.Fprintf(stdout, "wallet_payer_uri=%s\nwallet_reader_uri=%s\nwallet_app_uri=%s\n", env.Credentials.WalletPayerURI, env.Credentials.WalletReaderURI, env.Credentials.WalletAppURI)
 	}
 }
 
@@ -556,7 +556,7 @@ func runAdd(ctx context.Context, args []string, stdout, stderr io.Writer, d deps
 	relays := fs.String("relay", "", "relays a wallet uses, by name, separated by commas (default: the only relay)")
 	requireAuth := fs.Bool("require-auth", false, "require NIP-42 login on khatru")
 	inFrontOf := fs.String("in-front-of", "", "relay that "+lab.HostileRelay+" hides, by name (default: the only relay)")
-	stepsFile := fs.String("steps", "", "file with what "+lab.HostileRelay+" does to the messages (default: it passes on everything)")
+	stepsFile := fs.String("steps", "", "file with what an actor does: "+lab.AppPart+" needs one, and without one "+lab.HostileRelay+" passes on everything")
 	keepOnFailure := fs.Bool("keep-on-failure", false, "keep the part if it does not start")
 	file := fs.String("file", "", "path to versions.yaml (defaults to embedded manifest)")
 	overrides := overrideMap{}
@@ -566,7 +566,7 @@ func runAdd(ctx context.Context, args []string, stdout, stderr io.Writer, d deps
 		return err
 	}
 	if len(rest) != 2 {
-		return fmt.Errorf("%w: add takes <lab> <part>; parts: %s, "+lab.HostileRelay+", or your own as in up --relay", errUsage, strings.Join(lab.PartNames(), ", "))
+		return fmt.Errorf("%w: add takes <lab> <part>; parts: %s, or your own as in up --relay", errUsage, strings.Join(slices.Concat(lab.PartNames(), lab.ActorNames()), ", "))
 	}
 	parts, err := lab.ParsePart(rest[1])
 	if err != nil {
@@ -588,8 +588,8 @@ func runAdd(ctx context.Context, args []string, stdout, stderr io.Writer, d deps
 	}
 	mgr := lab.NewManager(d.labRun, lab.Options{Kubeconfig: kc, Context: *kubeCtx, Notice: notice(stderr)})
 	announceOutside(stderr, parts)
-	if parts.Filling(lab.RoleRelay) == lab.HostileRelay {
-		fmt.Fprintf(stderr, "a21: preparing %s; a first build can take a minute\n", lab.HostileRelay)
+	if name := parts.String(); slices.Contains(lab.ActorNames(), name) {
+		fmt.Fprintf(stderr, "a21: preparing %s; a first build can take a minute\n", name)
 	}
 	env, err := mgr.Add(ctx, labNamespace(rest[0]), lab.AddOptions{
 		Part: rest[1], Name: *name, Relays: splitList(*relays), InFrontOf: *inFrontOf, Steps: steps, RequireAuth: *requireAuth, KeepOnFailure: *keepOnFailure, Manifest: m, ChartsFS: area21.ChartsFS(),
@@ -599,6 +599,9 @@ func runAdd(ctx context.Context, args []string, stdout, stderr io.Writer, d deps
 	}
 	fmt.Fprintf(stdout, "namespace=%s run_id=%s added=%s\n", env.Namespace, env.RunID, env.Parts)
 	printParts(stdout, env)
+	if env.Parts.Has(lab.RoleApp) {
+		fmt.Fprintf(stdout, "app_log=kubectl --kubeconfig %s -n %s logs deploy/%s\n", env.Kubeconfig, env.Namespace, lab.AppPart)
+	}
 	warnNetworkRules(ctx, stderr, d.labRun, kc, *kubeCtx)
 	return holdLocal(ctx, mgr, &env, stderr, "removes it from the lab", "removed "+env.Parts.String()+" from "+env.Namespace)
 }

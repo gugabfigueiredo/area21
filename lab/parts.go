@@ -29,9 +29,10 @@ const (
 	RoleRelay  Role = "relay"
 	RoleZap    Role = "zap"
 	RoleWallet Role = "wallet"
+	RoleApp    Role = "app"
 )
 
-var deployOrder = []Role{RoleChain, RoleCLN, RoleLND, RoleRelay, RoleZap, RoleWallet}
+var deployOrder = []Role{RoleChain, RoleCLN, RoleLND, RoleRelay, RoleZap, RoleWallet, RoleApp}
 
 // ErrInvalidParts reports a list of parts that cannot form a lab.
 var ErrInvalidParts = errors.New("invalid parts")
@@ -52,6 +53,16 @@ func partSpecs() []Part {
 	return specs
 }
 
+// actorSpecs lists the parts that play somebody. They join a running lab, and versions.yaml has no image of them.
+func actorSpecs() []Part {
+	return []Part{
+		{Name: HostileRelay, Role: RoleRelay},
+		{Name: AppPart, Role: RoleApp, Needs: []Role{RoleCLN, RoleWallet}},
+	}
+}
+
+func knownSpecs() []Part { return append(partSpecs(), actorSpecs()...) }
+
 // Parts is the set of parts of one lab, in the order they are deployed.
 type Parts []Part
 
@@ -67,8 +78,11 @@ func NewParts(names ...string) (Parts, error) {
 		if err != nil {
 			return nil, err
 		}
-		if part.Name == HostileRelay {
+		switch part.Name {
+		case HostileRelay:
 			return nil, fmt.Errorf("%w: %s stands in front of a relay that runs; add it to the running lab", ErrInvalidParts, HostileRelay)
+		case AppPart:
+			return nil, fmt.Errorf("%w: %s uses a wallet that runs; add it to the running lab", ErrInvalidParts, AppPart)
 		}
 		if other, taken := filled[part.Role]; taken {
 			if other.Name == part.Name {
@@ -112,10 +126,7 @@ func findPart(raw string) (Part, error) {
 		return Part{Name: outside.Name, Role: outside.Role, Outside: &outside}, nil
 	}
 	name := strings.ToLower(raw)
-	if name == HostileRelay {
-		return Part{Name: HostileRelay, Role: RoleRelay}, nil
-	}
-	for _, spec := range partSpecs() {
+	for _, spec := range knownSpecs() {
 		if spec.Name == name {
 			return spec, nil
 		}
@@ -138,6 +149,11 @@ func ParsePart(raw string) (Parts, error) {
 		return nil, err
 	}
 	return Parts{part}, nil
+}
+
+// ActorNames lists the parts that play somebody and join a running lab.
+func ActorNames() []string {
+	return Parts(actorSpecs()).Components()
 }
 
 // PartNames lists every part area21 ships.

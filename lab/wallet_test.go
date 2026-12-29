@@ -53,12 +53,13 @@ func TestManager_DeployWallet(t *testing.T) {
 		assert.Subset(t, runner.releases, []string{"bitcoind", "cln-alice", "cln-bob", "lnd", "strfry", "alby-hub"})
 		assert.Equal(t, "nostr+walletconnect://area21-payer", output.WalletPayerURI)
 		assert.Equal(t, "nostr+walletconnect://area21-reader", output.WalletReaderURI)
+		assert.Equal(t, "nostr+walletconnect://area21-app", output.WalletAppURI)
 
-		var secret struct {
-			Metadata map[string]any    `json:"metadata"`
-			Data     map[string][]byte `json:"data"`
-		}
-		require.NoError(t, json.Unmarshal(runner.stdin, &secret))
+		secrets := runner.secrets(t)
+		require.Len(t, secrets, 2)
+		assert.Equal(t, "alby-hub-connections", secrets[1].Metadata["name"])
+		assert.Equal(t, map[string][]byte{"payer": []byte(output.WalletPayerURI), "reader": []byte(output.WalletReaderURI), "app": []byte(output.WalletAppURI)}, secrets[1].Data)
+		secret := secrets[0]
 		assert.Equal(t, "alby-hub-secrets", secret.Metadata["name"])
 		password := string(secret.Data["password"])
 		assert.Len(t, password, 64)
@@ -73,6 +74,10 @@ func TestManager_DeployWallet(t *testing.T) {
 			{path: "/api/apps", token: "Bearer jwt", body: map[string]any{
 				"name": "area21-reader", "scopes": []any{"get_info"},
 				"maxAmountSat": 0.0, "budgetRenewal": "never", "unlockPassword": password,
+			}},
+			{path: "/api/apps", token: "Bearer jwt", body: map[string]any{
+				"name": "area21-app", "scopes": []any{"get_info", "pay_invoice", "make_invoice", "lookup_invoice"},
+				"maxAmountSat": 10000.0, "budgetRenewal": "never", "unlockPassword": password,
 			}},
 		}, hub.calls)
 	})
@@ -144,7 +149,7 @@ func TestManager_DeployWallet_WrongConnectionCount(t *testing.T) {
 	t.Cleanup(func() { delete(walletDeployers, "one-uri") })
 	var creds Credentials
 	err := NewManager(&execRunnerStub{}, Options{}).deployWallet(context.Background(), "one-uri", walletTarget{}, &creds)
-	require.EqualError(t, err, "one-uri gave 1 wallet connections, want 2")
+	require.EqualError(t, err, "one-uri gave 1 wallet connections, want 3")
 	assert.Equal(t, Credentials{}, creds)
 }
 

@@ -2,6 +2,7 @@ package lab
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"sync"
@@ -262,12 +263,28 @@ type execRunnerStub struct {
 	releases  []string
 	peers     []string
 	stdin     []byte
+	inputs    [][]byte
 	inputErr  error
 }
 
 func (r *execRunnerStub) RunInput(_ context.Context, stdin []byte, _ string, _ ...string) ([]byte, error) {
 	r.stdin = stdin
+	r.inputs = append(r.inputs, stdin)
 	return nil, r.inputErr
+}
+
+type createdSecret struct {
+	Metadata map[string]any    `json:"metadata"`
+	Data     map[string][]byte `json:"data"`
+}
+
+func (r *execRunnerStub) secrets(t *testing.T) []createdSecret {
+	t.Helper()
+	out := make([]createdSecret, len(r.inputs))
+	for i, raw := range r.inputs {
+		require.NoError(t, json.Unmarshal(raw, &out[i]))
+	}
+	return out
 }
 
 func (r *execRunnerStub) Run(_ context.Context, name string, args ...string) ([]byte, error) {

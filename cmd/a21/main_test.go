@@ -1349,7 +1349,7 @@ func TestRunAddRemove(t *testing.T) {
 	deployment := func(name, variant string) string {
 		return `{"metadata":{"name":"` + name + `","namespace":"a21-demo"},"spec":{"template":{"metadata":{"labels":{"app.kubernetes.io/managed-by":"area21","area21.dev/relay-variant":"` + variant + `"}}}}}`
 	}
-	usagePart := "usage: add takes <lab> <part>; parts: " + strings.Join(lab.PartNames(), ", ") + ", hostile-relay, or your own as in up --relay"
+	usagePart := "usage: add takes <lab> <part>; parts: " + strings.Join(lab.PartNames(), ", ") + ", hostile-relay, app, or your own as in up --relay"
 
 	tt := []struct {
 		name           string

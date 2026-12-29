@@ -33,7 +33,8 @@ func TestManager_Add_HostileRelayRefusals(t *testing.T) {
 		{name: "relay that is not there - should list those that are", opts: AddOptions{Part: HostileRelay, InFrontOf: "khatru"}, present: deploymentList(strfry), expectedError: `invalid relay option: a21-demo has no relay called "khatru" (it has: strfry)`},
 		{name: "relay with a login - should say that it cannot log in", opts: AddOptions{Part: HostileRelay}, present: deploymentList(login), expectedError: "invalid relay option: hostile-relay cannot log in to khatru, which was added with --require-auth"},
 		{name: "relays as for a wallet - should refuse them", opts: AddOptions{Part: HostileRelay, Relays: []string{"strfry"}}, present: deploymentList(strfry), expectedError: "invalid relay option: --relay is for wallets, hostile-relay is not told which relays to use"},
-		{name: "steps for another part - should refuse them", opts: AddOptions{Part: "khatru", Steps: []byte("steps: []")}, present: deploymentList(strfry), expectedError: "invalid relay option: --in-front-of and --steps are for hostile-relay, not for khatru"},
+		{name: "steps for another part - should refuse them", opts: AddOptions{Part: "khatru", Steps: []byte("steps: []")}, present: deploymentList(strfry), expectedError: "invalid steps: only hostile-relay and app follow steps, not khatru"},
+		{name: "relay to hide for another part - should refuse it", opts: AddOptions{Part: "khatru", InFrontOf: "strfry"}, present: deploymentList(strfry), expectedError: "invalid relay option: --in-front-of is for hostile-relay, not for khatru"},
 		{name: "unknown field in the steps - should name it", opts: AddOptions{Part: HostileRelay, Steps: []byte("steps:\n  - do: drop\n    form: client\n")}, present: deploymentList(strfry), expectedError: "invalid steps: yaml: unmarshal errors:\n  line 3: field form not found in type hostile.Step"},
 		{name: "step without sense - should say which", opts: AddOptions{Part: HostileRelay, Steps: []byte("steps:\n  - {do: drop, from: client}\n  - {do: delay, from: relay}\n")}, present: deploymentList(strfry), expectedError: "invalid steps: step 2: delay needs wait, such as 5s"},
 		{name: "steps file without steps - should not pass for a hostile one", opts: AddOptions{Part: HostileRelay, Steps: []byte("# later\n")}, present: deploymentList(strfry), expectedError: "invalid steps: the file has none; leave it out for a relay that passes everything on"},
@@ -55,26 +56,26 @@ func TestManager_Add_HostileRelay(t *testing.T) {
 	kc := filepath.Join(t.TempDir(), "kc.yaml")
 	require.NoError(t, os.WriteFile(kc, []byte("current-context: k3d-area21\n"), 0o600))
 	runner := &hostileAddRunner{
-		labRunner: labRunner{execRunnerStub: execRunnerStub{replies: lightningReplies}, deployments: deploymentList(deploymentJSON("a21-demo", "khatru", "khatru", "x:1"), deploymentJSON("a21-demo", "strfry", "strfry", "x:1"), hostileJSON("front", "strfry"))},
+		labRunner: labRunner{execRunnerStub: execRunnerStub{replies: lightningReplies}, deployments: deploymentList(deploymentJSON("a21-demo", "khatru", "khatru", "x:1"), deploymentJSON("a21-demo", "strfry", "strfry", "x:1"), hostileJSON("front", "khatru"))},
 		build:     bridgeBuildRunner{image: hostileImageRepo},
 	}
 	manifest := versions.Manifest{Components: map[string]versions.Component{"coredns": {Repository: "coredns/coredns", Tag: "1"}}}
 	output, err := NewManager(runner, Options{Kubeconfig: kc}).Add(context.Background(), "a21-demo", AddOptions{
-		Part: HostileRelay, Name: "outer", InFrontOf: "front", Steps: []byte("steps: [{do: drop, from: relay, kind: 1}]"), Manifest: manifest, ChartsFS: fstest.MapFS{},
+		Part: HostileRelay, Name: "outer", InFrontOf: "strfry", Steps: []byte("steps: [{do: drop, from: relay, kind: 1}]"), Manifest: manifest, ChartsFS: fstest.MapFS{},
 	})
 	require.NoError(t, err)
 	assert.Equal(t, "outer", output.Parts.String())
 	assert.Equal(t, "ws://outer.demo.localhost:21080", output.Endpoints.NostrRelayIngress)
 	assert.Equal(t, []string{"uninstall outer", "install outer"}, runner.helm)
 	assert.Contains(t, runner.installArgs, "--set-string name=outer --set-string variant=hostile-relay --set-string runID=demo --set-string image.repository=area21/hostile-relay --set-string image.tag=0123456789abcdef")
-	assert.Contains(t, runner.installArgs, `outside={"args":null,"data":"","env":{"A21_HOSTILE_STEPS":"[{\"do\":\"drop\",\"from\":\"relay\",\"kind\":1}]","A21_HOSTILE_UPSTREAM":"ws://front.example.com:7777"},"health":"","metrics":"","name":"outer","port":7777}`)
+	assert.Contains(t, runner.installArgs, `outside={"args":null,"data":"","env":{"A21_HOSTILE_STEPS":"[{\"do\":\"drop\",\"from\":\"relay\",\"kind\":1}]","A21_HOSTILE_UPSTREAM":"ws://strfry.example.com:7777"},"health":"","metrics":"","name":"outer","port":7777}`)
 }
 
 func TestHostilePart(t *testing.T) {
 	kind := 23195
 	steps, err := readSteps(Part{Name: HostileRelay}, AddOptions{Steps: []byte("steps:\n  - {do: delay, from: relay, kind: 23195, times: 1, wait: 5s}\n")})
 	require.NoError(t, err)
-	part, err := hostilePart("strfry", "honest", steps)
+	part, err := hostilePart("strfry", "honest", steps.hostile)
 	require.NoError(t, err)
 	assert.Equal(t, &OutsidePart{Name: "strfry", Role: RoleRelay, Port: 7777, hostile: true, Env: map[string]string{
 		"A21_HOSTILE_UPSTREAM": "ws://honest.example.com:7777",

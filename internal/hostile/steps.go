@@ -5,7 +5,8 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"time"
+
+	"github.com/gugabfigueiredo/area21/internal/wait"
 )
 
 // Action is what the relay does with one message.
@@ -40,20 +41,7 @@ var messages = map[Sender][]string{
 }
 
 // Wait is a time to wait, written like 5s or 2m.
-type Wait time.Duration
-
-// UnmarshalText reads a time such as 5s.
-func (w *Wait) UnmarshalText(text []byte) error {
-	d, err := time.ParseDuration(string(text))
-	if err != nil {
-		return fmt.Errorf("wait %q is not a time such as 5s or 2m", text)
-	}
-	*w = Wait(d)
-	return nil
-}
-
-// MarshalText writes the time as UnmarshalText reads it.
-func (w Wait) MarshalText() ([]byte, error) { return []byte(time.Duration(w).String()), nil }
+type Wait = wait.Time
 
 // Step is one thing the relay does to the messages that fit it. The first step that fits a message and still has a turn acts on it.
 type Step struct {

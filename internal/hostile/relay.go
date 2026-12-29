@@ -31,6 +31,8 @@ const (
 
 	dialLimit  = 10 * time.Second
 	closeLimit = time.Second
+	// WHY: strfry drops what it has not handled yet when the connection ends, and its OK says that it has https://github.com/nostr-protocol/nips/blob/master/01.md
+	handoverLimit = 5 * time.Second
 )
 
 var errHungUp = errors.New("hung up on the client")
@@ -91,7 +93,7 @@ func (r *Relay) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	log.Info("connected", "client", req.RemoteAddr)
 	v := &visit{
 		relay: r, client: &side{conn: client}, upstream: &side{conn: upstream}, log: log,
-		toClient: newQueue(), toUpstream: newQueue(), clientGone: make(chan struct{}), upstreamGone: make(chan struct{}),
+		toClient: newQueue(), toUpstream: newQueue(), handover: newHandover(), clientGone: make(chan struct{}), upstreamGone: make(chan struct{}),
 	}
 	v.serve()
 	log.Info("disconnected")
@@ -140,6 +142,7 @@ type visit struct {
 	log          *slog.Logger
 	toClient     *queue
 	toUpstream   *queue
+	handover     *handover
 	leaving      sync.Once
 	clientGone   chan struct{}
 	upstreamGone chan struct{}
@@ -162,6 +165,9 @@ func (v *visit) serve() {
 	v.leave(nil)
 	close(lastMessage)
 	owed.Wait()
+	if !v.handover.wait(v.upstreamGone, handoverLimit) {
+		v.log.Info("left without an answer to every event")
+	}
 	v.upstream.hangUpLike(err)
 	answers.Wait()
 }
@@ -199,13 +205,16 @@ func (v *visit) pump(from Sender, source, target *side) error {
 		if err != nil {
 			return err
 		}
+		m := read(raw)
+		if from == FromRelay && m.Type == "OK" {
+			v.handover.ok(m.ID)
+		}
 		if v.clientLeft() {
 			if from == FromClient {
 				return errHungUp
 			}
 			continue
 		}
-		m := read(raw)
 		step, number := v.relay.next(from, m)
 		log := v.log.With("from", from, "type", m.Type, "size", len(raw))
 		if m.ID != "" {
@@ -217,7 +226,11 @@ func (v *visit) pump(from Sender, source, target *side) error {
 		if number > 0 {
 			log = log.With("step", number)
 		}
-		v.act(step, m, delivery{from: from, target: target, frame: frame, raw: raw, log: log})
+		d := delivery{from: from, target: target, frame: frame, raw: raw, log: log}
+		if from == FromClient && m.Type == eventMessage && m.ID != "" {
+			d.before = func() { v.handover.sent(m.ID) }
+		}
+		v.act(step, m, d)
 	}
 }
 
@@ -227,10 +240,14 @@ type delivery struct {
 	frame  int
 	raw    []byte
 	log    *slog.Logger
+	before func()
 }
 
 // WHY: after a failed write the connection takes no more messages, so it ends instead of losing them in silence https://pkg.go.dev/github.com/gorilla/websocket#hdr-Concurrency
 func (d delivery) send(did string) {
+	if d.before != nil {
+		d.before()
+	}
 	if err := d.target.send(d.frame, d.raw); err != nil {
 		d.log.Info("not delivered", "did", did, "err", err.Error())
 		_ = d.target.conn.Close()

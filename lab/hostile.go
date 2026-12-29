@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/gugabfigueiredo/area21/internal/app"
 	"github.com/gugabfigueiredo/area21/internal/hostile"
 	"gopkg.in/yaml.v3"
 )
@@ -23,31 +24,56 @@ const (
 // ErrInvalidSteps reports a steps file that an actor cannot follow.
 var ErrInvalidSteps = errors.New("invalid steps")
 
-func readSteps(part Part, opts AddOptions) (hostile.Steps, error) {
-	if part.component() != HostileRelay {
-		if opts.InFrontOf != "" || len(opts.Steps) > 0 {
-			return nil, fmt.Errorf("%w: --in-front-of and --steps are for %s, not for %s", ErrInvalidRelayOption, HostileRelay, part.Name)
+type actorSteps struct {
+	hostile hostile.Steps
+	app     app.Steps
+}
+
+func readSteps(part Part, opts AddOptions) (actorSteps, error) {
+	var steps actorSteps
+	if part.component() != HostileRelay && opts.InFrontOf != "" {
+		return steps, fmt.Errorf("%w: --in-front-of is for %s, not for %s", ErrInvalidRelayOption, HostileRelay, part.Name)
+	}
+	switch part.component() {
+	case HostileRelay:
+		if err := decodeSteps(opts.Steps, &steps.hostile); err != nil {
+			return steps, err
 		}
-		return nil, nil
+		if opts.Steps != nil && len(steps.hostile) == 0 {
+			return steps, fmt.Errorf("%w: the file has none; leave it out for a relay that passes everything on", ErrInvalidSteps)
+		}
+	case AppPart:
+		if err := decodeSteps(opts.Steps, &steps.app); err != nil {
+			return steps, err
+		}
+		if len(steps.app) == 0 {
+			return steps, fmt.Errorf("%w: %s does only what its steps say; give it a file with at least one, such as `steps: [{pay: 21}]`", ErrInvalidSteps, AppPart)
+		}
+	default:
+		if len(opts.Steps) > 0 {
+			return steps, fmt.Errorf("%w: only %s follow steps, not %s", ErrInvalidSteps, strings.Join(ActorNames(), " and "), part.Name)
+		}
 	}
+	return steps, nil
+}
+
+func decodeSteps[S interface{ Validate() error }](raw []byte, steps *S) error {
 	var file struct {
-		Steps hostile.Steps `yaml:"steps"`
+		Steps S `yaml:"steps"`
 	}
-	dec := yaml.NewDecoder(bytes.NewReader(opts.Steps))
+	dec := yaml.NewDecoder(bytes.NewReader(raw))
 	dec.KnownFields(true)
 	if err := dec.Decode(&file); err != nil && !errors.Is(err, io.EOF) {
-		return nil, fmt.Errorf("%w: %w", ErrInvalidSteps, err)
+		return fmt.Errorf("%w: %w", ErrInvalidSteps, err)
 	}
 	if err := dec.Decode(new(any)); !errors.Is(err, io.EOF) {
-		return nil, fmt.Errorf("%w: a steps file holds one document", ErrInvalidSteps)
+		return fmt.Errorf("%w: a steps file holds one document", ErrInvalidSteps)
 	}
 	if err := file.Steps.Validate(); err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrInvalidSteps, err)
+		return fmt.Errorf("%w: %w", ErrInvalidSteps, err)
 	}
-	if opts.Steps != nil && len(file.Steps) == 0 {
-		return nil, fmt.Errorf("%w: the file has none; leave it out for a relay that passes everything on", ErrInvalidSteps)
-	}
-	return file.Steps, nil
+	*steps = file.Steps
+	return nil
 }
 
 func chooseHidden(ns string, present members, part Part, asked string) ([]string, error) {

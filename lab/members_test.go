@@ -335,7 +335,7 @@ func TestManager_WalletGetsItsRelays(t *testing.T) {
 	var output []string
 	walletDeployers["other"] = func(_ context.Context, _ *Manager, t walletTarget) ([]string, error) {
 		output = t.relays
-		return []string{"payer", "reader"}, nil
+		return []string{"payer", "reader", "app"}, nil
 	}
 	t.Cleanup(func() { delete(walletDeployers, "other") })
 	manifest := versions.Manifest{Components: map[string]versions.Component{"coredns": {Repository: "coredns/coredns", Tag: "1"}}}

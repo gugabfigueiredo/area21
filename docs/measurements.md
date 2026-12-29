@@ -22,3 +22,9 @@ What was tried or measured while area21 was built, and is not said in [architect
 | 2026-12-29 | Alby Hub v1.24.11, the relay loses its answer to a payment | cln-alice has the money; the app hears nothing for 30 s |
 | 2026-12-29 | The same, the relay changes the answer | cln-alice has the money; the check refuses the answer by its signature |
 | 2026-12-29 | The same, every request reaches it twice | one answer and one payment each |
+| 2026-12-29 | Alby Hub v1.24.11, the first answer to each payment lost, the simulated app gives up (a lab without earlier payments, whose stored answers would use up the steps' turns) | the app does not know; cln-alice was paid once |
+| 2026-12-29 | The same, the app asks with `lookup_invoice` | the app knows it is paid, with the preimage |
+| 2026-12-29 | The same, the app sends the same invoice again | the wallet refuses with `INTERNAL: this invoice has already been paid`, so the app believes it is not paid, although it is |
+| 2026-12-29 | The same, the app buys again with a new invoice | the app believes it paid once; cln-alice was paid twice |
+| 2026-12-29 | A client sends 20 events to strfry and leaves at once | 16 and 17 of 20 arrive; through the hostile relay, which waits for each `OK`, 20 of 20 |
+| 2026-12-29 | The hostile relay holds a payment request back for 15 s, the simulated app is killed after 4 s | cln-alice has the money; the app, started again, does not know |

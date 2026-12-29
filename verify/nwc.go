@@ -3,28 +3,23 @@ package verify
 import (
 	"cmp"
 	"context"
-	"crypto/aes"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
 	"net/http"
-	"net/url"
 	"slices"
 	"strings"
 	"time"
 
 	"fiatjaf.com/nostr"
-	"fiatjaf.com/nostr/nip04"
-	"fiatjaf.com/nostr/nip44"
 	"github.com/gorilla/websocket"
 	"github.com/gugabfigueiredo/area21/internal/nostrwire"
+	"github.com/gugabfigueiredo/area21/internal/nwc"
 	"github.com/gugabfigueiredo/area21/lab"
 )
 
 const (
-	nwcScheme       = "nostr+walletconnect"
 	nwcPaySat       = 21
 	nwcOverSpendSat = lab.WalletBudgetSat - nwcPaySat + 11
 	nwcReceiveSat   = 5
@@ -44,23 +39,9 @@ type nwcWaits struct {
 }
 
 type nwcConnection struct {
-	waits     nwcWaits
-	wallet    nostr.PubKey
-	secret    nostr.SecretKey
-	client    nostr.PubKey
-	relayURL  string
-	encrypted string
-}
-
-type nwcReply struct {
-	ResultType string          `json:"result_type"`
-	Error      *nwcError       `json:"error"`
-	Result     json.RawMessage `json:"result"`
-}
-
-type nwcError struct {
-	Code    string `json:"code"`
-	Message string `json:"message"`
+	nwc.Connection
+	waits    nwcWaits
+	relayURL string
 }
 
 type nwcInvoice struct {
@@ -104,7 +85,7 @@ func checkNWC(ctx context.Context, client *http.Client, env lab.Env, waits nwcWa
 	samples := []MetricSample{
 		{Component: "wallet", Variant: nwcVariant(env), Name: "area21_nwc_pay_seconds", Help: "Time from a Nostr Wallet Connect payment request to its answer.", Value: settle.Seconds()},
 	}
-	return fmt.Sprintf("paid %d sat over %s, received %d sat, preimage verified, unauthorized payments refused", nwcPaySat, payer.encrypted, nwcReceiveSat), samples, nil
+	return fmt.Sprintf("paid %d sat over %s, received %d sat, preimage verified, unauthorized payments refused", nwcPaySat, payer.Encryption, nwcReceiveSat), samples, nil
 }
 
 func openNWC(ctx context.Context, env lab.Env, connection string, waits nwcWaits) (nwcConnection, error) {
@@ -116,44 +97,35 @@ func openNWC(ctx context.Context, env lab.Env, connection string, waits nwcWaits
 		return nwcConnection{}, fmt.Errorf("wallet uses relay %q, want %q", c.relayURL, want)
 	}
 	c.relayURL, c.waits = env.Endpoints.NostrRelayWS, waits
-	c.encrypted, err = waitNWCInfo(ctx, c)
+	c.Encryption, err = waitNWCInfo(ctx, c)
 	if err != nil {
 		return nwcConnection{}, err
 	}
 	return c, nil
 }
 
-// WHY: the URI format is in NIP-47 https://github.com/nostr-protocol/nips/blob/master/47.md
 func parseNWC(connection string) (nwcConnection, error) {
-	u, err := url.Parse(connection)
+	parsed, err := nwc.Parse(connection)
 	if err != nil {
-		return nwcConnection{}, errors.New("not a valid URI")
+		return nwcConnection{}, err
 	}
-	if u.Scheme != nwcScheme {
-		return nwcConnection{}, fmt.Errorf("scheme is %q, want %s", u.Scheme, nwcScheme)
+	c := nwcConnection{Connection: parsed}
+	if len(parsed.Relays) > 0 {
+		c.relayURL = parsed.Relays[0]
 	}
-	wallet, err := nostr.PubKeyFromHex(u.Host)
-	if err != nil || wallet.Hex() != u.Host {
-		return nwcConnection{}, fmt.Errorf("wallet key %q is not valid", u.Host)
-	}
-	// WHY: the library pads a short secret with zeros, and NIP-47 asks for 32 bytes https://github.com/nostr-protocol/nips/blob/master/47.md
-	secret, err := nostr.SecretKeyFromHex(u.Query().Get("secret"))
-	if err != nil || secret.Hex() != u.Query().Get("secret") {
-		return nwcConnection{}, errors.New("secret is not a 32-byte hex key")
-	}
-	return nwcConnection{wallet: wallet, secret: secret, client: secret.Public(), relayURL: u.Query().Get("relay")}, nil
+	return c, nil
 }
 
 func waitNWCInfo(ctx context.Context, c nwcConnection) (string, error) {
-	filter := nostr.Filter{Kinds: []nostr.Kind{nostr.KindNWCWalletInfo}, Authors: []nostr.PubKey{c.wallet}}
+	filter := nostr.Filter{Kinds: []nostr.Kind{nostr.KindNWCWalletInfo}, Authors: []nostr.PubKey{c.Wallet}}
 	deadline := time.Now().Add(c.waits.info)
 	for {
 		info, err := queryLatest(ctx, c.relayURL, filter)
 		if err == nil {
-			if err := checkNWCInfo(info, c.wallet); err != nil {
+			if err := nwc.CheckInfo(info, c.Wallet); err != nil {
 				return "", err
 			}
-			return nwcEncryption(info)
+			return nwc.ChooseEncryption(info)
 		}
 		if time.Now().After(deadline) {
 			return "", fmt.Errorf("wallet info: %w", err)
@@ -164,23 +136,6 @@ func waitNWCInfo(ctx context.Context, c nwcConnection) (string, error) {
 		case <-time.After(300 * time.Millisecond):
 		}
 	}
-}
-
-func checkNWCInfo(info nostr.Event, wallet nostr.PubKey) error {
-	if info.Kind != nostr.KindNWCWalletInfo {
-		return fmt.Errorf("wallet info has kind %d, want %d", info.Kind, nostr.KindNWCWalletInfo)
-	}
-	if info.PubKey != wallet {
-		return fmt.Errorf("wallet info is signed by %q, not by the wallet", info.PubKey.Hex())
-	}
-	if !signedAsIs(info) {
-		return errors.New("wallet info signature is not valid")
-	}
-	return nil
-}
-
-func signedAsIs(ev nostr.Event) bool {
-	return nostrwire.Verify(ev)
 }
 
 func queryLatest(ctx context.Context, relayURL string, filter nostr.Filter) (nostr.Event, error) {
@@ -280,24 +235,6 @@ func readRelayFrame(conn *websocket.Conn) (relayFrame, error) {
 		return relayFrame{}, fmt.Errorf("relay closed the subscription: %s", f.reason)
 	}
 	return f, nil
-}
-
-func nwcEncryption(info nostr.Event) (string, error) {
-	if !slices.Contains(strings.Fields(info.Content), "pay_invoice") && !slices.Contains(strings.Fields(info.Content), "get_info") {
-		return "", fmt.Errorf("wallet info announces no usable method: %q", info.Content)
-	}
-	// WHY: a wallet that announces no encryption speaks NIP-04 https://github.com/nostr-protocol/nips/blob/master/47.md
-	tag := info.Tags.Find("encryption")
-	if tag == nil {
-		return "nip04", nil
-	}
-	modes := strings.Fields(tag[1])
-	for _, mode := range []string{"nip44_v2", "nip04"} {
-		if slices.Contains(modes, mode) {
-			return mode, nil
-		}
-	}
-	return "", fmt.Errorf("wallet announces no known encryption: %q", tag[1])
 }
 
 func checkNWCMethods(ctx context.Context, payer, reader nwcConnection) error {
@@ -409,8 +346,8 @@ func waitNWCSettled(ctx context.Context, payer nwcConnection, hash string) error
 
 func checkNWCRefusals(ctx context.Context, client *http.Client, env lab.Env, payer, reader nwcConnection) error {
 	stranger := payer
-	stranger.secret = nostr.Generate()
-	stranger.client = stranger.secret.Public()
+	stranger.Secret = nostr.Generate()
+	stranger.Client = stranger.Secret.Public()
 	cases := []struct {
 		name      string
 		conn      nwcConnection
@@ -503,29 +440,16 @@ func (c nwcConnection) call(ctx context.Context, method string, params, dst any)
 	return nil
 }
 
-func (c nwcConnection) request(ctx context.Context, method string, params any, within time.Duration) (nwcReply, error) {
-	payload, err := json.Marshal(map[string]any{"method": method, "params": params})
+func (c nwcConnection) request(ctx context.Context, method string, params any, within time.Duration) (nwc.Reply, error) {
+	request, err := c.Request(method, params)
 	if err != nil {
-		return nwcReply{}, err
-	}
-	content, err := c.encrypt(string(payload))
-	if err != nil {
-		return nwcReply{}, fmt.Errorf("encrypt request: %w", err)
-	}
-	request := nostr.Event{
-		Kind:      nostr.KindNWCWalletRequest,
-		CreatedAt: nostr.Now(),
-		Tags:      nostr.Tags{{"p", c.wallet.Hex()}, {"encryption", c.encrypted}},
-		Content:   content,
-	}
-	if err := nostrwire.Sign(&request, c.secret); err != nil {
-		return nwcReply{}, fmt.Errorf("sign request: %w", err)
+		return nwc.Reply{}, err
 	}
 	answer, err := c.exchange(ctx, request, within)
 	if err != nil {
-		return nwcReply{}, err
+		return nwc.Reply{}, err
 	}
-	return c.open(answer, request.ID, method)
+	return c.Open(answer, request.ID, method)
 }
 
 func (c nwcConnection) exchange(ctx context.Context, request nostr.Event, within time.Duration) (nostr.Event, error) {
@@ -535,7 +459,7 @@ func (c nwcConnection) exchange(ctx context.Context, request nostr.Event, within
 	}
 	defer hangUp()
 	// WHY: answers are ephemeral, so the relay must know the subscription before the request goes out https://github.com/nostr-protocol/nips/blob/master/01.md
-	if _, err := subscribeNWC(conn, nostr.Filter{Kinds: []nostr.Kind{nostr.KindNWCWalletResponse}, Authors: []nostr.PubKey{c.wallet}, Tags: nostr.TagMap{"e": {request.ID.Hex()}}}); err != nil {
+	if _, err := subscribeNWC(conn, nostr.Filter{Kinds: []nostr.Kind{nostr.KindNWCWalletResponse}, Authors: []nostr.PubKey{c.Wallet}, Tags: nostr.TagMap{"e": {request.ID.Hex()}}}); err != nil {
 		return nostr.Event{}, err
 	}
 	if err := conn.WriteJSON([]any{"EVENT", request}); err != nil {
@@ -561,75 +485,4 @@ func (c nwcConnection) exchange(ctx context.Context, request nostr.Event, within
 			accepted = true
 		}
 	}
-}
-
-func (c nwcConnection) open(answer nostr.Event, requestID nostr.ID, method string) (nwcReply, error) {
-	if answer.Kind != nostr.KindNWCWalletResponse {
-		return nwcReply{}, fmt.Errorf("answer has kind %d, want %d", answer.Kind, nostr.KindNWCWalletResponse)
-	}
-	if answer.PubKey != c.wallet {
-		return nwcReply{}, fmt.Errorf("answer is signed by %q, not by the wallet", answer.PubKey.Hex())
-	}
-	if !signedAsIs(answer) {
-		return nwcReply{}, errors.New("answer signature is not valid")
-	}
-	if tag := answer.Tags.Find("p"); tag == nil || tag[1] != c.client.Hex() {
-		return nwcReply{}, fmt.Errorf("answer p tag is %q, want the client key", tag)
-	}
-	if tag := answer.Tags.Find("e"); tag == nil || tag[1] != requestID.Hex() {
-		return nwcReply{}, fmt.Errorf("answer e tag is %q, want the request id", tag)
-	}
-	plain, err := c.decrypt(answer.Content)
-	if err != nil {
-		return nwcReply{}, fmt.Errorf("decrypt answer: %w", err)
-	}
-	var reply nwcReply
-	if err := json.Unmarshal([]byte(plain), &reply); err != nil {
-		return nwcReply{}, fmt.Errorf("decode answer: %w", err)
-	}
-	if reply.ResultType != method {
-		return nwcReply{}, fmt.Errorf("answer is for %q, want %q", reply.ResultType, method)
-	}
-	return reply, nil
-}
-
-func (c nwcConnection) encrypt(plain string) (string, error) {
-	if c.encrypted == "nip04" {
-		key, err := nip04.ComputeSharedSecret(c.wallet, c.secret)
-		if err != nil {
-			return "", err
-		}
-		return nip04.Encrypt(plain, key)
-	}
-	key, err := nip44.GenerateConversationKey(c.wallet, c.secret)
-	if err != nil {
-		return "", err
-	}
-	return nip44.Encrypt(plain, key)
-}
-
-func nip04WholeBlocks(content string) bool {
-	text, start, _ := strings.Cut(content, "?iv=")
-	rawText, textErr := base64.StdEncoding.DecodeString(text)
-	rawStart, startErr := base64.StdEncoding.DecodeString(start)
-	return textErr == nil && startErr == nil && len(rawStart) == aes.BlockSize && len(rawText) > 0 && len(rawText)%aes.BlockSize == 0
-}
-
-func (c nwcConnection) decrypt(content string) (string, error) {
-	if c.encrypted == "nip04" {
-		key, err := nip04.ComputeSharedSecret(c.wallet, c.secret)
-		if err != nil {
-			return "", err
-		}
-		// WHY: the library panics on text that is not made of whole AES blocks https://pkg.go.dev/crypto/cipher#NewCBCDecrypter
-		if !nip04WholeBlocks(content) {
-			return "", errors.New("nip04 text is not made of whole blocks")
-		}
-		return nip04.Decrypt(content, key)
-	}
-	key, err := nip44.GenerateConversationKey(c.wallet, c.secret)
-	if err != nil {
-		return "", err
-	}
-	return nip44.Decrypt(content, key)
 }

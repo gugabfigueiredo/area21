@@ -17,6 +17,7 @@ import (
 
 	"fiatjaf.com/nostr"
 	"github.com/gorilla/websocket"
+	"github.com/gugabfigueiredo/area21/internal/nwc"
 	"github.com/gugabfigueiredo/area21/lab"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -130,7 +131,7 @@ func TestParseNWC(t *testing.T) {
 		expectedOutput nwcConnection
 		expectedError  string
 	}{
-		{name: "complete connection - should parse it", input: "nostr+walletconnect://" + wallet + "?relay=ws%3A%2F%2Fr&secret=" + secret, expectedOutput: nwcConnection{wallet: nwcWalletKey.Public(), secret: nwcPayerKey, client: nwcPayerKey.Public(), relayURL: "ws://r"}},
+		{name: "complete connection - should parse it", input: "nostr+walletconnect://" + wallet + "?relay=ws%3A%2F%2Fr&secret=" + secret, expectedOutput: nwcConnection{Connection: nwc.Connection{Wallet: nwcWalletKey.Public(), Secret: nwcPayerKey, Client: nwcPayerKey.Public(), Relays: []string{"ws://r"}}, relayURL: "ws://r"}},
 		{name: "empty connection - should fail", expectedError: `scheme is "", want nostr+walletconnect`},
 		{name: "broken URI - should fail without printing the secret", input: "nostr+walletconnect://%zz?secret=" + secret, expectedError: "not a valid URI"},
 		{name: "wallet key is too short - should fail", input: "nostr+walletconnect://beef?secret=" + secret, expectedError: `wallet key "beef" is not valid`},
@@ -151,15 +152,15 @@ func TestParseNWC(t *testing.T) {
 }
 
 func TestFailComponent_NWC(t *testing.T) {
-	nwc := "nwc nip47-pay-invoice alby-hub/khatru"
+	contract := "nwc nip47-pay-invoice alby-hub/khatru"
 	tt := []struct {
 		name           string
 		component      string
 		expectedOutput []string
 	}{
-		{name: "wallet fails - should fail only the wallet contract", component: "alby-hub", expectedOutput: []string{nwc}},
-		{name: "relay fails - should fail the relay and wallet contracts", component: "khatru", expectedOutput: []string{"nostr-relay nip11-info khatru", "nostr-relay nip01-roundtrip khatru", nwc}},
-		{name: "lnd fails - should fail the lnd and wallet contracts", component: "lnd", expectedOutput: []string{"lnd rpc-and-sync ", "cln<->lnd cross-impl-payment ", nwc}},
+		{name: "wallet fails - should fail only the wallet contract", component: "alby-hub", expectedOutput: []string{contract}},
+		{name: "relay fails - should fail the relay and wallet contracts", component: "khatru", expectedOutput: []string{"nostr-relay nip11-info khatru", "nostr-relay nip01-roundtrip khatru", contract}},
+		{name: "lnd fails - should fail the lnd and wallet contracts", component: "lnd", expectedOutput: []string{"lnd rpc-and-sync ", "cln<->lnd cross-impl-payment ", contract}},
 	}
 	for _, tc := range tt {
 		t.Run(tc.name, func(t *testing.T) {
@@ -399,8 +400,8 @@ func (w *nwcWorld) handle(request nostr.Event) *nostr.Event {
 	if (w.encryption == "nip04" || w.encryption == "none") && mode != "nip04" || w.encryption == "" && mode != "nip44_v2" {
 		return nil
 	}
-	box := nwcConnection{wallet: request.PubKey, secret: nwcWalletKey, encrypted: mode}
-	plain, err := box.decrypt(request.Content)
+	box := nwc.Connection{Wallet: request.PubKey, Secret: nwcWalletKey, Encryption: mode}
+	plain, err := box.Decrypt(request.Content)
 	if err != nil || w.dead {
 		return nil
 	}
@@ -420,7 +421,7 @@ func (w *nwcWorld) handle(request nostr.Event) *nostr.Event {
 		w.dead = true
 	}
 	var result any
-	var refusal *nwcError
+	var refusal *nwc.Error
 	switch call.Method {
 	case "get_info":
 		network, methods := "regtest", []string{"get_info", "pay_invoice"}
@@ -465,7 +466,7 @@ func (w *nwcWorld) handle(request nostr.Event) *nostr.Event {
 		reply["result_type"] = w.resultType
 	}
 	raw, _ := json.Marshal(reply)
-	content, _ := box.encrypt(string(raw))
+	content, _ := box.Encrypt(string(raw))
 	answer := &nostr.Event{Kind: nostr.KindNWCWalletResponse, CreatedAt: nostr.Now(), Content: content, Tags: nostr.Tags{{"p", request.PubKey.Hex()}, {"e", request.ID.Hex()}}}
 	if w.answer != nil {
 		w.answer(answer)
@@ -481,21 +482,21 @@ func (w *nwcWorld) handle(request nostr.Event) *nostr.Event {
 	return answer
 }
 
-func (w *nwcWorld) pay(inv *fakeInvoice, reader, stranger bool) (any, *nwcError) {
+func (w *nwcWorld) pay(inv *fakeInvoice, reader, stranger bool) (any, *nwc.Error) {
 	spent := w.spentSat
 	if w.perPaymentBudget {
 		spent = 0
 	}
-	var refusal *nwcError
+	var refusal *nwc.Error
 	switch {
 	case w.refuseAll:
-		return nil, &nwcError{Code: "PAYMENT_FAILED", Message: "no route"}
+		return nil, &nwc.Error{Code: "PAYMENT_FAILED", Message: "no route"}
 	case stranger && !w.strangerPays:
-		return nil, &nwcError{Code: "UNAUTHORIZED", Message: "no"}
+		return nil, &nwc.Error{Code: "UNAUTHORIZED", Message: "no"}
 	case reader && !w.readerPays:
-		return nil, &nwcError{Code: "RESTRICTED", Message: "no"}
+		return nil, &nwc.Error{Code: "RESTRICTED", Message: "no"}
 	case !reader && !stranger && spent+inv.msat/1000 > lab.WalletBudgetSat:
-		refusal = &nwcError{Code: "QUOTA_EXCEEDED", Message: "no"}
+		refusal = &nwc.Error{Code: "QUOTA_EXCEEDED", Message: "no"}
 		if w.budgetCode != "" {
 			refusal.Code = w.budgetCode
 		}

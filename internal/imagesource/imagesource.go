@@ -10,15 +10,44 @@ import (
 
 const goMod = "module github.com/gugabfigueiredo/area21\n\ngo 1.25\n"
 
-// Module is a dependency of an image, with its two lines of go.sum.
-type Module struct {
-	Path, Version, Sum, ModSum string
+// WHY: go:embed takes no file outside its package, so these are copies, and a test compares them with the originals https://pkg.go.dev/embed
+var (
+	//go:embed go.mod.txt
+	areaMod []byte
+	//go:embed go.sum.txt
+	areaSum []byte
+)
+
+// Files are embedded files and where each goes below the folder.
+type Files struct {
+	From embed.FS
+	To   map[string]string
 }
 
-// Write copies files, given as embedded path to path below dir, and adds a go.mod and go.sum with the modules.
-func Write(dir string, source embed.FS, files map[string]string, modules ...Module) error {
-	for from, to := range files {
-		raw, err := source.ReadFile(from)
+// Write copies files of a program that uses the standard library alone, and adds a go.mod.
+func Write(dir string, source embed.FS, files map[string]string) error {
+	if err := copyAll(dir, Files{From: source, To: files}); err != nil {
+		return err
+	}
+	return writeFile(filepath.Join(dir, "go.mod"), []byte(goMod))
+}
+
+// WriteWithModules copies files and adds the go.mod and go.sum of area21, so an image uses the same modules as a21.
+func WriteWithModules(dir string, sets ...Files) error {
+	for _, set := range sets {
+		if err := copyAll(dir, set); err != nil {
+			return err
+		}
+	}
+	if err := writeFile(filepath.Join(dir, "go.mod"), areaMod); err != nil {
+		return err
+	}
+	return writeFile(filepath.Join(dir, "go.sum"), areaSum)
+}
+
+func copyAll(dir string, set Files) error {
+	for from, to := range set.To {
+		raw, err := set.From.ReadFile(from)
 		if err != nil {
 			return fmt.Errorf("read image source: %w", err)
 		}
@@ -26,17 +55,7 @@ func Write(dir string, source embed.FS, files map[string]string, modules ...Modu
 			return err
 		}
 	}
-	mod, sum := goMod, ""
-	for _, m := range modules {
-		mod += fmt.Sprintf("\nrequire %s %s\n", m.Path, m.Version)
-		sum += fmt.Sprintf("%s %s %s\n%s %s/go.mod %s\n", m.Path, m.Version, m.Sum, m.Path, m.Version, m.ModSum)
-	}
-	if sum != "" {
-		if err := writeFile(filepath.Join(dir, "go.sum"), []byte(sum)); err != nil {
-			return err
-		}
-	}
-	return writeFile(filepath.Join(dir, "go.mod"), []byte(mod))
+	return nil
 }
 
 func writeFile(path string, raw []byte) error {
