@@ -378,6 +378,18 @@ func TestRelay_Log(t *testing.T) {
 	assert.NotContains(t, log.String(), "hello")
 }
 
+func TestRelay_Log_HeldBack(t *testing.T) {
+	t.Parallel()
+	kind, log := 1, &syncBuffer{}
+	client := connect(t, serve(t, newHonestRelay(t).address, Steps{{Do: Delay, From: FromClient, Kind: &kind, Wait: Wait(200 * time.Millisecond)}}, log))
+	require.NoError(t, client.WriteMessage(websocket.TextMessage, []byte(`["EVENT",{"id":"1","kind":1,"tags":[["e","2"]]}]`)))
+	require.Eventually(t, func() bool {
+		return strings.Contains(log.String(), `"answers":"2","step":1,"did":"held back","wait":"200ms"`)
+	}, patient, 10*time.Millisecond)
+	assert.NotContains(t, log.String(), "delayed")
+	assert.Eventually(t, func() bool { return strings.Contains(log.String(), `"answers":"2","step":1,"did":"delayed"`) }, patient, 10*time.Millisecond)
+}
+
 func TestNew_Refusals(t *testing.T) {
 	_, err := New("http://strfry:7777", nil, io.Discard)
 	require.EqualError(t, err, `"http://strfry:7777" is not a ws:// address`)
@@ -397,6 +409,7 @@ func TestRead(t *testing.T) {
 		{name: "event without a body - should know its type", raw: `["EVENT"]`, expectedOutput: message{Type: "EVENT"}},
 		{name: "malformed tags - should still know the kind", raw: `["EVENT",{"id":"1","kind":1,"tags":[1]}]`, expectedOutput: message{Type: "EVENT", ID: "1", Kind: &kind}},
 		{name: "answer to an event - should know which", raw: `["OK","1",true,""]`, expectedOutput: message{Type: "OK", ID: "1"}},
+		{name: "event about others - should know the first", raw: `["EVENT",{"id":"1","kind":1,"tags":[["e","2"],["e"],["e","3"]]}]`, expectedOutput: message{Type: "EVENT", ID: "1", Kind: &kind, Answers: "2"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) { assert.Equal(t, tc.expectedOutput, read([]byte(tc.raw))) })
 	}

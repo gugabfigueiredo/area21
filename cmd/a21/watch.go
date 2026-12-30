@@ -1,0 +1,79 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"strings"
+	"time"
+	"unicode"
+
+	"github.com/gugabfigueiredo/area21/lab"
+)
+
+func runWatch(ctx context.Context, args []string, stdout, stderr io.Writer, d deps) error {
+	fs := flag.NewFlagSet("watch", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	kubeconfig := fs.String("kubeconfig", "", "path to isolated kubeconfig")
+	kubeCtx := fs.String("context", "", "kubernetes context")
+	purchases := fs.Int("purchases", 0, "how many purchases are made while watching; more paid invoices than that is harm")
+	limit := fs.Duration("for", 0, "stop after this time, such as 2m; without it, Ctrl-C stops")
+	names, err := parseMixed(fs, args)
+	if err != nil {
+		return err
+	}
+	switch {
+	case len(names) != 1:
+		return fmt.Errorf("%w: watch requires exactly one <lab>", errUsage)
+	case *purchases < 0 || *limit < 0:
+		return fmt.Errorf("%w: --purchases and --for cannot be negative", errUsage)
+	}
+	kc, err := resolveKubeconfig(*kubeconfig)
+	if err != nil {
+		return err
+	}
+	if *limit > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, *limit)
+		defer cancel()
+	}
+	mgr := lab.NewManager(d.labRun, lab.Options{Kubeconfig: kc, Context: *kubeCtx, Notice: notice(stderr)})
+	summary, err := mgr.Watch(ctx, labNamespace(names[0]), lab.WatchOptions{Purchases: *purchases, Report: func(l lab.Light) { printLight(stdout, l) }})
+	if err == nil || errors.Is(err, lab.ErrWatchEnded) {
+		printWatchSummary(stdout, summary)
+	}
+	return err
+}
+
+func printLight(w io.Writer, l lab.Light) {
+	fmt.Fprintf(w, "%s  %-6s  %s\n", l.At.Local().Format(time.TimeOnly), strings.ToUpper(string(l.Level)), plain(l.What))
+	if l.Who != "" {
+		fmt.Fprintf(w, "          who:   %s\n", plain(l.Who))
+	}
+	for _, line := range l.Evidence {
+		fmt.Fprintf(w, "          shows: %s\n", plain(line))
+	}
+	fmt.Fprintf(w, "          next:  %s\n", l.Next)
+}
+
+// plain keeps what relays, apps and wallets wrote from steering the terminal.
+func plain(text string) string {
+	return strings.Map(func(r rune) rune {
+		if !unicode.IsPrint(r) {
+			return '?'
+		}
+		return r
+	}, text)
+}
+
+func printWatchSummary(w io.Writer, s lab.WatchSummary) {
+	fmt.Fprintf(w, "requests to a wallet: %d; lights: %d harm, %d danger, %d watch\n", s.Requests, s.Harm, s.Danger, s.Watch)
+	if s.Requests == 0 {
+		fmt.Fprintln(w, "no app asked a wallet for anything, so this says nothing about payments")
+	}
+	if s.Blinds > 0 {
+		fmt.Fprintf(w, "a21 could not see everything: %d times, listed above as BLIND\n", s.Blinds)
+	}
+}

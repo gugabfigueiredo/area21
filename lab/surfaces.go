@@ -178,6 +178,16 @@ func (p surfacePod) restarts() int {
 	return total
 }
 
+func (p surfacePod) since() time.Time {
+	var last time.Time
+	for _, c := range p.Status.Containers {
+		if c.State.Running.StartedAt.After(last) {
+			last = c.State.Running.StartedAt
+		}
+	}
+	return last
+}
+
 func (p surfacePod) same(other surfacePod) bool {
 	return other.running() && other.Metadata.Name == p.Metadata.Name && other.Status.IP == p.Status.IP && other.restarts() == p.restarts()
 }

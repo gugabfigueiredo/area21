@@ -191,6 +191,17 @@ func (c Connection) Decrypt(content string) (string, error) {
 	return nip44.Decrypt(content, key)
 }
 
+// Read opens a request or an answer of this connection, whichever encryption it uses.
+//
+// WHY: only NIP-04 text has its start value after "?iv=" https://github.com/nostr-protocol/nips/blob/master/04.md
+func (c Connection) Read(content string) (string, error) {
+	c.Encryption = modeNIP44
+	if strings.Contains(content, "?iv=") {
+		c.Encryption = modeNIP04
+	}
+	return c.Decrypt(content)
+}
+
 func nip04WholeBlocks(content string) bool {
 	text, start, _ := strings.Cut(content, "?iv=")
 	rawText, textErr := base64.StdEncoding.DecodeString(text)

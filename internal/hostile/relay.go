@@ -223,6 +223,9 @@ func (v *visit) pump(from Sender, source, target *side) error {
 		if m.Kind != nil {
 			log = log.With("kind", *m.Kind, "author", m.Author, "to", m.To)
 		}
+		if m.Answers != "" {
+			log = log.With("answers", m.Answers)
+		}
 		if number > 0 {
 			log = log.With("step", number)
 		}
@@ -263,6 +266,7 @@ func (v *visit) act(step Step, m message, d delivery) {
 	case Drop:
 		v.drop(step, m, d)
 	case Delay:
+		d.log.Info("message", "did", "held back", "wait", time.Duration(step.Wait).String())
 		v.later(step.Wait, d, "delayed")
 	case Repeat:
 		d.send("passed")

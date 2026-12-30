@@ -118,7 +118,7 @@ steps:
 
 `delay` and `repeat` take `wait: 5s`; later messages that are not delayed overtake it, which is how to put them out of order, while messages with the same delay keep theirs. An event dropped from a client can be answered with `say: accepted` or `say: refused`; without `say` the client hears nothing. `change` replaces one letter of the content on its way to a client and keeps the signature, so a client that checks it notices. The first step that fits a message and still has a turn acts on it. A step counts, for `skip` and `times`, only messages that no earlier step acted on. Turns are counted over all connections and start again when the part does. Relays hand stored events to everybody who connects, old answers of a wallet too, and those use up turns: for steps that count, use a lab without earlier payments, or leave out `times`. A step that could never act is refused. Without `--steps` it passes everything on, and it never loses a message by itself: when it cannot deliver one, it ends the connection.
 
-It holds no key, so it cannot read encrypted content or sign for anybody, like the operator of a real relay. Its log, on the lab dashboard, has one line per message with what such an operator sees: address, kind, author, receiver and size, and what it did with it. It cannot stand in front of a relay that asks for a login, because a login names the relay it is meant for. The first `add` builds its image and needs the internet for that.
+It holds no key, so it cannot read encrypted content or sign for anybody, like the operator of a real relay. Its log, on the lab dashboard, has one line per message with what such an operator sees: address, kind, author, receiver, size and which event it answers, and what it did with it; a delayed message has one line when it is held back and one when it goes on. It cannot stand in front of a relay that asks for a login, because a login names the relay it is meant for. The first `add` builds its image and needs the internet for that.
 
 ## An App That Pays
 
@@ -153,6 +153,31 @@ kubectl --kubeconfig ~/.config/area21/kubeconfig.yaml -n a21-demo exec -c lightn
 ```
 
 It has a connection of its own to the wallet, which may spend 10,000 sat in total, and uses the relays named in it. It remembers what it did over `stop` and `start`: a request that was waiting for its answer counts as not answered, and nothing done is done again. To run other steps, remove it and add it again. All its invoices, 50 at most, are made when it is added.
+
+## Warning Lights
+
+`a21 watch` runs beside a lab and warns at the first sign that a payment goes wrong, before an app that guesses does harm. Start it before the app does anything: what went wrong earlier is not shown.
+
+```bash
+a21 watch demo                          # until Ctrl-C, or --for 2m
+a21 watch demo --purchases 3            # you will buy three times: a fourth paid invoice is harm
+```
+
+```
+04:56:25  DANGER  the wallet told the app "NOT_FOUND ..." while a request that may pay it is still on its way
+          who:   the app with the connection "app" of alby-hub, invoice 6ba8e943, 31 sat
+          shows: hostile-relay still holds back request dc51947a
+          next:  an app that takes this for "not paid" pays again with a new invoice
+```
+
+| Light | Means | Comes on when |
+|---|---|---|
+| `WATCH` | something is missing or odd | a request has no answer after 5 s; a relay lost, held back, repeated or changed a message; a part went away |
+| `DANGER` | an app that guesses now guesses wrong | the invoice is paid and the app was not told, or was told no, or it was paid more than 5 s after the app asked; the wallet said yes and nobody was paid; the app asks to pay a second invoice of the same price while the first is paid or can still be paid |
+| `HARM` | it happened | more invoices are paid than `--purchases`; a wallet paid on a request that was changed on the way |
+| `BLIND` | a21 cannot see something | a relay, a log or a node cannot be read, an app uses a connection that the lab did not hand out, or it pays with a method that a21 does not judge (`multi_pay_invoice`, `pay_keysend`): no light there proves nothing |
+
+It takes nothing from the app, so it works the same for a real one, and it cannot know what an app shows its user. "Not told" means that no answer reached the app over a relay it had asked; whether the app was still listening is not visible, and neither is a notification that the wallet sent beside its answer. It only reads: it is one more subscriber on each honest relay, and it asks the nodes once a second.
 
 ## A Transaction No Block Takes
 

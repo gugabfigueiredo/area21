@@ -55,6 +55,7 @@ commands:
   mine        mine regtest blocks in an active area21 namespace
   fund        send regtest BTC from bitcoind to an address in a namespace
   surfaces    list what an outsider finds open in a lab: every TCP port of every part (surfaces <lab>)
+  watch       warn at the first sign that payments in a lab go wrong, while they do (watch <lab>)
   logs        dump pod status, Kubernetes events, and recent logs for a namespace`
 
 type deps struct {
@@ -124,6 +125,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, d deps) e
 		return runFund(ctx, args[1:], stdout, stderr, d)
 	case "surfaces":
 		return runSurfaces(ctx, args[1:], stdout, stderr, d)
+	case "watch":
+		return runWatch(ctx, args[1:], stdout, stderr, d)
 	case "logs":
 		return runLogs(ctx, args[1:], stdout, stderr, d)
 	default:

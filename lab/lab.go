@@ -165,6 +165,7 @@ type Manager struct {
 	opts      Options
 	reach     func(ctx context.Context, kc, ns, svc string, port int) (baseURL string, done func(), err error)
 	forwarder func(kc, ns string) forwarder
+	followLog func(ctx context.Context, kc, ns, part string, since time.Time, open func(), line func(string)) error
 	ownerPoll time.Duration
 }
 
@@ -184,6 +185,7 @@ func NewManager(runner Runner, opts Options) *Manager {
 	}
 	m := &Manager{runner: runner, opts: opts, ownerPoll: ownerCheckEvery}
 	m.reach = m.forwardHTTP
+	m.followLog = m.followPodLog
 	m.forwarder = func(kc, ns string) forwarder { return NewPortForwarder(kc, m.opts.Context, ns) }
 	return m
 }

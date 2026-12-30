@@ -6,11 +6,12 @@ import (
 )
 
 type message struct {
-	Type   string
-	ID     string
-	Author string
-	Kind   *int
-	To     []string
+	Type    string
+	ID      string
+	Author  string
+	Kind    *int
+	To      []string
+	Answers string
 }
 
 func read(raw []byte) message {
@@ -36,6 +37,9 @@ func read(raw []byte) message {
 	for _, tag := range event.Tags {
 		if len(tag) > 1 && tag[0] == "p" {
 			m.To = append(m.To, tag[1])
+		}
+		if len(tag) > 1 && tag[0] == "e" && m.Answers == "" {
+			m.Answers = tag[1]
 		}
 	}
 	return m
