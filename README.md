@@ -179,33 +179,42 @@ a21 watch demo --purchases 3            # you will buy three times: a fourth pai
 
 It takes nothing from the app, so it works the same for a real one, and it cannot know what an app shows its user. "Not told" means that no answer reached the app over a relay it had asked; whether the app was still listening is not visible, and neither is a notification that the wallet sent beside its answer. It only reads: it is one more subscriber on each honest relay, and it asks the nodes once a second.
 
-## Asking a Question
+## Test Cases
 
-`a21 ask` puts a question to a lab of its own: it starts the parts, watches, lets the app act, says what it found, and deletes the lab.
+`a21 test` runs a table of test cases. Each case gets a lab of its own: `a21` starts the parts, watches, lets the app act, compares the end with what the case expects, and deletes the lab.
 
 ```bash
-a21 ask questions/lost-answer.yaml       # --keep leaves the lab running
+a21 test testcases/payments.yaml                        # every case, one after another
+a21 test testcases/payments.yaml --case "answer is lost"   # the cases with this text in their name
 ```
 
 ```yaml
-question: Can an app be misled into paying twice when the wallet's answer is lost?
-parts: [bitcoind, cln, lnd, strfry]      # what the lab starts with
-add:                                     # added one by one, in this order
-  - part: hostile-relay
-    in-front-of: strfry
-    steps:                               # as in a steps file
-      - {do: drop, from: relay, kind: 23195, times: 1}
-  - part: alby-hub
-    relays: [hostile-relay]
-app:                                     # starts last, when a21 is watching
-  steps:
-    - {pay: 21, wait: 3s, within: 10s, no-answer: ask}
-purchases: 1                             # default: what the steps of the app buy
+parts: [bitcoind, cln, lnd, strfry]      # what the lab of every case starts with
 for: 30s                                 # how long to watch once the app runs
-stay-off: [danger]                       # this light, and any that is worse, counts against the parts
+
+cases:
+  - name: wallet's answer is lost - should learn that it was paid
+    add:                                 # added one by one, in this order
+      - part: hostile-relay
+        in-front-of: strfry
+        steps:                           # as in a steps file
+          - {do: drop, from: relay, kind: 23195, times: 1}
+      - part: alby-hub
+        relays: [hostile-relay]
+    app:                                 # its steps; it starts last, when a21 is watching
+      - {pay: 21, wait: 3s, within: 10s, no-answer: ask}
+    expected: {paid: 1, believed-paid: 1, worst-light: danger}
 ```
 
-At the end it compares what the shop got with what the app believes; a difference is one more `DANGER`. A light that should have stayed off is an answer, not an error. Without one, the command fails when the run answers nothing: a step of the hostile relay never acted, the app did not ask for all its payments and get through them in time, one of its requests was on no relay, nobody was paid, a payment or a request had no known end yet, or a21 could not see everything. The app can spend 10,000 sat in all; beyond that its wallet refuses. `questions/` has two to start from; copy one and change it.
+A name has the form `<scenario> - should <expectation>`. `paid` counts the purchases whose money reached the shop, `believed-paid` those that the app takes for paid, and `worst-light` is the worst [light](#warning-lights) that may come on: `none`, `watch` or `danger`. Above, `danger` is right even for a good app: the shop is paid while the app does not know yet, which would mislead a poor one.
+
+| A case ends as | When | Exit code |
+|---|---|---|
+| `PASSED` | all is as expected | 0 |
+| `FAILED` | a light was worse, a count differs, or the app was wrong about a purchase it should have been right about | 3 |
+| `INCONCLUSIVE` | the run may not show what happened: a step of the hostile relay never acted, the app did not get through its purchases, a payment may still go through, the app was started again, or a21 could not see everything | 4 |
+
+With several cases, one that failed decides the exit code, then one that is inconclusive. 1 means that `a21` could not run a case, and it stops there; 2 that the command is wrong. A part that is not ready for a moment, for example because this machine is overloaded, lights `WATCH` and so fails a case with `worst-light: none`; the light names the part. `--keep` leaves the lab running, for one case. The app can spend 10,000 sat in all; beyond that its wallet refuses.
 
 ## A Transaction No Block Takes
 

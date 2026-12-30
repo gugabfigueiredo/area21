@@ -171,6 +171,8 @@ type Board struct {
 	counts   map[Level]int
 	acted    map[string][]int
 	looked   time.Time
+
+	restarted []string
 }
 
 type known[T any] struct {
@@ -344,6 +346,30 @@ func (b *Board) Seen() map[string]bool {
 	}
 	return out
 }
+
+// Waiting has the hash of every invoice that a wallet may still be asked to pay: a relay has the request or may get it, and no wallet
+// said no to it. The empty hash stands for requests that a21 cannot read.
+func (b *Board) Waiting() map[string]bool {
+	out := map[string]bool{}
+	for _, e := range b.order {
+		if e.kind != KindRequest || !b.mayReachWallet(e) || (e.request != nil && e.request.Method != payInvoice) {
+			continue
+		}
+		if !slices.ContainsFunc(b.answersTo(e), func(answer *event) bool { return answer.reply != nil && answer.reply.Claim == NotPaid }) {
+			out[b.hashOf(e.request)] = true
+		}
+	}
+	return out
+}
+
+func (b *Board) mayReachWallet(e *event) bool {
+	return len(e.seen) > 0 || b.holder(e) != "" || slices.ContainsFunc(e.passages, func(p Passage) bool {
+		return !p.FromClient || (p.arrived() && !slices.Contains(e.sentThrough(), b.behind[p.Relay]))
+	})
+}
+
+// Restarted has the name of every part whose program was started again, or whose pod was replaced.
+func (b *Board) Restarted() []string { return b.restarted }
 
 // Paid has the hash of every invoice that a node says is paid.
 func (b *Board) Paid() map[string]bool {

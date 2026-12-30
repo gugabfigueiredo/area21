@@ -1,0 +1,41 @@
+parts: [bitcoind, cln, lnd, strfry]
+for: 30s
+
+cases:
+  - name: honest relay - should pay without a warning
+    add:
+      - part: alby-hub
+    app:
+      - {pay: 21, times: 3, wait: 2s, within: 10s}
+    expected: {paid: 3, believed-paid: 3, worst-light: none}
+
+  - name: wallet's answer is lost - should learn that it was paid
+    add:
+      - part: hostile-relay
+        in-front-of: strfry
+        steps:
+          - {do: drop, from: relay, kind: 23195, times: 1}
+      - part: alby-hub
+        relays: [hostile-relay]
+    app:
+      - {pay: 21, wait: 3s, within: 10s, no-answer: ask}
+    expected: {paid: 1, believed-paid: 1, worst-light: danger}
+
+  - name: app's request is lost - should not take it for paid
+    add:
+      - part: hostile-relay
+        in-front-of: strfry
+        steps:
+          - {do: drop, from: client, kind: 23194, times: 1}
+      - part: alby-hub
+        relays: [hostile-relay]
+    app:
+      - {pay: 21, wait: 3s, within: 8s}
+    expected: {paid: 0, believed-paid: 0, worst-light: watch}
+
+  - name: price above the budget - should not be paid, nor taken for paid
+    add:
+      - part: alby-hub
+    app:
+      - {pay: 10001, wait: 3s, within: 10s}
+    expected: {paid: 0, believed-paid: 0, worst-light: none}

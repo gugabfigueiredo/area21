@@ -41,13 +41,15 @@ type WatchOptions struct {
 }
 
 // WatchSummary is what a watch saw. Open requests and payments had no known end when it ended, Acted has the steps of each
-// hostile relay that did something, Seen the ids of requests, and Paid the hashes of invoices known as paid at Until.
+// hostile relay that did something, Seen the ids of requests, Waiting the hashes of invoices that a wallet may still be
+// asked to pay, Paid of those known as paid at Until, and Restarted the parts that were started again.
 type WatchSummary struct {
 	Requests                    int
 	Watch, Danger, Harm, Blinds int
 	Open                        int
 	Acted                       map[string][]int
-	Seen, Paid                  map[string]bool
+	Seen, Waiting, Paid         map[string]bool
+	Restarted                   []string
 	Until                       time.Time
 }
 
@@ -115,7 +117,7 @@ func (w *watcher) run(ctx context.Context) (WatchSummary, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return WatchSummary{
-		Open: w.board.Open(), Acted: w.board.Acted(), Seen: w.board.Seen(), Paid: w.board.Paid(), Until: w.board.SeenUntil(),
+		Open: w.board.Open(), Acted: w.board.Acted(), Seen: w.board.Seen(), Waiting: w.board.Waiting(), Restarted: w.board.Restarted(), Paid: w.board.Paid(), Until: w.board.SeenUntil(),
 		Requests: w.board.Requests(), Watch: w.board.Count(lights.Watch), Danger: w.board.Count(lights.Danger),
 		Harm: w.board.Count(lights.Harm), Blinds: w.board.Count(lights.Blind),
 	}, ended

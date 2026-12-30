@@ -48,8 +48,9 @@ func TestManager_Watch(t *testing.T) {
 	w.runner.set("get namespace ", `{"metadata":{"labels":{"app.kubernetes.io/managed-by":"area21"}},"status":{"phase":"Terminating"}}`)
 	require.EqualError(t, w.end(t), "the watch ends here: a21-demo is being deleted")
 	assert.False(t, w.summary.Until.IsZero())
+	assert.Greater(t, time.Since(w.summary.Until), watchEvery/2, "no node was asked in the last round")
 	w.summary.Until = time.Time{}
-	assert.Equal(t, WatchSummary{Requests: 1, Watch: 1, Danger: 1, Open: 1, Acted: map[string][]int{"bad": {3}}, Seen: map[string]bool{request.ID.Hex(): true}, Paid: map[string]bool{paidHash: true}}, w.summary)
+	assert.Equal(t, WatchSummary{Requests: 1, Watch: 1, Danger: 1, Open: 1, Acted: map[string][]int{"bad": {3}}, Seen: map[string]bool{request.ID.Hex(): true}, Waiting: map[string]bool{paidHash: true}, Paid: map[string]bool{paidHash: true}}, w.summary)
 }
 
 func TestManager_Watch_NothingWrong(t *testing.T) {
@@ -65,7 +66,18 @@ func TestManager_Watch_NothingWrong(t *testing.T) {
 	require.NoError(t, w.end(t))
 	assert.Empty(t, w.found)
 	w.summary.Until = time.Time{}
-	assert.Equal(t, WatchSummary{Requests: 1, Acted: map[string][]int{}, Seen: map[string]bool{request.ID.Hex(): true}, Paid: map[string]bool{}}, w.summary)
+	assert.Equal(t, WatchSummary{Requests: 1, Acted: map[string][]int{}, Seen: map[string]bool{request.ID.Hex(): true}, Waiting: map[string]bool{}, Paid: map[string]bool{}}, w.summary)
+}
+
+func TestManager_Watch_Restarted(t *testing.T) {
+	t.Parallel()
+	w := newWatchWorld(t)
+	w.startReady(t)
+	w.runner.set("get pods", strings.Replace(w.runner.replies["get pods"], `"uid":"lnd"`, `"uid":"another"`, 1))
+	assert.Equal(t, []string{"watch lnd was replaced by a new one"}, w.lights(t, 1))
+	w.stop()
+	require.NoError(t, w.end(t))
+	assert.Equal(t, []string{"lnd"}, w.summary.Restarted)
 }
 
 func TestManager_Watch_Ready(t *testing.T) {

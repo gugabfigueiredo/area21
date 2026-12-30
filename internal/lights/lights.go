@@ -726,6 +726,9 @@ func (b *Board) Parts(at time.Time, parts []Part) {
 		before, known := b.parts[part.Name]
 		if known && (part.Pod != before.Pod || part.Restarts > before.Restarts) {
 			b.died[part.Name] = at
+			if !slices.Contains(b.restarted, part.Name) {
+				b.restarted = append(b.restarted, part.Name)
+			}
 			if !part.Since.IsZero() {
 				b.died[part.Name] = part.Since
 			}

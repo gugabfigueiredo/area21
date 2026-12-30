@@ -1368,6 +1368,63 @@ func TestBoard_Seen(t *testing.T) {
 	assert.Equal(t, map[string]bool{paid.Hash: true}, b.Paid())
 }
 
+func TestBoard_Waiting(t *testing.T) {
+	request, other := asks(1, "rrrrrrrr1", "lnbc1"), says(2, "aaaaaaaa1", "rrrrrrrr1", NotPaid, "NO")
+	stranger := other
+	stranger.Author = "somebody"
+	for _, tc := range []struct {
+		name           string
+		tell           func(b *Board)
+		expectedOutput map[string]bool
+	}{
+		{name: "at an honest relay - should wait", tell: func(b *Board) { b.See(request) }, expectedOutput: map[string]bool{unpaid.Hash: true}},
+		{name: "refused by the wallet - should not wait", tell: func(b *Board) { b.See(request); b.See(other) }, expectedOutput: map[string]bool{}},
+		{name: "refused by somebody else - should wait", tell: func(b *Board) { b.See(request); b.See(stranger) }, expectedOutput: map[string]bool{unpaid.Hash: true}},
+		{name: "answered without a yes or a no - should wait", tell: func(b *Board) { b.See(request); b.See(says(2, "aaaaaaaa1", "rrrrrrrr1", Unclear, "")) }, expectedOutput: map[string]bool{unpaid.Hash: true}},
+		{name: "lost by the first relay - should not wait", tell: func(b *Board) { b.Pass(passes(1, front, true, request, Dropped)) }, expectedOutput: map[string]bool{}},
+		{name: "handed on by the first relay - should wait, also before the next one shows it", tell: func(b *Board) { b.Pass(passes(1, front, true, request, Passed)) }, expectedOutput: map[string]bool{"": true}},
+		{name: "held back - should wait", tell: func(b *Board) { b.Pass(passes(1, front, true, request, HeldBack)) }, expectedOutput: map[string]bool{"": true}},
+		{name: "lost on its way to the wallet - should wait at the relay behind", tell: func(b *Board) { b.See(request); b.Pass(passes(1, front, false, request, Dropped)) }, expectedOutput: map[string]bool{unpaid.Hash: true}},
+		{name: "on its way from a relay that a21 did not see it at - should wait there", tell: func(b *Board) { b.Pass(passes(1, front, false, request, Dropped)) }, expectedOutput: map[string]bool{"": true}},
+		{name: "handed on by the first relay and lost by a second - should not wait", tell: func(b *Board) {
+			b.Relay(front, "second")
+			b.Pass(passes(1, front, true, request, Passed))
+			b.Pass(passes(1, "second", true, request, Dropped))
+		}, expectedOutput: map[string]bool{}},
+		{name: "handed on by the first relay and by a second - should wait", tell: func(b *Board) {
+			b.Relay(front, "second")
+			b.Pass(passes(1, front, true, request, Passed))
+			b.Pass(passes(1, "second", true, request, Passed))
+		}, expectedOutput: map[string]bool{"": true}},
+		{name: "first request refused and a second one at a relay - should wait", tell: func(b *Board) {
+			b.See(request)
+			b.See(other)
+			b.See(asks(3, "rrrrrrrr2", "lnbc1"))
+		}, expectedOutput: map[string]bool{unpaid.Hash: true}},
+		{name: "lookup - should not wait, because it pays nothing", tell: func(b *Board) {
+			lookup := request
+			lookup.Request = &Request{Method: "lookup_invoice", Hash: unpaid.Hash}
+			b.See(lookup)
+		}, expectedOutput: map[string]bool{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := newBoard(0)
+			b.Node(shopKnows(0, unpaid))
+			tc.tell(b)
+			assert.Equal(t, tc.expectedOutput, b.Waiting())
+		})
+	}
+}
+
+func TestBoard_Restarted(t *testing.T) {
+	b := newBoard(0)
+	b.Parts(at(1), []Part{{Name: "a", Running: true, Pod: "1"}, {Name: "b", Running: true, Pod: "1"}, {Name: "c", Running: true, Pod: "1"}})
+	assert.Empty(t, b.Restarted())
+	b.Parts(at(2), []Part{{Name: "a", Running: true, Pod: "1", Restarts: 1}, {Name: "b", Running: true, Pod: "2"}, {Name: "c", Running: false, Pod: "1"}})
+	b.Parts(at(3), []Part{{Name: "a", Running: true, Pod: "1", Restarts: 2}, {Name: "b", Running: true, Pod: "2"}, {Name: "c", Running: true, Pod: "1"}})
+	assert.Equal(t, []string{"a", "b"}, b.Restarted())
+}
+
 func TestBoard_Acted(t *testing.T) {
 	b := newBoard(0)
 	did := func(step int, did, undone string) Passage {

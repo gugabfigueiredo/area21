@@ -56,7 +56,7 @@ commands:
   fund        send regtest BTC from bitcoind to an address in a namespace
   surfaces    list what an outsider finds open in a lab: every TCP port of every part (surfaces <lab>)
   watch       warn at the first sign that payments in a lab go wrong, while they do (watch <lab>)
-  ask         start a lab for one question, watch what its app goes through, and say what was found (ask <file>)
+  test        run the test cases of a file, each in a lab of its own, and say which hold (test <file>)
   logs        dump pod status, Kubernetes events, and recent logs for a namespace`
 
 type deps struct {
@@ -80,7 +80,19 @@ func main() {
 		os.Exit(2)
 	default:
 		fmt.Fprintln(os.Stderr, "a21:", harmless(err.Error()))
-		os.Exit(1)
+		os.Exit(exitCode(err))
+	}
+}
+
+// exitCode tells a test that did not pass from an a21 that could not do its work.
+func exitCode(err error) int {
+	switch {
+	case errors.Is(err, errTestFailed):
+		return 3
+	case errors.Is(err, errTestInconclusive):
+		return 4
+	default:
+		return 1
 	}
 }
 
@@ -137,8 +149,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, d deps) e
 		return runSurfaces(ctx, args[1:], stdout, stderr, d)
 	case "watch":
 		return runWatch(ctx, args[1:], stdout, stderr, d)
-	case "ask":
-		return runAsk(ctx, args[1:], stdout, stderr, d)
+	case "test":
+		return runTest(ctx, args[1:], stdout, stderr, d)
 	case "logs":
 		return runLogs(ctx, args[1:], stdout, stderr, d)
 	default:

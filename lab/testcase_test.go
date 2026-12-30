@@ -1,0 +1,110 @@
+package lab
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/gugabfigueiredo/area21/internal/lights"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func TestParseTestCases(t *testing.T) {
+	const (
+		lab      = "parts: [bitcoind, cln, lnd, strfry, alby-hub]\nfor: 1m\n"
+		named    = "cases:\n  - name: a - should b\n"
+		twoPays  = "    app: [{pay: 21, times: 2}]\n"
+		expected = "    expected: {paid: 2, believed-paid: 1, worst-light: danger}\n"
+		inCase   = `invalid test file: case 1 ("a - should b"): `
+	)
+	outcome := Outcome{Paid: 2, BelievedPaid: 1, WorstLight: lights.Danger}
+	appSteps := AddOptions{Part: "app", Steps: []byte("steps:\n    - pay: 21\n      times: 2\n")}
+	type parsed struct {
+		Name     string
+		Add      []AddOptions
+		App      AddOptions
+		For      time.Duration
+		Expected Outcome
+		Planned  []plannedStep
+		Buys     int
+	}
+	for _, tc := range []struct {
+		name           string
+		input          string
+		expectedOutput []parsed
+		expectedError  string
+	}{
+		{name: "only an app - should count what it buys", input: lab + named + twoPays + expected, expectedOutput: []parsed{{Name: "a - should b", App: appSteps, For: time.Minute, Expected: outcome, Buys: 2}}},
+		{
+			name:  "two cases that share steps - should give each its own parts",
+			input: lab + named + "    app: &steps [{pay: 21, times: 2}]\n" + expected + "  - name: c - should d\n    add: [{part: hostile-relay, name: bad, in-front-of: strfry, steps: [{do: drop, from: relay, times: 1}, {do: delay, wait: 5s, from: relay}]}]\n    app: *steps\n" + expected,
+			expectedOutput: []parsed{
+				{Name: "a - should b", App: appSteps, For: time.Minute, Expected: outcome, Buys: 2},
+				{
+					Name: "c - should d", App: appSteps, For: time.Minute, Expected: outcome, Buys: 2, Planned: []plannedStep{{"bad", 1, "drop"}, {"bad", 2, "delay"}},
+					Add: []AddOptions{{Part: "hostile-relay", Name: "bad", InFrontOf: "strfry", Steps: []byte("steps:\n    - do: drop\n      from: relay\n      times: 1\n    - do: delay\n      from: relay\n      wait: 5s\n")}},
+				},
+			},
+		},
+		{name: "empty file - should ask for the time", expectedError: "invalid test file: for says how long to watch each case after its app starts, up to 30m0s, such as 60s"},
+		{name: "too long - should refuse it", input: "for: 31m\n", expectedError: "invalid test file: for says how long to watch each case after its app starts, up to 30m0s, such as 60s"},
+		{name: "no cases - should refuse it", input: lab, expectedError: "invalid test file: cases is empty; there is nothing to test"},
+		{name: "unknown field - should refuse it", input: "asks: x\n", expectedError: "invalid test file: yaml: unmarshal errors:\n  line 1: field asks not found in type lab.testFile"},
+		{name: "two documents - should refuse them", input: lab + named + twoPays + expected + "---\nfor: 1m\n", expectedError: "invalid test file: only one YAML document fits in a file; put every case under cases"},
+		{name: "unknown part - should refuse it", input: "parts: [nope]\nfor: 1m\n" + named, expectedError: "invalid test file: parts: " + parsePartsError("nope")},
+		{name: "relay on this machine among the parts - should refuse it", input: "parts: [\"local:7777\"]\nfor: 1m\n" + named, expectedError: "invalid test file: parts: a relay on this machine cannot be part of a test yet"},
+		{name: "case without a name - should show the form", input: lab + "cases: [{app: [{pay: 1}]}]\n", expectedError: `invalid test file: case 1 (""): name has the form "<scenario> - should <expectation>"`},
+		{name: "name without a scenario - should show the form", input: lab + "cases: [{name: \" - should b\"}]\n", expectedError: `invalid test file: case 1 (" - should b"): name has the form "<scenario> - should <expectation>"`},
+		{name: "name without an expectation - should show the form", input: lab + "cases: [{name: a - should }]\n", expectedError: `invalid test file: case 1 ("a - should"): name has the form "<scenario> - should <expectation>"`},
+		{name: "same name twice - should refuse it", input: lab + named + twoPays + expected + "  - name: a - should b\n" + twoPays + expected, expectedError: `invalid test file: case 2 ("a - should b"): another case has this name`},
+		{name: "app among the added parts - should point to its place", input: lab + named + "    add: [{part: app, steps: [{pay: 1}]}]\n", expectedError: inCase + "add app: the app has a place of its own in the case: app"},
+		{name: "relay on this machine added - should refuse it", input: lab + named + "    add: [{part: \"local:7777\"}]\n", expectedError: inCase + "add local:7777: a relay on this machine cannot be part of a test yet"},
+		{name: "relay that is not there - should name those that are", input: lab + named + "    add: [{part: hostile-relay, in-front-of: strfri}]\n", expectedError: inCase + `add hostile-relay: invalid relay option: the lab of this case has no relay called "strfri" (it has: strfry)`},
+		{name: "same relay twice - should refuse it", input: lab + named + "    add: [{part: hostile-relay, in-front-of: strfry}, {part: hostile-relay, in-front-of: strfry}]\n", expectedError: inCase + "add hostile-relay: invalid parts: hostile-relay is already in the lab of this case; choose another name with --name, or remove it first if an interrupted command left it half set up"},
+		{name: "app without steps - should ask for them", input: lab + named, expectedError: inCase + "app: invalid steps: app does only what its steps say; give it a file with at least one, such as `steps: [{pay: 21}]`"},
+		{name: "app without a wallet - should say what is missing", input: "parts: [bitcoind, cln, lnd, strfry]\nfor: 1m\n" + named + twoPays, expectedError: inCase + "app: invalid parts: app needs alby-hub, which the lab of this case does not have; add it first"},
+		{name: "wrong step - should say which", input: lab + named + "    app: [{pay: 0}]\n", expectedError: inCase + "app: invalid steps: step 1: pay 0 is not from 1 to 100000000 sat"},
+		{name: "app waits as long as the run - should refuse it", input: lab + named + "    app: [{pay: 1, wait: 30s, times: 2}]\n", expectedError: inCase + "app: its steps wait 1m0s before they are through, and for ends after 1m0s"},
+		{name: "nothing expected - should ask for all of it", input: lab + named + twoPays, expectedError: inCase + "expected: it needs paid, believed-paid and worst-light, such as {paid: 1, believed-paid: 1, worst-light: none}"},
+		{name: "belief left out - should ask for all of it", input: lab + named + twoPays + "    expected: {paid: 0, worst-light: none}\n", expectedError: inCase + "expected: it needs paid, believed-paid and worst-light, such as {paid: 1, believed-paid: 1, worst-light: none}"},
+		{name: "more paid than the app buys - should refuse it", input: lab + named + twoPays + "    expected: {paid: 3, believed-paid: 2, worst-light: danger}\n", expectedError: inCase + "expected: paid and believed-paid count purchases, and the steps of the app make 2"},
+		{name: "belief below zero - should refuse it", input: lab + named + twoPays + "    expected: {paid: 1, believed-paid: -1, worst-light: danger}\n", expectedError: inCase + "expected: paid and believed-paid count purchases, and the steps of the app make 2"},
+		{name: "harm as the worst light - should refuse it, because then no light counts", input: lab + named + twoPays + "    expected: {paid: 1, believed-paid: 1, worst-light: harm}\n", expectedError: inCase + `expected: worst-light "harm" is not known (valid: none, watch, danger)`},
+		{name: "app is to be wrong without a danger - should refuse what cannot hold", input: lab + named + twoPays + "    expected: {paid: 1, believed-paid: 0, worst-light: watch}\n", expectedError: inCase + "expected: an app that is wrong about a payment is a danger, so worst-light has to be danger when paid and believed-paid differ"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cases, err := ParseTestCases([]byte(tc.input))
+			if tc.expectedError != "" {
+				require.EqualError(t, err, tc.expectedError)
+			} else {
+				require.NoError(t, err)
+			}
+			var output []parsed
+			for _, one := range cases {
+				output = append(output, parsed{Name: one.Name, Add: one.Add, App: one.App, For: one.For, Expected: one.Expected, Planned: one.planned, Buys: one.buys})
+			}
+			assert.Equal(t, tc.expectedOutput, output)
+		})
+	}
+}
+
+func parsePartsError(name string) string {
+	_, err := ParseParts(name)
+	return err.Error()
+}
+
+func TestParseTestCases_Shipped(t *testing.T) {
+	files, err := filepath.Glob("../testcases/*.yaml")
+	require.NoError(t, err)
+	require.NotEmpty(t, files)
+	for _, file := range files {
+		t.Run(filepath.Base(file), func(t *testing.T) {
+			raw, err := os.ReadFile(file)
+			require.NoError(t, err)
+			_, err = ParseTestCases(raw)
+			require.NoError(t, err)
+		})
+	}
+}
