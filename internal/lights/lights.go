@@ -51,13 +51,11 @@ func (b *Board) Look(now time.Time) []Light {
 		}
 	}
 	paid := map[string]bool{}
-	var open []*purchase
+	var earlier []*purchase
 	for _, p := range b.purchasesAsked() {
 		b.judgePurchase(p, now)
-		b.judgeSecond(open, p, now)
-		if b.inDanger[p.id()] || b.lit["unanswered "+p.last().id] {
-			open = append(open, p)
-		}
+		b.judgeSecond(earlier, p, now)
+		earlier = append(earlier, p)
 		ended := b.endedAt(p.hash)
 		if _, ok := b.paidAt[p.hash]; ok && (ended.IsZero() || !ended.Before(b.start)) {
 			paid[p.hash] = true
@@ -85,9 +83,17 @@ func (b *Board) once(key string, l Light) {
 	}
 }
 
-func (b *Board) endanger(p *purchase, what string, l Light) {
-	b.inDanger[p.id()] = true
+// endanger remembers since when the app is wrong about a purchase, which is earlier than the look that finds it.
+func (b *Board) endanger(p *purchase, what string, since time.Time, l Light) {
+	if known, ok := b.inDanger[p.id()]; !ok || since.Before(known) {
+		b.inDanger[p.id()] = since
+	}
 	b.once(p.key(what), l)
+}
+
+func (b *Board) endangeredBy(id string, by time.Time) bool {
+	since, ok := b.inDanger[id]
+	return ok && !since.After(by)
 }
 
 func (b *Board) judgeRequest(e *event, now time.Time) {
@@ -179,15 +185,16 @@ func (b *Board) anyReached(request *event) bool {
 	})
 }
 
-func (b *Board) lostAnswer(request *event, now time.Time) bool {
+func (b *Board) lostAnswer(request *event, now time.Time) (time.Time, bool) {
+	var first time.Time
 	for _, answer := range b.answersTo(request) {
 		for _, p := range answer.passages {
-			if (p.Did == Dropped || p.Did == Changed) && now.Sub(p.At) >= settling {
-				return true
+			if (p.Did == Dropped || p.Did == Changed) && now.Sub(p.At) >= settling && (first.IsZero() || p.At.Before(first)) {
+				first = p.At
 			}
 		}
 	}
-	return false
+	return first, !first.IsZero()
 }
 
 func (b *Board) trail(e *event) []string {
@@ -259,6 +266,9 @@ type purchase struct {
 	pays   []*event
 	asks   []*event
 	rivals []*event
+	heard  []told
+	knew   time.Time
+	over   bool
 }
 
 // purchasesAsked lists what apps asked to pay, one entry for each app and invoice, in the order they were first asked for.
@@ -345,11 +355,14 @@ func (b *Board) toldAbout(p *purchase) []told {
 }
 
 func (b *Board) judgePurchase(p *purchase, now time.Time) {
-	heard := b.toldAbout(p)
+	p.heard = b.toldAbout(p)
+	if i := slices.IndexFunc(p.heard, func(t told) bool { return t.reply.Claim == Paid }); i >= 0 {
+		p.knew = p.heard[i].at
+	}
 	b.judgeChanged(p, now)
-	knows := knowsPaid(heard)
+	knows := !p.knew.IsZero()
 	denied := false
-	for _, t := range heard {
+	for _, t := range p.heard {
 		switch {
 		case now.Sub(t.at) < settling:
 		case t.reply.Claim == Paid:
@@ -359,7 +372,7 @@ func (b *Board) judgePurchase(p *purchase, now time.Time) {
 		}
 	}
 	paidAt, truly := b.paidAt[p.hash]
-	leftToOthers := slices.ContainsFunc(heard, func(t told) bool {
+	leftToOthers := slices.ContainsFunc(p.heard, func(t told) bool {
 		return t.reply.Claim == NotPaid && t.request == p.last() && b.begunLater(p.hash, t, p.rivals)
 	})
 	if !truly || leftToOthers {
@@ -369,7 +382,13 @@ func (b *Board) judgePurchase(p *purchase, now time.Time) {
 	if knows || denied {
 		return
 	}
-	if since := latest(paidAt, p.last().at); now.Sub(since) < patience && !b.lostAnswer(p.last(), now) {
+	since := latest(paidAt, p.last().at).Add(patience)
+	if lostAt, lost := b.lostAnswer(p.last(), now); lost {
+		if ended := b.endedAt(p.hash); !ended.IsZero() {
+			paidAt = ended
+		}
+		since = latest(paidAt, lostAt)
+	} else if now.Before(since) {
 		return
 	}
 	evidence := []string{b.proofOf(p.hash)}
@@ -380,15 +399,11 @@ func (b *Board) judgePurchase(p *purchase, now time.Time) {
 	if b.mayKnow(p) {
 		what = "the invoice is paid, and the app was not told, unless it also listens to the relay behind"
 	}
-	b.endanger(p, "untold", Light{
+	b.endanger(p, "untold", since, Light{
 		Level: Danger, At: now, What: what, Who: b.whoBuys(p),
 		Evidence: append(evidence, b.unseen(p.first())...),
 		Next:     "an app that takes silence for \"not paid\" pays again with a new invoice",
 	})
-}
-
-func knowsPaid(heard []told) bool {
-	return slices.ContainsFunc(heard, func(t told) bool { return t.reply.Claim == Paid })
 }
 
 // endedAt tells when the money arrived, by the node that says it most exactly, or zero when none says it.
@@ -406,7 +421,7 @@ func (b *Board) judgeLate(p *purchase, now time.Time) {
 	if ended.IsZero() || waited < patience {
 		return
 	}
-	b.endanger(p, "late", Light{
+	b.endanger(p, "late", ended, Light{
 		Level: Danger, At: now, What: fmt.Sprintf("the invoice was paid %s after the app asked, when many no longer wait", waited.Round(time.Second)), Who: b.whoBuys(p),
 		Evidence: append([]string{p.last().name() + " was asked at " + hour(p.last().at), b.proofOf(p.hash)}, p.last().troubles("the request")...),
 		Next:     "an app that gave up by then has told its user that it failed, or has paid with a new invoice",
@@ -415,25 +430,27 @@ func (b *Board) judgeLate(p *purchase, now time.Time) {
 
 // judgeDenial lights and returns true when the wallet said no about a payment that was going through by then, or that nobody asked for again.
 func (b *Board) judgeDenial(p *purchase, t told, now time.Time) bool {
-	payment := b.payments[p.hash]
-	_, paid := b.paidAt[p.hash]
-	underWay := payment.fact.State == UnderWay && payment.asked.After(t.at)
-	if !paid && !underWay {
-		return false
-	}
-	if b.begunLater(p.hash, t, slices.Concat(p.pays, p.rivals)) {
+	if !b.isWrong(p, t) {
 		return false
 	}
 	proof := b.proofOf(p.hash)
-	if !paid {
-		proof = payment.node + " still tries to pay it"
+	if _, paid := b.paidAt[p.hash]; !paid {
+		proof = b.payments[p.hash].node + " still tries to pay it"
 	}
-	b.endanger(p, "denied "+t.reply.Text, Light{
+	b.endanger(p, "denied "+t.reply.Text, t.at, Light{
 		Level: Danger, At: now, What: fmt.Sprintf("the wallet told the app %q about a payment that goes through", t.reply.Text), Who: b.whoBuys(p),
 		Evidence: []string{fmt.Sprintf("answer to %s at %s", t.request.name(), hour(t.at)), proof},
 		Next:     "an app that takes this for \"not paid\" pays again with a new invoice",
 	})
 	return true
+}
+
+// isWrong tells whether the wallet said no about a payment that was going through by then.
+func (b *Board) isWrong(p *purchase, no told) bool {
+	payment := b.payments[p.hash]
+	_, paid := b.paidAt[p.hash]
+	underWay := payment.fact.State == UnderWay && payment.asked.After(no.at)
+	return (paid || underWay) && !b.begunLater(p.hash, no, slices.Concat(p.pays, p.rivals))
 }
 
 // begunLater tells that a no was right when it was said: one of these requests came after it, and so did the payment.
@@ -463,7 +480,7 @@ func (b *Board) judgeOnItsWay(question *event, now time.Time) {
 			if e.request == nil {
 				b.suspects[e] = hash
 			}
-			b.endanger(p, "on its way", Light{
+			b.endanger(p, "on its way", at, Light{
 				Level: Danger, At: now, What: fmt.Sprintf("the wallet told the app %q while a request that may pay it is still on its way", answer.reply.Text), Who: b.whoBuys(p),
 				Evidence: []string{fmt.Sprintf("answer to %s at %s", question.name(), hour(at)), fmt.Sprintf("%s still holds back %s", relay, e.name())},
 				Next:     "an app that takes this for \"not paid\" pays again with a new invoice",
@@ -519,14 +536,21 @@ func (b *Board) judgePromise(p *purchase, t told, now time.Time) {
 }
 
 // judgeSecond lights when an app that was not told right about one invoice asks to pay another one of the same price.
-func (b *Board) judgeSecond(open []*purchase, p *purchase, now time.Time) {
+func (b *Board) judgeSecond(earlier []*purchase, p *purchase, now time.Time) {
 	asked := fmt.Sprintf("invoice %s asked for at %s", short(p.hash), hour(p.first()))
 	light := Light{
 		Level: Danger, At: now, What: "the app asks to pay another invoice of the same price, and does not know that the first is paid or can still be paid", Who: b.whoBuys(p),
 		Next: "if both are for the same purchase, it is paid twice",
 	}
-	for _, before := range open {
-		if before.client != p.client || before.msat != p.msat || p.msat == 0 || !b.reacts(p, before) || b.isSettled(before, p.first()) {
+	for _, before := range earlier {
+		if before.over || before.client != p.client || before.msat != p.msat || p.msat == 0 {
+			continue
+		}
+		if b.isSettled(before, p.first(), now) {
+			before.over = p.first().After(before.last().at)
+			continue
+		}
+		if !b.reacts(p, before) {
 			continue
 		}
 		fate := "it can still be paid"
@@ -534,20 +558,21 @@ func (b *Board) judgeSecond(open []*purchase, p *purchase, now time.Time) {
 			fate = b.proofOf(before.hash)
 		}
 		light.Evidence = []string{fmt.Sprintf("invoice %s asked for at %s: %s", short(before.hash), hour(before.first()), fate), asked}
-		b.endanger(p, "second", light)
+		b.once(p.key("second"), light)
 		return
 	}
 	for _, e := range b.held {
-		if e.kind != KindRequest || e.request != nil || e.author != p.client || p.first().Sub(e.at) < patience {
+		if e.kind != KindRequest || e.request != nil || e.author != p.client {
 			continue
 		}
+		waited := p.first().Sub(e.at) >= patience
 		holds := fmt.Sprintf("%s still holds back %s of %s", b.holders[e], e.name(), hour(e.at))
 		suspect, denied := b.suspects[e]
 		switch {
-		case denied && suspect != p.hash && b.priceOf(suspect) == p.msat:
+		case denied && suspect != p.hash && b.priceOf(suspect) == p.msat && (waited || b.endangeredBy(p.client+" "+suspect, p.first())):
 			light.Evidence = []string{holds + ", which may pay invoice " + short(suspect), asked}
-			b.endanger(p, "second", light)
-		case !denied:
+			b.once(p.key("second"), light)
+		case !denied && waited:
 			b.once("unclear "+e.id, Light{
 				Level: Watch, At: now, What: "the app asks to pay an invoice while an earlier request of it is still on its way", Who: b.whoBuys(p),
 				Evidence: []string{holds + "; a21 cannot tell yet what it asks for", asked},
@@ -557,21 +582,71 @@ func (b *Board) judgeSecond(open []*purchase, p *purchase, now time.Time) {
 	}
 }
 
-// reacts tells that an app had a reason to give up on a purchase before it began another one: it waited in vain, or was told no.
+// reacts tells that an app had a reason to give up on a purchase before it began another one:
+// it was already wrong about it, its newest request was followed by a no, or a request was 5 seconds old and still without yes or no.
 func (b *Board) reacts(p, before *purchase) bool {
-	return p.first().Sub(before.first()) >= patience || slices.ContainsFunc(b.toldAbout(before), func(t told) bool {
-		return t.reply.Claim != Paid && t.at.Before(p.first())
+	by := p.first()
+	tries := triesBefore(before, by)
+	if b.endangeredBy(before.id(), by) || len(tries) == 0 {
+		return len(tries) > 0
+	}
+	newest := tries[len(tries)-1]
+	return slices.ContainsFunc(before.heard, func(t told) bool {
+		return t.reply.Claim == NotPaid && t.at.Before(by) && !t.request.at.Before(newest.at)
+	}) || slices.ContainsFunc(tries, func(e *event) bool {
+		knows := func(t told) bool { return t.request == e && t.reply.Claim != Unclear && t.at.Before(by) }
+		return by.Sub(e.at) >= patience && !slices.ContainsFunc(before.heard, knows)
 	})
 }
 
-// isSettled tells whether the app knew by then what became of a purchase, or whether the payment failed for good.
-func (b *Board) isSettled(p *purchase, by time.Time) bool {
-	payment := b.payments[p.hash]
-	failed := payment.fact.State == Failed && payment.asked.After(p.last().at) &&
-		!slices.ContainsFunc(b.held, func(e *event) bool { return e.author == p.client && b.mayPay(e, p.hash) })
-	return failed || slices.ContainsFunc(b.toldAbout(p), func(t told) bool {
-		return t.at.Before(by) && (t.reply.Claim == Paid || t.reply.Claim == NotPaid && !b.inDanger[p.id()])
+func triesBefore(p *purchase, by time.Time) []*event {
+	return slices.DeleteFunc(slices.Clone(p.pays), func(e *event) bool { return !e.at.Before(by) })
+}
+
+// isSettled tells whether the app knew by then what became of a purchase, or whether it can no longer be paid.
+func (b *Board) isSettled(p *purchase, by, now time.Time) bool {
+	knew := !p.knew.IsZero() && p.knew.Before(by)
+	if knew || b.hasFailed(p) && !b.isHeld(p, now) {
+		return true
+	}
+	for _, answer := range b.answersTo(p.last()) {
+		if answer.reply != nil && answer.reply.Claim == NotPaid && b.isFinal(p, told{at: answer.at, request: p.last(), reply: answer.reply}, now) {
+			return true
+		}
+	}
+	return slices.ContainsFunc(p.heard, func(t told) bool {
+		return t.at.Before(by) && t.reply.Claim == NotPaid && b.isFinal(p, t, by)
 	})
+}
+
+// hasFailed tells whether the payment that failed is the one of the newest request, and the wallet is done with the earlier ones.
+// The node's clock and a21's may differ a little, so a payment may seem to start just before its request.
+func (b *Board) hasFailed(p *purchase) bool {
+	payment, earlier := b.payments[p.hash], p.pays[:len(p.pays)-1]
+	if payment.fact.State != Failed || payment.fact.Started.Before(p.last().at.Add(-settling)) || !b.allAnswered(earlier) {
+		return false
+	}
+	return !slices.ContainsFunc(earlier, func(e *event) bool {
+		return slices.ContainsFunc(b.answersTo(e), func(answer *event) bool { return !payment.fact.Started.After(answer.at) })
+	})
+}
+
+func (b *Board) allAnswered(requests []*event) bool {
+	return !slices.ContainsFunc(requests, func(e *event) bool { return len(b.answersTo(e)) == 0 })
+}
+
+// isFinal tells whether a no was the last word by then: every request to pay had its answer, and nothing else may still pay.
+func (b *Board) isFinal(p *purchase, no told, by time.Time) bool {
+	tries := triesBefore(p, by)
+	if len(tries) == 0 || no.request.at.Before(tries[len(tries)-1].at) {
+		return false
+	}
+	return b.allAnswered(tries) && !b.isWrong(p, no) && !b.isHeld(p, by)
+}
+
+// isHeld tells whether a relay holds back a request from before then that may pay the invoice.
+func (b *Board) isHeld(p *purchase, by time.Time) bool {
+	return slices.ContainsFunc(b.held, func(e *event) bool { return e.author == p.client && e.at.Before(by) && b.mayPay(e, p.hash) })
 }
 
 func (b *Board) judgeCount(p *purchase, paid int, now time.Time) {

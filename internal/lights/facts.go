@@ -158,7 +158,7 @@ type Board struct {
 	gaps     []gap
 	fresh    []Light
 	lit      map[string]bool
-	inDanger map[string]bool
+	inDanger map[string]time.Time
 	answers  map[string][]*event
 	held     []*event
 	holders  map[*event]string
@@ -199,7 +199,7 @@ func NewBoard(start time.Time, purchases int) *Board {
 	return &Board{
 		start: start, purchases: purchases, behind: map[string]string{}, clients: map[string]Client{}, events: map[string]*event{},
 		reports: map[string]Report{}, paidAt: map[string]time.Time{}, parts: map[string]Part{}, blind: map[string]string{},
-		lit: map[string]bool{}, inDanger: map[string]bool{}, answers: map[string][]*event{}, died: map[string]time.Time{}, suspects: map[*event]string{}, hashes: map[string]string{},
+		lit: map[string]bool{}, inDanger: map[string]time.Time{}, answers: map[string][]*event{}, died: map[string]time.Time{}, suspects: map[*event]string{}, hashes: map[string]string{},
 		invoices: map[string]known[Invoice]{}, payments: map[string]known[Payment]{}, counts: map[Level]int{},
 	}
 }
