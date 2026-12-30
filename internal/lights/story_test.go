@@ -1,6 +1,7 @@
 package lights
 
 import (
+	"cmp"
 	"fmt"
 	"math/rand"
 	"slices"
@@ -1355,4 +1356,95 @@ func runShop(b *Board, r *rand.Rand, refused, polled bool, slow float64) []Light
 		lights = append(lights, b.Look(at(now))...)
 	}
 	return lights
+}
+
+func TestBoard_Seen(t *testing.T) {
+	b := newBoard(0)
+	b.See(asks(1, "rrrrrrrr1", "lnbc1"))
+	b.See(says(2, "aaaaaaaa1", "rrrrrrrr1", Paid, ""))
+	b.Pass(passes(3, front, true, asks(3, "rrrrrrrr2", "lnbc1"), Dropped))
+	assert.Equal(t, map[string]bool{"rrrrrrrr1": true, "rrrrrrrr2": true}, b.Seen())
+	b.Node(shopKnows(4, paid, Invoice{Bolt11: "lnbc9", Hash: "h9"}))
+	assert.Equal(t, map[string]bool{paid.Hash: true}, b.Paid())
+}
+
+func TestBoard_Acted(t *testing.T) {
+	b := newBoard(0)
+	did := func(step int, did, undone string) Passage {
+		p := passes(6, front, true, asks(5, "rrrrrrrr5", "lnbc1"), did)
+		p.Step, p.Undone = step, undone
+		return p
+	}
+	for _, p := range []Passage{did(2, Dropped, ""), did(2, Dropped, ""), did(3, Passed, ""), did(4, Delayed, "the connection ended first"), did(0, Passed, "")} {
+		b.Pass(p)
+	}
+	assert.Equal(t, map[string][]int{front: {2}}, b.Acted())
+}
+
+func TestBoard_Open(t *testing.T) {
+	request := asks(1, "rrrrrrrr1", "lnbc1")
+	reply := says(2, "aaaaaaaa1", "rrrrrrrr1", Paid, "")
+	no := says(2, "aaaaaaaa1", "rrrrrrrr1", NotPaid, "NOT_FOUND")
+	hangUp := func(b *Board) {
+		b.Pass(passes(1, front, true, request, Passed))
+		b.See(request)
+		b.See(reply)
+		b.Pass(passes(2, front, false, reply, HungUp))
+	}
+	delayed := func(b *Board) {
+		b.Pass(passes(1, front, true, request, HeldBack))
+		b.Pass(passes(21, front, true, request, Delayed))
+		handed := request
+		handed.At = at(21)
+		b.See(handed)
+	}
+	for _, tc := range []struct {
+		name           string
+		facts          func(b *Board)
+		now            float64
+		nodeAt         float64
+		expectedOutput int
+	}{
+		{name: "young and without an answer - should be open", facts: func(b *Board) { b.See(request) }, now: 5.9, expectedOutput: 1},
+		{name: "old, without an answer or a payment - should be closed", facts: func(b *Board) { b.See(request) }, now: 6},
+		{name: "answered a moment ago - should be open", facts: func(b *Board) { b.See(request); b.See(reply) }, now: 2.9, expectedOutput: 1},
+		{name: "answered a while ago and the node not asked since - should be open", facts: func(b *Board) { b.See(request); b.See(reply) }, now: 5, nodeAt: 2.9, expectedOutput: 1},
+		{name: "answered a while ago and the node asked since - should be closed", facts: func(b *Board) { b.See(request); b.See(reply) }, now: 5, nodeAt: 3},
+		{name: "handed on a while ago and the node not asked since - should be open", facts: delayed, now: 27, nodeAt: 25.9, expectedOutput: 1},
+		{name: "denied while the payment is under way - should be open, although a light came on", facts: func(b *Board) {
+			b.See(request)
+			b.See(no)
+			b.Node(payerKnows(19, Payment{Bolt11: "lnbc1", Hash: paid.Hash, State: UnderWay, Started: at(1.5)}))
+		}, now: 20, expectedOutput: 1},
+		{name: "old and still held back - should be open", facts: func(b *Board) { b.Pass(passes(1, front, true, request, HeldBack)) }, now: 60, expectedOutput: 1},
+		{name: "young and held back - should count once", facts: func(b *Board) { b.Pass(passes(1, front, true, request, HeldBack)) }, now: 3, expectedOutput: 1},
+		{name: "handed on late, a moment ago - should be open, because the wallet has just got it", facts: delayed, now: 22, expectedOutput: 1},
+		{name: "handed on late, a moment ago, by the log alone - should be open", facts: func(b *Board) {
+			b.Pass(passes(1, front, true, request, HeldBack))
+			b.Pass(passes(21, front, true, request, Delayed))
+		}, now: 22, expectedOutput: 1},
+		{name: "handed on late, a while ago - should be closed", facts: delayed, now: 26},
+		{name: "old request answered a moment ago - should be open", facts: func(b *Board) {
+			b.See(request)
+			late := no
+			late.At = at(20)
+			b.See(late)
+		}, now: 20.9, expectedOutput: 1},
+		{name: "payment under way for long - should be open", facts: func(b *Board) {
+			b.See(request)
+			b.Node(payerKnows(59, Payment{Bolt11: "lnbc1", Hash: paid.Hash, State: UnderWay, Started: at(1.5)}))
+		}, now: 60, expectedOutput: 1},
+		{name: "paid and the answer cut off - should be open until the light comes on", facts: func(b *Board) { hangUp(b); b.Node(shopKnows(3, paid)) }, now: 7.9, expectedOutput: 1},
+		{name: "paid and the light came on - should be closed", facts: func(b *Board) { hangUp(b); b.Node(shopKnows(3, paid)) }, now: 8},
+		{name: "paid and told - should be closed", facts: func(b *Board) { b.See(request); b.See(reply); b.Node(shopKnows(3, paid)) }, now: 5},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := newBoard(0)
+			b.Node(shopKnows(0, unpaid))
+			tc.facts(b)
+			b.Node(shopKnows(cmp.Or(tc.nodeAt, tc.now)))
+			b.Look(at(tc.now))
+			assert.Equal(t, tc.expectedOutput, b.Open())
+		})
+	}
 }

@@ -66,6 +66,7 @@ type Passage struct {
 	Answers    string
 	Did        string
 	Undone     string
+	Step       int
 }
 
 // What a hostile relay can do with a message.
@@ -168,6 +169,8 @@ type Board struct {
 	invoices map[string]known[Invoice]
 	payments map[string]known[Payment]
 	counts   map[Level]int
+	acted    map[string][]int
+	looked   time.Time
 }
 
 type known[T any] struct {
@@ -200,7 +203,7 @@ func NewBoard(start time.Time, purchases int) *Board {
 		start: start, purchases: purchases, behind: map[string]string{}, clients: map[string]Client{}, events: map[string]*event{},
 		reports: map[string]Report{}, paidAt: map[string]time.Time{}, parts: map[string]Part{}, blind: map[string]string{},
 		lit: map[string]bool{}, inDanger: map[string]time.Time{}, answers: map[string][]*event{}, died: map[string]time.Time{}, suspects: map[*event]string{}, hashes: map[string]string{},
-		invoices: map[string]known[Invoice]{}, payments: map[string]known[Payment]{}, counts: map[Level]int{},
+		invoices: map[string]known[Invoice]{}, payments: map[string]known[Payment]{}, counts: map[Level]int{}, acted: map[string][]int{},
 	}
 }
 
@@ -219,6 +222,73 @@ func (b *Board) Requests() int {
 		}
 	}
 	return total
+}
+
+// Open counts the requests and payments whose end was not known yet at the last Look, so that a light about them may still come on.
+func (b *Board) Open() int {
+	open := map[string]bool{}
+	for _, e := range b.held {
+		if b.holder(e) != "" {
+			open[e.id] = true
+		}
+	}
+	seen := b.SeenUntil()
+	for _, e := range b.order {
+		if e.isRequest() && seen.Sub(b.lastMoved(e)) < patience && !b.answeredBy(e, seen.Add(-settling)) {
+			open[e.id] = true
+		}
+	}
+	for _, p := range b.purchasesAsked() {
+		if b.mayTurn(p) {
+			open[p.id()] = true
+		}
+	}
+	return len(open)
+}
+
+// lastMoved tells when a relay last did something with a request or an answer to it.
+func (b *Board) lastMoved(request *event) time.Time {
+	last := request.at
+	for _, e := range append(b.answersTo(request), request) {
+		for _, at := range e.seen {
+			last = latest(last, at)
+		}
+		for _, p := range e.passages {
+			last = latest(last, p.At)
+		}
+	}
+	return last
+}
+
+// SeenUntil tells up to when a21 knows what every node knew.
+func (b *Board) SeenUntil() time.Time {
+	until := b.looked
+	for _, r := range b.reports {
+		if r.Asked.Before(until) {
+			until = r.Asked
+		}
+	}
+	return until
+}
+
+func (b *Board) answeredBy(request *event, by time.Time) bool {
+	return slices.ContainsFunc(b.answersTo(request), func(answer *event) bool {
+		at, ok := b.reached(request, answer)
+		return ok && !at.After(by)
+	})
+}
+
+// mayTurn tells that a payment is under way, or was made so recently that the app may still be told in time.
+func (b *Board) mayTurn(p *purchase) bool {
+	paidAt, paid := b.paidAt[p.hash]
+	if !paid {
+		return b.payments[p.hash].fact.State == UnderWay
+	}
+	if _, wrong := b.inDanger[p.id()]; wrong {
+		return false
+	}
+	knows := slices.ContainsFunc(b.toldAbout(p), func(t told) bool { return t.reply.Claim == Paid })
+	return !knows && b.looked.Sub(latest(paidAt, p.last().at)) < patience
 }
 
 func (b *Board) event(id string, at time.Time) *event {
@@ -264,8 +334,34 @@ func (b *Board) See(m Message) {
 	}
 }
 
+// Seen has the id of every request that a relay had or a hostile one was given.
+func (b *Board) Seen() map[string]bool {
+	out := map[string]bool{}
+	for _, e := range b.order {
+		if e.isRequest() {
+			out[e.id] = true
+		}
+	}
+	return out
+}
+
+// Paid has the hash of every invoice that a node says is paid.
+func (b *Board) Paid() map[string]bool {
+	out := map[string]bool{}
+	for hash := range b.paidAt {
+		out[hash] = true
+	}
+	return out
+}
+
+// Acted tells which steps of each hostile relay did more than pass a message on.
+func (b *Board) Acted() map[string][]int { return b.acted }
+
 // Pass takes in a line of the log of a hostile relay.
 func (b *Board) Pass(p Passage) {
+	if p.Step > 0 && p.Did != Passed && p.Undone == "" && !slices.Contains(b.acted[p.Relay], p.Step) {
+		b.acted[p.Relay] = append(b.acted[p.Relay], p.Step)
+	}
 	if (p.Kind == KindRequest || p.Kind == KindAnswer) && p.ID != "" {
 		e := b.event(p.ID, p.At)
 		b.learn(e, p.Kind, p.Author, p.To, p.Answers)

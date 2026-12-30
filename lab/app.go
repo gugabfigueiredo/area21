@@ -1,16 +1,19 @@
 package lab
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"strconv"
 
 	"github.com/gugabfigueiredo/area21/internal/app"
 	"github.com/gugabfigueiredo/area21/versions"
+	"time"
 )
 
 const (
@@ -96,6 +99,85 @@ func (m *Manager) deployApp(ctx context.Context, d *deployment) (string, error) 
 		return AppPart, fmt.Errorf("helm install %s: %w", AppPart, err)
 	}
 	return AppPart, nil
+}
+
+// Purchase is one purchase that the app sent a request to pay for. Belief is the last thing it held true about the payment,
+// and Over is when it was done with it, or zero.
+type Purchase struct {
+	Number  int
+	Invoice string
+	Belief  app.Belief
+	Because string
+	Over    time.Time
+}
+
+// Progress is how far the app got by its own log. Sent has the id of every request it handed to a relay,
+// and Refused what a relay said that did not take one.
+type Progress struct {
+	Purchases []Purchase
+	Sent      []string
+	Refused   map[string]string
+}
+
+func (p Progress) over() int {
+	return len(slices.DeleteFunc(slices.Clone(p.Purchases), func(one Purchase) bool { return one.Over.IsZero() }))
+}
+
+// Progress leaves out a purchase that the app gave up without asking for the payment, because it shows nothing.
+func (m *Manager) Progress(ctx context.Context, namespace string) (Progress, error) {
+	kc, ns, err := m.labTarget(namespace)
+	if err != nil {
+		return Progress{}, err
+	}
+	raw, err := m.runner.Run(ctx, "kubectl", m.kubectlArgs(kc, "-n", ns, "logs", "deploy/"+AppPart, "--tail=-1")...)
+	if err != nil {
+		return Progress{}, fmt.Errorf("read the log of %s: %w", AppPart, err)
+	}
+	return readProgress(raw), nil
+}
+
+type appLine struct {
+	Time     time.Time  `json:"time"`
+	Msg      string     `json:"msg"`
+	Method   string     `json:"method"`
+	Purchase int        `json:"purchase"`
+	Request  string     `json:"request"`
+	Accepted *bool      `json:"accepted"`
+	Says     string     `json:"says"`
+	Invoice  string     `json:"invoice"`
+	Belief   app.Belief `json:"belief"`
+	Because  string     `json:"because"`
+}
+
+func readProgress(raw []byte) Progress {
+	out, asked := Progress{Refused: map[string]string{}}, map[int]*Purchase{}
+	for one := range bytes.Lines(raw) {
+		var line appLine
+		if json.Unmarshal(one, &line) != nil {
+			continue
+		}
+		p := asked[line.Purchase]
+		switch {
+		case line.Msg == "sent":
+			if !slices.Contains(out.Sent, line.Request) {
+				out.Sent = append(out.Sent, line.Request)
+			}
+			if line.Method == "pay_invoice" && p == nil {
+				asked[line.Purchase] = &Purchase{Number: line.Purchase, Invoice: line.Invoice}
+			}
+		case line.Msg == "received" && line.Accepted != nil && !*line.Accepted:
+			out.Refused[line.Request] = line.Says
+		case p == nil:
+		case line.Msg == "believes":
+			p.Belief, p.Because = line.Belief, line.Because
+		case line.Msg == "purchase over":
+			p.Over = line.Time
+		}
+	}
+	for _, number := range slices.Sorted(maps.Keys(asked)) {
+		out.Purchases = append(out.Purchases, *asked[number])
+	}
+	return out
 }
 
 func (m *Manager) shopInvoice(ctx context.Context, kc, ns, label string, sat int) (app.Invoice, error) {

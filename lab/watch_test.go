@@ -39,7 +39,7 @@ func TestManager_Watch(t *testing.T) {
 	w.relay.publish(request)
 	w.relay.publish(answer)
 	w.log <- fmt.Sprintf(`{"time":%q,"msg":"message","from":"client","type":"EVENT","id":%q,"kind":23194,"author":%q,"to":[%q],"did":"passed"}`, stamp(), request.ID.Hex(), request.PubKey.Hex(), answer.PubKey.Hex())
-	w.log <- fmt.Sprintf(`{"time":%q,"msg":"message","from":"relay","type":"EVENT","id":%q,"kind":23195,"author":%q,"to":[%q],"answers":%q,"did":"dropped"}`, stamp(), answer.ID.Hex(), answer.PubKey.Hex(), request.PubKey.Hex(), request.ID.Hex())
+	w.log <- fmt.Sprintf(`{"time":%q,"msg":"message","from":"relay","type":"EVENT","id":%q,"kind":23195,"author":%q,"to":[%q],"answers":%q,"step":3,"did":"dropped"}`, stamp(), answer.ID.Hex(), answer.PubKey.Hex(), request.PubKey.Hex(), request.ID.Hex())
 	w.runner.set("listinvoices", `{"invoices":[{"bolt11":"lnbc1","payment_hash":"`+paidHash+`","amount_msat":501000,"status":"paid"}]}`)
 
 	assert.Equal(t, []string{"watch answer " + answer.ID.Hex()[:8] + " was lost", "danger the invoice is paid, and the app was not told"}, w.lights(t, 2))
@@ -47,7 +47,9 @@ func TestManager_Watch(t *testing.T) {
 
 	w.runner.set("get namespace ", `{"metadata":{"labels":{"app.kubernetes.io/managed-by":"area21"}},"status":{"phase":"Terminating"}}`)
 	require.EqualError(t, w.end(t), "the watch ends here: a21-demo is being deleted")
-	assert.Equal(t, WatchSummary{Requests: 1, Watch: 1, Danger: 1}, w.summary)
+	assert.False(t, w.summary.Until.IsZero())
+	w.summary.Until = time.Time{}
+	assert.Equal(t, WatchSummary{Requests: 1, Watch: 1, Danger: 1, Open: 1, Acted: map[string][]int{"bad": {3}}, Seen: map[string]bool{request.ID.Hex(): true}, Paid: map[string]bool{paidHash: true}}, w.summary)
 }
 
 func TestManager_Watch_NothingWrong(t *testing.T) {
@@ -58,11 +60,27 @@ func TestManager_Watch_NothingWrong(t *testing.T) {
 	request := w.request(t, "pay_invoice", map[string]any{"invoice": "lnbc1"})
 	w.relay.publish(request)
 	w.relay.publish(w.answer(t, request, `{"result_type":"pay_invoice","error":{"code":"QUOTA_EXCEEDED","message":"no"}}`))
-	time.Sleep(2 * watchEvery)
+	time.Sleep(3 * watchEvery)
 	w.stop()
 	require.NoError(t, w.end(t))
 	assert.Empty(t, w.found)
-	assert.Equal(t, WatchSummary{Requests: 1}, w.summary)
+	w.summary.Until = time.Time{}
+	assert.Equal(t, WatchSummary{Requests: 1, Acted: map[string][]int{}, Seen: map[string]bool{request.ID.Hex(): true}, Paid: map[string]bool{}}, w.summary)
+}
+
+func TestManager_Watch_Ready(t *testing.T) {
+	t.Parallel()
+	w := newWatchWorld(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	called := 0
+	_, err := w.manager.Watch(ctx, "a21-demo", WatchOptions{Report: func(Light) {}, Ready: func() {
+		called++
+		cancel()
+	}})
+	require.NoError(t, err)
+	assert.Equal(t, 1, called)
+	assert.Empty(t, w.ready)
 }
 
 func TestManager_Watch_CannotSee(t *testing.T) {

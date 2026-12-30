@@ -336,13 +336,14 @@ func decodePassage(relay, raw string) (lights.Passage, bool) {
 		Answers string    `json:"answers"`
 		Did     string    `json:"did"`
 		Err     string    `json:"err"`
+		Step    int       `json:"step"`
 	}
 	if json.Unmarshal([]byte(raw), &line) != nil || line.Time.IsZero() {
 		return lights.Passage{}, false
 	}
 	p := lights.Passage{
 		At: line.Time, Relay: relay, FromClient: line.From == "client", Type: line.Type, ID: line.ID, Kind: line.Kind,
-		Author: line.Author, Answers: line.Answers, Did: line.Did,
+		Author: line.Author, Answers: line.Answers, Did: line.Did, Step: line.Step,
 	}
 	if len(line.To) > 0 {
 		p.To = line.To[0]

@@ -179,6 +179,34 @@ a21 watch demo --purchases 3            # you will buy three times: a fourth pai
 
 It takes nothing from the app, so it works the same for a real one, and it cannot know what an app shows its user. "Not told" means that no answer reached the app over a relay it had asked; whether the app was still listening is not visible, and neither is a notification that the wallet sent beside its answer. It only reads: it is one more subscriber on each honest relay, and it asks the nodes once a second.
 
+## Asking a Question
+
+`a21 ask` puts a question to a lab of its own: it starts the parts, watches, lets the app act, says what it found, and deletes the lab.
+
+```bash
+a21 ask questions/lost-answer.yaml       # --keep leaves the lab running
+```
+
+```yaml
+question: Can an app be misled into paying twice when the wallet's answer is lost?
+parts: [bitcoind, cln, lnd, strfry]      # what the lab starts with
+add:                                     # added one by one, in this order
+  - part: hostile-relay
+    in-front-of: strfry
+    steps:                               # as in a steps file
+      - {do: drop, from: relay, kind: 23195, times: 1}
+  - part: alby-hub
+    relays: [hostile-relay]
+app:                                     # starts last, when a21 is watching
+  steps:
+    - {pay: 21, wait: 3s, within: 10s, no-answer: ask}
+purchases: 1                             # default: what the steps of the app buy
+for: 30s                                 # how long to watch once the app runs
+stay-off: [danger]                       # this light, and any that is worse, counts against the parts
+```
+
+At the end it compares what the shop got with what the app believes; a difference is one more `DANGER`. A light that should have stayed off is an answer, not an error. Without one, the command fails when the run answers nothing: a step of the hostile relay never acted, the app did not ask for all its payments and get through them in time, one of its requests was on no relay, nobody was paid, a payment or a request had no known end yet, or a21 could not see everything. The app can spend 10,000 sat in all; beyond that its wallet refuses. `questions/` has two to start from; copy one and change it.
+
 ## A Transaction No Block Takes
 
 The `bitcoind` part is the only miner of a lab. Outside there are many, so one that misses a transaction does not matter. Here a payment or a channel stays unconfirmed when that one miner never hears of it, however many blocks you mine, while the `bitcoind` of every Lightning node holds the transaction. Bitcoin Core announces a transaction to the peers it has at that moment and does not repeat it to one that comes back. It happens in two cases:

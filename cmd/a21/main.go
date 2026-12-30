@@ -56,6 +56,7 @@ commands:
   fund        send regtest BTC from bitcoind to an address in a namespace
   surfaces    list what an outsider finds open in a lab: every TCP port of every part (surfaces <lab>)
   watch       warn at the first sign that payments in a lab go wrong, while they do (watch <lab>)
+  ask         start a lab for one question, watch what its app goes through, and say what was found (ask <file>)
   logs        dump pod status, Kubernetes events, and recent logs for a namespace`
 
 type deps struct {
@@ -68,19 +69,28 @@ type deps struct {
 }
 
 func main() {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop := signal.NotifyContext(context.Background(), endingSignals()...)
 	defer stop()
 
 	err := run(ctx, os.Args[1:], os.Stdout, os.Stderr, deps{})
 	switch {
 	case err == nil, errors.Is(err, flag.ErrHelp):
 	case errors.Is(err, errUsage):
-		fmt.Fprintf(os.Stderr, "a21: %v\n%s\n", err, usage)
+		fmt.Fprintf(os.Stderr, "a21: %s\n%s\n", harmless(err.Error()), usage)
 		os.Exit(2)
 	default:
-		fmt.Fprintln(os.Stderr, "a21:", err)
+		fmt.Fprintln(os.Stderr, "a21:", harmless(err.Error()))
 		os.Exit(1)
 	}
+}
+
+// endingSignals leaves out a hangup that whoever started a21 chose to ignore, as nohup does.
+func endingSignals() []os.Signal {
+	out := []os.Signal{os.Interrupt, syscall.SIGTERM}
+	if !signal.Ignored(syscall.SIGHUP) {
+		out = append(out, syscall.SIGHUP)
+	}
+	return out
 }
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer, d deps) error {
@@ -127,6 +137,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, d deps) e
 		return runSurfaces(ctx, args[1:], stdout, stderr, d)
 	case "watch":
 		return runWatch(ctx, args[1:], stdout, stderr, d)
+	case "ask":
+		return runAsk(ctx, args[1:], stdout, stderr, d)
 	case "logs":
 		return runLogs(ctx, args[1:], stdout, stderr, d)
 	default:

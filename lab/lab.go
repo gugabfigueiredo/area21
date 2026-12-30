@@ -24,6 +24,7 @@ const (
 	ManagedByValue  = "area21"
 	RunIDLabel      = "area21.dev/run-id"
 	EphemeralLabel  = "area21.dev/ephemeral"
+	markAnnotation  = "area21.dev/created-by-run"
 )
 
 var (
@@ -227,12 +228,20 @@ func (m *Manager) Up(ctx context.Context, opts UpOptions) (Env, error) {
 		return Env{}, err
 	}
 	defer unlock()
-	manifest, err := namespaceManifest(ns, runID, !opts.Persistent)
+	mark, err := randomRunID()
+	if err != nil {
+		return Env{}, fmt.Errorf("mark namespace %s: %w", ns, err)
+	}
+	manifest, err := namespaceManifest(ns, runID, !opts.Persistent, mark)
 	if err != nil {
 		return Env{}, fmt.Errorf("encode namespace %s: %w", ns, err)
 	}
 	if _, err := m.runner.RunInput(ctx, manifest, "kubectl", m.kubectlArgs(kc, "create", "-f", "-")...); err != nil {
-		return Env{}, fmt.Errorf("create namespace %s: %w", ns, err)
+		err = fmt.Errorf("create namespace %s: %w", ns, err)
+		if ctx.Err() != nil {
+			err = errors.Join(err, m.undoCreate(ctx, kc, ns, mark))
+		}
+		return Env{}, err
 	}
 
 	if opts.Parts.local() != nil {
@@ -474,6 +483,23 @@ func (m *Manager) startPortForwards(ctx context.Context, kc, ns string, env *Env
 	return nil
 }
 
+// undoCreate deletes a namespace that was made although the command was interrupted, and only when it carries the mark of this run.
+func (m *Manager) undoCreate(ctx context.Context, kc, ns, mark string) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+	defer cancel()
+	out, err := m.runner.Run(ctx, "kubectl", m.kubectlArgs(kc, "get", "namespace", ns, "--ignore-not-found=true", "-o", "jsonpath={.metadata.annotations."+strings.ReplaceAll(markAnnotation, ".", `\.`)+"}")...)
+	if err != nil {
+		return fmt.Errorf("%s may be left behind: %w", ns, err)
+	}
+	if string(out) != mark {
+		return nil
+	}
+	if _, err := m.runner.Run(ctx, "kubectl", m.kubectlArgs(kc, "delete", "namespace", ns, "--ignore-not-found=true", "--wait=false")...); err != nil {
+		return fmt.Errorf("%s is left behind: %w", ns, err)
+	}
+	return nil
+}
+
 func (m *Manager) handlePartialUpFailure(ctx context.Context, kc, ns string, keep bool, cause error) error {
 	baseCtx := context.WithoutCancel(ctx)
 	diagCtx, diagCancel := context.WithTimeout(baseCtx, 30*time.Second)
@@ -554,14 +580,15 @@ func (m *Manager) kubectlArgs(kubeconfig string, base ...string) []string {
 	return append(args, base...)
 }
 
-func namespaceManifest(name, runID string, ephemeral bool) ([]byte, error) {
+func namespaceManifest(name, runID string, ephemeral bool, mark string) ([]byte, error) {
 	// WHY: JSON avoids YAML unquoted-scalar coercion on all-digit or scientific-notation hex run IDs.
 	doc := struct {
 		APIVersion string `json:"apiVersion"`
 		Kind       string `json:"kind"`
 		Metadata   struct {
-			Name   string            `json:"name"`
-			Labels map[string]string `json:"labels"`
+			Name        string            `json:"name"`
+			Labels      map[string]string `json:"labels"`
+			Annotations map[string]string `json:"annotations,omitempty"`
 		} `json:"metadata"`
 	}{
 		APIVersion: "v1",
@@ -572,6 +599,9 @@ func namespaceManifest(name, runID string, ephemeral bool) ([]byte, error) {
 		ManagedByLabel: ManagedByValue,
 		RunIDLabel:     runID,
 		EphemeralLabel: strconv.FormatBool(ephemeral),
+	}
+	if mark != "" {
+		doc.Metadata.Annotations = map[string]string{markAnnotation: mark}
 	}
 	return json.Marshal(doc)
 }

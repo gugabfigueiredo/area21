@@ -245,7 +245,7 @@ func (m *Manager) ensureObservabilityNamespace(ctx context.Context, kc string) e
 		return nil
 	}
 
-	manifest, err := namespaceManifest(ObservabilityNamespace, "observability", false)
+	manifest, err := namespaceManifest(ObservabilityNamespace, "observability", false, "")
 	if err != nil {
 		return fmt.Errorf("encode namespace %s: %w", ObservabilityNamespace, err)
 	}

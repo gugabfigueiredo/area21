@@ -1,0 +1,9 @@
+question: Does an app that pays over an honest relay always learn what became of its payments?
+parts: [bitcoind, cln, lnd, strfry]
+add:
+  - part: alby-hub
+app:
+  steps:
+    - {pay: 21, times: 3, wait: 2s, within: 10s}
+for: 25s
+stay-off: [watch]

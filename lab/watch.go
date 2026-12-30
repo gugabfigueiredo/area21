@@ -33,15 +33,22 @@ var ErrWatchEnded = errors.New("the watch ends here")
 type Light = lights.Light
 
 // WatchOptions configures a watch. Purchases is how many payments are expected, 0 when unknown.
+// Ready is called once every source answers, or after a while when some do not; without it, a notice says so.
 type WatchOptions struct {
 	Purchases int
 	Report    func(Light)
+	Ready     func()
 }
 
-// WatchSummary counts what a watch saw.
+// WatchSummary is what a watch saw. Open requests and payments had no known end when it ended, Acted has the steps of each
+// hostile relay that did something, Seen the ids of requests, and Paid the hashes of invoices known as paid at Until.
 type WatchSummary struct {
 	Requests                    int
 	Watch, Danger, Harm, Blinds int
+	Open                        int
+	Acted                       map[string][]int
+	Seen, Paid                  map[string]bool
+	Until                       time.Time
 }
 
 // sealedMessage waits for the connection that opens it, because an app may ask before a21 has read that.
@@ -108,6 +115,7 @@ func (w *watcher) run(ctx context.Context) (WatchSummary, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return WatchSummary{
+		Open: w.board.Open(), Acted: w.board.Acted(), Seen: w.board.Seen(), Paid: w.board.Paid(), Until: w.board.SeenUntil(),
 		Requests: w.board.Requests(), Watch: w.board.Count(lights.Watch), Danger: w.board.Count(lights.Danger),
 		Harm: w.board.Count(lights.Harm), Blinds: w.board.Count(lights.Blind),
 	}, ended
@@ -140,14 +148,22 @@ func (w *watcher) blind(ctx context.Context, source string, err error) {
 }
 
 func (w *watcher) announce(ctx context.Context) {
+	said := "watching " + w.ns
 	select {
 	case <-ctx.Done():
 		return
 	case <-w.ready:
-		w.m.opts.Notice("watching " + w.ns + "; press Ctrl-C to stop")
 	case <-time.After(readyLimit):
-		w.m.opts.Notice("watching " + w.ns + ", but not every source answers yet; press Ctrl-C to stop")
+		said += ", but not every source answers yet"
+		if w.opts.Ready != nil {
+			w.m.opts.Notice(said)
+		}
 	}
+	if w.opts.Ready != nil {
+		w.opts.Ready()
+		return
+	}
+	w.m.opts.Notice(said + "; press Ctrl-C to stop")
 }
 
 // settled notes that a source of the first poll can be read.

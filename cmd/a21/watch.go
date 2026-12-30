@@ -68,6 +68,15 @@ func plain(text string) string {
 	}, text)
 }
 
+// harmless keeps the lines of a text and takes out what could steer a terminal.
+func harmless(text string) string {
+	lines := strings.Split(strings.ReplaceAll(text, "\t", "    "), "\n")
+	for i, line := range lines {
+		lines[i] = plain(line)
+	}
+	return strings.Join(lines, "\n")
+}
+
 func printWatchSummary(w io.Writer, s lab.WatchSummary) {
 	fmt.Fprintf(w, "requests to a wallet: %d; lights: %d harm, %d danger, %d watch\n", s.Requests, s.Harm, s.Danger, s.Watch)
 	if s.Requests == 0 {

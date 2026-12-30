@@ -39,6 +39,7 @@ type Light struct {
 
 // Look judges everything known at now and returns the lights that were not on before.
 func (b *Board) Look(now time.Time) []Light {
+	b.looked = now
 	b.holders = map[*event]string{}
 	b.held = slices.DeleteFunc(b.held, func(e *event) bool {
 		b.holders[e] = b.holder(e)
