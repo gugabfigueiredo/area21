@@ -15,7 +15,7 @@ import (
 // ErrInvalidChange reports a change that does not fit the test cases it is meant for.
 var ErrInvalidChange = errors.New("invalid change")
 
-// Change is one change to test cases, made with Swap or Set.
+// Change is one change to test cases, made with Use or Set.
 type Change struct {
 	arg   string
 	slot  Role
@@ -31,9 +31,9 @@ type ChangedTests struct {
 	Cases []TestCase
 }
 
-// Swap reads <slot>=<part>, which puts another part in a slot of the lab.
-func Swap(raw string) (Change, error) {
-	change := Change{arg: "--swap " + raw}
+// Use reads <slot>=<part>, which puts a part in a slot of the lab. A part in braces is a description, in YAML or JSON.
+func Use(raw string) (Change, error) {
+	change := Change{arg: "--use " + raw}
 	slot, part, found := strings.Cut(raw, "=")
 	slot, part = strings.TrimSpace(slot), strings.TrimSpace(part)
 	if !found || slot == "" || part == "" {
@@ -42,14 +42,23 @@ func Swap(raw string) (Change, error) {
 	if Role(slot) == RoleApp {
 		return Change{}, change.refuse(errors.New("no other app can fill this slot yet"))
 	}
-	if err := checkSlot(Role(slot), part); err != nil {
+	filling := slotPart{name: part}
+	value := &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: canonical(part)}
+	if strings.HasPrefix(part, "{") {
+		var err error
+		if value, err = readValue(part); err != nil {
+			return Change{}, change.refuse(err)
+		}
+		filling = slotPart{described: value}
+	}
+	if _, err := filling.fill(Role(slot)); err != nil {
 		return Change{}, change.refuse(err)
 	}
-	change.slot, change.value = Role(slot), &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: canonical(part)}
+	change.slot, change.value = Role(slot), value
 	return change, nil
 }
 
-// Set reads <path>=<value>. The path counts from 1, the value is YAML, and null removes what the path names.
+// Set reads <path>=<value>. The path counts from 1, the value is YAML or JSON, and null removes what the path names.
 func Set(raw string) (Change, error) {
 	change := Change{arg: "--set " + raw}
 	path, value, found := strings.Cut(raw, "=")
@@ -62,31 +71,40 @@ func Set(raw string) (Change, error) {
 	}
 	switch change.path[0] {
 	case "parts":
-		return Change{}, change.refuse(errors.New("use --swap <slot>=<part> for the parts a lab starts with"))
+		return Change{}, change.refuse(errors.New("use --use <slot>=<part> for the parts a lab starts with"))
 	case "cases":
 		return Change{}, change.refuse(errors.New("a path starts inside a case, such as app.1.pay; choose the case with --case"))
 	}
-	dec := yaml.NewDecoder(strings.NewReader(value))
-	var doc yaml.Node
-	if err := dec.Decode(&doc); errors.Is(err, io.EOF) {
-		return Change{}, change.refuse(errors.New("the value is missing; null removes what is there"))
-	} else if err != nil {
+	var err error
+	if change.value, err = readValue(value); err != nil {
 		return Change{}, change.refuse(err)
-	}
-	if err := dec.Decode(new(yaml.Node)); !errors.Is(err, io.EOF) {
-		return Change{}, change.refuse(errors.New("the value is more than one YAML document"))
-	}
-	if err := doc.Decode(new(any)); err != nil {
-		return Change{}, change.refuse(err)
-	}
-	if err := checkNumbers(&doc); err != nil {
-		return Change{}, change.refuse(err)
-	}
-	change.value = expand(doc.Content[0])
-	if change.value.Kind == yaml.ScalarNode && change.value.Style == 0 && change.value.Value == "" {
-		return Change{}, change.refuse(errors.New("the value is missing; null removes what is there"))
 	}
 	return change, nil
+}
+
+func readValue(raw string) (*yaml.Node, error) {
+	missing := errors.New("the value is missing; null removes what is there")
+	dec := yaml.NewDecoder(strings.NewReader(raw))
+	var doc yaml.Node
+	if err := dec.Decode(&doc); errors.Is(err, io.EOF) {
+		return nil, missing
+	} else if err != nil {
+		return nil, err
+	}
+	if err := dec.Decode(new(yaml.Node)); !errors.Is(err, io.EOF) {
+		return nil, errors.New("the value is more than one YAML document")
+	}
+	if err := doc.Decode(new(any)); err != nil {
+		return nil, err
+	}
+	if err := checkNumbers(&doc); err != nil {
+		return nil, err
+	}
+	value := expand(doc.Content[0])
+	if value.Kind == yaml.ScalarNode && value.Style == 0 && value.Value == "" {
+		return nil, missing
+	}
+	return value, nil
 }
 
 func (c Change) refuse(err error) error {
@@ -107,6 +125,9 @@ func ChangeTestCases(raw []byte, names []string, changes []Change) (ChangedTests
 	file := doc.Content[0]
 	cases := field(file, "cases")
 	cases.Content = slices.DeleteFunc(cases.Content, func(one *yaml.Node) bool { return !slices.Contains(names, caseName(one)) })
+	if len(cases.Content) != len(names) {
+		return ChangedTests{}, fmt.Errorf("%w: %d cases were chosen and %d found: %s", ErrInvalidChange, len(names), len(cases.Content), strings.Join(names, "; "))
+	}
 	changed := make([][]string, len(cases.Content))
 	for _, change := range changes {
 		if err := change.apply(file, cases.Content, changed); err != nil {
@@ -135,7 +156,7 @@ func ChangeTestCases(raw []byte, names []string, changes []Change) (ChangedTests
 
 func (c Change) apply(file *yaml.Node, cases []*yaml.Node, changed [][]string) error {
 	if c.slot != "" {
-		return c.swap(file, cases, changed)
+		return c.use(file, cases, changed)
 	}
 	if c.path[0] == "for" {
 		return c.forAll(file, c.path, changed)
@@ -162,7 +183,7 @@ func (c Change) forAll(at *yaml.Node, path []string, changed [][]string) error {
 	return nil
 }
 
-func (c Change) swap(file *yaml.Node, cases []*yaml.Node, changed [][]string) error {
+func (c Change) use(file *yaml.Node, cases []*yaml.Node, changed [][]string) error {
 	parts := field(file, "parts")
 	if filling := field(parts, string(c.slot)); filling != nil {
 		filling.Value = canonical(filling.Value)
@@ -174,7 +195,7 @@ func (c Change) swap(file *yaml.Node, cases []*yaml.Node, changed [][]string) er
 			filling = filler(field(one, "add"), c.slot)
 		}
 		if filling == nil {
-			return fmt.Errorf("case %q has no part in the %s slot to swap", caseName(one), c.slot)
+			return fmt.Errorf("case %q has no part in the %s slot to replace", caseName(one), c.slot)
 		}
 		part := field(filling, "part")
 		part.Value = canonical(part.Value)

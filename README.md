@@ -225,18 +225,19 @@ With several cases, one that failed decides the exit code, then one that is inco
 Pick a case and change it from the command line. The file stays as it is.
 
 ```bash
-a21 test testcases/payments.yaml --swap relay=khatru                       # another part in a slot
+a21 test testcases/payments.yaml --use relay=khatru                        # another part in a slot
 a21 test testcases/payments.yaml --case honest --set app.1.pay=100         # another value
-a21 test testcases/payments.yaml --swap relay=khatru --print > khatru.yaml # save it as a test file, run nothing
+a21 test testcases/payments.yaml --use relay=khatru --print > khatru.yaml  # save it as a test file, run nothing
 ```
 
-- `--swap <slot>=<part>` takes the slots `chain`, `shop-node`, `wallet-node`, `relay` and `wallet`, and `zap` in a file that has one. So far only `relay` has more than one part to choose from: `strfry`, `nostr-rs-relay`, `khatru`, or [your own](#testing-your-own-relay) as `image:`, `build:` or a part file.
-- `--set <path>=<value>` starts inside a case and counts from 1: `app.1.pay=100`, `expected.paid=0`. Added parts also go by name: `add.hostile-relay.steps.1.times=2`. The value is YAML, so `app.2='{pay: 5}'` adds a second step to a case with one, and `null` removes what is there. Numbers are whole and plain, here as in a test file: `1.5` and `010` are refused. `for=60s` changes the time of the whole file.
+- `--use <slot>=<part>` takes the slots `chain`, `shop-node`, `wallet-node`, `relay` and `wallet`, and `zap` in a file that has one. So far only `relay` has more than one part to choose from: `strfry`, `nostr-rs-relay`, `khatru`, or [your own](#testing-your-own-relay) as `image:`, `build:`, a part file or a description.
+- A description holds the fields of a part file, in YAML or JSON: `--use 'relay={"image": "me/my-relay:dev", "port": 7777, "env": {"LOG_LEVEL": "debug"}}'`. `role` and `name` can be left out. `parts:` in a test file takes the same. It is for your own parts, not for settings of the ones area21 ships.
+- `--set <path>=<value>` starts inside a case and counts from 1: `app.1.pay=100`, `expected.paid=0`. Added parts also go by name: `add.hostile-relay.steps.1.times=2`. The value is YAML or JSON, so `app.2='{pay: 5}'` adds a second step to a case with one, and `null` removes what is there. Numbers are whole and plain, here as in a test file: `1.5` and `010` are refused. `for=60s` changes the time of the whole file.
 - Both can be repeated and are applied in the order given, to every case that `--case` picks. A change that fits nothing, or makes a case that cannot run, is refused before a lab starts.
 - What was changed is printed with each case and again with its verdict. What a case expects stays the same unless you change that too.
 - `--override <component>=<tag>` is something else: another version of the same part. A test file does not hold versions, so `--print` refuses it.
 
-In a test file, `relay` always means the relay in that slot, so a case does not name the software there. That is what lets you swap it.
+In a test file, `relay` always means the relay in that slot, so a case does not name the software there. That is what lets you put another one there. A relative path to a folder or part file counts from where you run `a21`, not from the test file; a `build:` inside a part file counts from that file.
 
 ## A Transaction No Block Takes
 

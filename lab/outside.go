@@ -12,6 +12,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -80,31 +81,82 @@ func parseOutsidePart(raw string) (OutsidePart, error) {
 	switch {
 	case strings.HasPrefix(raw, imagePrefix):
 		part.Image = strings.TrimPrefix(raw, imagePrefix)
-		part.Name = defaultPartName(imageBaseName(part.Image))
 	case strings.HasPrefix(raw, buildPrefix):
 		if part.Build = strings.TrimPrefix(raw, buildPrefix); part.Build != "" {
 			if part.Build, err = resolveFolder(part.Build, "."); err != nil {
 				return OutsidePart{}, err
 			}
-			part.Name = defaultPartName(filepath.Base(part.Build))
 		}
 	case strings.HasPrefix(raw, localPrefix):
 		part.Local = strings.TrimPrefix(raw, localPrefix)
-		part.Name = "local-relay"
 	default:
 		if part, err = readPartFile(raw); err != nil {
 			return OutsidePart{}, err
 		}
-	}
-	if part.Local != "" {
-		if part.Local, err = localAddress(part.Local); err != nil {
+		if part, err = part.checked(); err != nil {
 			return OutsidePart{}, fmt.Errorf("%w %s: %w", ErrInvalidPart, raw, err)
 		}
+		return part, nil
 	}
-	if err := part.validate(); err != nil {
+	part.Name = part.defaultName()
+	if part, err = part.checked(); err != nil {
 		return OutsidePart{}, fmt.Errorf("%w %s: %w", ErrInvalidPart, raw, err)
 	}
 	return part, nil
+}
+
+// describedPart reads the fields of a part file from inside another file. Slot stands in for a role that is left out.
+func describedPart(slot Role, node *yaml.Node) (OutsidePart, error) {
+	var valid []string
+	for _, field := range reflect.VisibleFields(reflect.TypeFor[OutsidePart]()) {
+		if key := field.Tag.Get("yaml"); key != "" {
+			valid = append(valid, key)
+		}
+	}
+	for i := 0; i < len(node.Content); i += 2 {
+		if key := node.Content[i]; !slices.Contains(valid, key.Value) {
+			return OutsidePart{}, fmt.Errorf("line %d: there is no field %q (valid: %s)", key.Line, key.Value, strings.Join(valid, ", "))
+		}
+	}
+	part := OutsidePart{Role: slot}
+	err := node.Decode(&part)
+	part.Role = cmp.Or(part.Role, slot)
+	if err == nil && part.Role != slot {
+		err = fmt.Errorf("its role is %s", part.Role)
+	}
+	if err == nil && part.Build != "" {
+		part.Build, err = resolveFolder(part.Build, ".")
+	}
+	if err != nil {
+		return OutsidePart{}, err
+	}
+	part.Name = cmp.Or(part.Name, part.defaultName())
+	return part.checked()
+}
+
+func (o OutsidePart) defaultName() string {
+	switch {
+	case o.Image != "":
+		return defaultPartName(imageBaseName(o.Image))
+	case o.Build != "":
+		return defaultPartName(filepath.Base(o.Build))
+	case o.Local != "":
+		return "local-relay"
+	}
+	return ""
+}
+
+func (o OutsidePart) checked() (OutsidePart, error) {
+	if o.Local != "" {
+		var err error
+		if o.Local, err = localAddress(o.Local); err != nil {
+			return OutsidePart{}, err
+		}
+	}
+	if err := o.validate(); err != nil {
+		return OutsidePart{}, err
+	}
+	return o, nil
 }
 
 func readPartFile(path string) (OutsidePart, error) {
@@ -124,6 +176,13 @@ func readPartFile(path string) (OutsidePart, error) {
 	}
 	if err := dec.Decode(new(any)); !errors.Is(err, io.EOF) {
 		return OutsidePart{}, fmt.Errorf("%w %s: a part file describes one part", ErrInvalidPart, path)
+	}
+	var port struct{ Port yaml.Node }
+	if err := yaml.Unmarshal(raw, &port); err != nil {
+		return OutsidePart{}, fmt.Errorf("%w %s: %w", ErrInvalidPart, path, err)
+	}
+	if err := checkNumbers(&port.Port); err != nil {
+		return OutsidePart{}, fmt.Errorf("%w %s: %w", ErrInvalidPart, path, err)
 	}
 	if part.Build != "" {
 		if part.Build, err = resolveFolder(part.Build, filepath.Dir(expanded)); err != nil {
@@ -188,7 +247,7 @@ func (o OutsidePart) validate() error {
 	case strings.HasPrefix(o.Image, "-") || strings.ContainsAny(o.Image, " \t\n"):
 		return fmt.Errorf("%q is not an image", o.Image)
 	case !addressPattern.MatchString(o.Name):
-		return fmt.Errorf("name %q must start with a letter and have only lowercase letters, digits and dashes, at most 40 in all; set it in a part file", o.Name)
+		return fmt.Errorf("name %q must start with a letter and have only lowercase letters, digits and dashes, at most 40 in all; set it in a part file or description", o.Name)
 	case isReservedPartName(o.Name):
 		return fmt.Errorf("name %q is taken by area21", o.Name)
 	case o.Port < 0 || o.Port > 65535:
@@ -250,7 +309,7 @@ func (m *Manager) prepareOutsideParts(ctx context.Context, kc string, opts UpOpt
 			continue
 		}
 		if _, taken := opts.Manifest.Components[part.component()]; taken {
-			return UpOptions{}, fmt.Errorf("%w: name %q is taken in versions.yaml; set another in a part file", ErrInvalidPart, part.component())
+			return UpOptions{}, fmt.Errorf("%w: name %q is taken in versions.yaml; set another in a part file or description", ErrInvalidPart, part.component())
 		}
 		outside, component, err := m.prepareOutsidePart(ctx, cluster, *part.Outside)
 		if err != nil {
@@ -378,11 +437,11 @@ func (i dockerImage) onlyPort() (int, error) {
 		}
 	}
 	if len(ports) != 1 {
-		return 0, fmt.Errorf("%w: the image exposes %d ports, so set port in a part file", ErrInvalidPart, len(ports))
+		return 0, fmt.Errorf("%w: the image exposes %d ports, so set port in a part file or description", ErrInvalidPart, len(ports))
 	}
 	port, err := strconv.Atoi(ports[0])
 	if err != nil {
-		return 0, fmt.Errorf("%w: the image exposes port %q, so set port in a part file", ErrInvalidPart, ports[0])
+		return 0, fmt.Errorf("%w: the image exposes port %q, so set port in a part file or description", ErrInvalidPart, ports[0])
 	}
 	return port, nil
 }

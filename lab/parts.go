@@ -69,15 +69,23 @@ type Parts []Part
 // NewParts checks that names can form a lab and puts them in the order they are deployed.
 // A name is a part area21 ships, image:<image>, build:<folder> or the path of a part file.
 func NewParts(names ...string) (Parts, error) {
-	if len(names) == 0 {
-		return nil, fmt.Errorf("%w: the list is empty", ErrInvalidParts)
-	}
-	filled := make(map[Role]Part, len(names))
+	var found []Part
 	for _, name := range names {
 		part, err := findPart(name)
 		if err != nil {
 			return nil, err
 		}
+		found = append(found, part)
+	}
+	return formParts(found)
+}
+
+func formParts(found []Part) (Parts, error) {
+	if len(found) == 0 {
+		return nil, fmt.Errorf("%w: the list is empty", ErrInvalidParts)
+	}
+	filled := make(map[Role]Part, len(found))
+	for _, part := range found {
 		switch part.Name {
 		case HostileRelay:
 			return nil, fmt.Errorf("%w: %s stands in front of a relay that runs; add it to the running lab", ErrInvalidParts, HostileRelay)

@@ -56,7 +56,7 @@ commands:
   fund        send regtest BTC from bitcoind to an address in a namespace
   surfaces    list what an outsider finds open in a lab: every TCP port of every part (surfaces <lab>)
   watch       warn at the first sign that payments in a lab go wrong, while they do (watch <lab>)
-  test        run the test cases of a file, each in a lab of its own, and say which hold; --swap and --set change them (test <file>)
+  test        run the test cases of a file, each in a lab of its own, and say which hold; --use and --set change them (test <file>)
   logs        dump pod status, Kubernetes events, and recent logs for a namespace`
 
 type deps struct {

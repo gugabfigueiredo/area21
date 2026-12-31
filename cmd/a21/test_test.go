@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/gugabfigueiredo/area21/internal/lights"
@@ -131,7 +132,7 @@ func TestRunTest_Refusals(t *testing.T) {
 		{name: "keep with several cases - should ask for one", args: []string{shipped, "--keep"}, expectedError: "usage: --keep and --run-id are for one case, and this runs 4; choose one with --case"},
 		{name: "keep and run id with one case - should get past that", args: []string{shipped, "--case", "honest relay", "--keep", "--run-id", "x", "--file", "/nope.yaml"}, expectedError: "read /nope.yaml: open /nope.yaml: no such file or directory"},
 		{name: "changed to something that cannot run - should say with what, before any lab starts", args: []string{shipped, "--case", "honest", "--set", "app.1.pay=0"}, expectedError: shipped + `: invalid change: with --set app.1.pay=0: invalid test file: case 1 ("honest relay - should pay without a warning"): app: invalid steps: step 1: pay 0 is not from 1 to 100000000 sat`},
-		{name: "change without a value - should show the form", args: []string{shipped, "--swap", "relay"}, expectedError: "invalid change: --swap relay: it has the form <slot>=<part>, such as relay=khatru"},
+		{name: "change without a value - should show the form", args: []string{shipped, "--use", "relay"}, expectedError: "invalid change: --use relay: it has the form <slot>=<part>, such as relay=khatru"},
 		{name: "print with what a test file cannot hold - should refuse it", args: []string{shipped, "--print", "--keep", "--override", "strfry=1.0.4"}, expectedError: "usage: --print runs nothing, and a test file does not hold --keep, --override"},
 		{name: "run id with several cases - should ask for one", args: []string{shipped, "--run-id", "x"}, expectedError: "usage: --keep and --run-id are for one case, and this runs 4; choose one with --case"},
 	} {
@@ -145,7 +146,7 @@ func TestRunTest_Refusals(t *testing.T) {
 
 func TestRunTest_Changed(t *testing.T) {
 	var stdout, stderr bytes.Buffer
-	args := []string{"test", "../../testcases/payments.yaml", "--case", "honest", "--swap", "relay=khatru", "--kubeconfig", filepath.Join(t.TempDir(), "kc.yaml")}
+	args := []string{"test", "../../testcases/payments.yaml", "--case", "honest", "--use", "relay=khatru", "--kubeconfig", filepath.Join(t.TempDir(), "kc.yaml")}
 	require.Error(t, run(context.Background(), args, &stdout, &stderr, deps{labRun: &endedRunnerStub{}}))
 	assert.Equal(t, "case 1 of 1: honest relay - should pay without a warning\nchanged   relay: strfry -> khatru\n\n0 passed, 0 failed, 0 inconclusive, 1 not finished\n", stdout.String())
 	assert.Contains(t, stderr.String(), "starting a lab with bitcoind,cln,lnd,khatru\n")
@@ -161,10 +162,23 @@ func TestQuoted(t *testing.T) {
 		{name: "plain - should stay as it is", input: "relay=khatru", expectedOutput: "relay=khatru"},
 		{name: "empty - should still be one argument", expectedOutput: "''"},
 		{name: "space inside - should be one argument", input: "a b", expectedOutput: "'a b'"},
+		{name: "line break inside - should be one line", input: "a\n'b\\", expectedOutput: `$'a\u000a\'b\\'`},
 		{name: "quote inside - should be one argument", input: "app.1.x=it's", expectedOutput: `'app.1.x=it'\''s'`},
 	} {
 		t.Run(tc.name, func(t *testing.T) { assert.Equal(t, tc.expectedOutput, quoted(tc.input)) })
 	}
+}
+
+func TestRunTest_PrintHeader(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "my cases.yaml")
+	raw, err := os.ReadFile("../../testcases/payments.yaml")
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(file, raw, 0o600))
+	var stdout, stderr bytes.Buffer
+	args := []string{"test", file, "--print", "--case", "answer is", "--use", `relay={"image":"x"}`, "--set", "app.1.pay=\n5"}
+	require.NoError(t, run(context.Background(), args, &stdout, &stderr, deps{labRun: noLabRunner{t}}))
+	header, _, _ := strings.Cut(stdout.String(), "\n")
+	assert.Equal(t, "# from '"+file+`' --case 'answer is' --use 'relay={"image":"x"}' --set $'app.1.pay=\u000a5'`, header)
 }
 
 func TestRunTest_Print(t *testing.T) {
@@ -182,8 +196,8 @@ func TestRunTest_Print(t *testing.T) {
 		{name: "nothing changed - should write the file as it is", expectedOutput: "# from " + file + "\n\n" + content},
 		{
 			name: "one case, changed by both flags in turn - should write that case in the order given",
-			args: []string{"--set", "app.1.pay=1", "--swap", "relay=khatru", "--set", "app.1.pay=2", "--case", "b -"},
-			expectedOutput: "# from " + file + " --case 'b -' --set app.1.pay=1 --swap relay=khatru --set app.1.pay=2\n\n" +
+			args: []string{"--set", "app.1.pay=1", "--use", "relay=khatru", "--set", "app.1.pay=2", "--case", "b -"},
+			expectedOutput: "# from " + file + " --case 'b -' --set app.1.pay=1 --use relay=khatru --set app.1.pay=2\n\n" +
 				"parts: {chain: bitcoind, shop-node: cln, wallet-node: lnd, relay: khatru, wallet: alby-hub}\nfor: 30s\ncases:\n" +
 				"  - name: b - should pay\n    app: [{pay: 2}]\n    expected: {paid: 1, believed-paid: 1, worst-light: none}\n",
 		},

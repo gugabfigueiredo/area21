@@ -9,6 +9,7 @@ import (
 	"github.com/gugabfigueiredo/area21/internal/lights"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v3"
 )
 
 func TestParseTestCases(t *testing.T) {
@@ -55,6 +56,12 @@ func TestParseTestCases(t *testing.T) {
 		{name: "two documents - should refuse them", input: lab + named + twoPays + expected + "---\nfor: 1m\n", expectedError: "invalid test file: only one YAML document fits in a file; put every case under cases"},
 		{name: "unknown part - should refuse it", input: "parts: {relay: nope}\nfor: 1m\n" + named, expectedError: "invalid test file: parts: " + parsePartsError("nope")},
 		{name: "relay on this machine among the parts - should refuse it", input: "parts: {relay: \"local:7777\"}\nfor: 1m\n" + named, expectedError: "invalid test file: parts: a relay on this machine cannot be part of a test yet"},
+		{name: "described relay with a misspelt field - should say in which line", input: "parts:\n  relay:\n    image: x\n    prot: 1\nfor: 1m\n" + named, expectedError: `invalid test file: parts: invalid part in the relay slot: line 4: there is no field "prot" (valid: name, role, image, build, local, port, health, metrics, args, env, data)`},
+		{name: "described relay with a wrong value - should say in which line", input: "parts:\n  relay:\n    image: x\n    port: y\nfor: 1m\n" + named, expectedError: "invalid test file: parts: invalid part in the relay slot: yaml: unmarshal errors:\n  line 4: cannot unmarshal !!str `y` into int"},
+		{name: "description that holds itself - should refuse it", input: "parts: {relay: &a {image: x, env: *a}}\nfor: 1m\n" + named, expectedError: "invalid test file: yaml: anchor 'a' value contains itself"},
+		{name: "description that merges a number - should refuse it", input: "parts: {relay: {image: x, <<: 5}}\nfor: 1m\n" + named, expectedError: "invalid test file: yaml: map merge requires map or sequence of maps as the value"},
+		{name: "description of a folder that is not there - should say so", input: "parts: {relay: {build: /nope/relay}}\nfor: 1m\n" + named, expectedError: "invalid test file: parts: invalid part in the relay slot: invalid part: folder to build: stat /nope/relay: no such file or directory"},
+		{name: "described relay on this machine - should refuse it", input: "parts: {relay: {local: \"7777\"}}\nfor: 1m\n" + named, expectedError: "invalid test file: parts: a relay on this machine cannot be part of a test yet"},
 		{name: "list of parts - should show the form", input: "parts: [strfry]\nfor: 1m\n" + named, expectedError: "invalid test file: parts names a part for each job, such as {chain: bitcoind, shop-node: cln, wallet-node: lnd, relay: strfry}"},
 		{name: "slot that does not exist - should list those that do", input: "parts: {cln: cln}\nfor: 1m\n" + named, expectedError: `invalid test file: parts: invalid parts: there is no slot "cln" (valid: chain, shop-node, wallet-node, relay, zap, wallet, app)`},
 		{name: "part in the slot of another job - should name its own", input: "parts: {shop-node: lnd}\nfor: 1m\n" + named, expectedError: "invalid test file: parts: invalid parts: lnd fills the wallet-node slot, not shop-node"},
@@ -93,6 +100,39 @@ func TestParseTestCases(t *testing.T) {
 				output = append(output, parsed{Name: one.Name, Add: one.Add, App: one.App, For: one.For, Expected: one.Expected, Planned: one.planned, Buys: one.buys})
 			}
 			assert.Equal(t, tc.expectedOutput, output)
+		})
+	}
+}
+
+func TestSlots_Described(t *testing.T) {
+	folder := t.TempDir()
+	t.Chdir(filepath.Dir(folder))
+	shared := "x: &env {LEVEL: debug, COUNT: 5, ON: true}\n"
+	for _, tc := range []struct {
+		name, input    string
+		expectedOutput OutsidePart
+	}{
+		{name: "image alone - should be named after it", input: "{image: \"me/My_relay:1\"}", expectedOutput: OutsidePart{Name: "my-relay", Role: RoleRelay, Image: "me/My_relay:1"}},
+		{name: "folder alone - should be named after it", input: "{build: " + folder + "}", expectedOutput: OutsidePart{Name: defaultPartName(filepath.Base(folder)), Role: RoleRelay, Build: folder}},
+		{
+			name: "every field, in JSON - should keep them", input: `{"name":"mine","role":"relay","image":"x","port":1,"health":"/h","metrics":"/m","args":["-v"],"env":{"A":"b"},"data":"/d"}`,
+			expectedOutput: OutsidePart{Name: "mine", Role: RoleRelay, Image: "x", Port: 1, Health: "/h", Metrics: "/m", Args: []string{"-v"}, Env: map[string]string{"A": "b"}, Data: "/d"},
+		},
+		{name: "folder by a relative path - should count from here", input: "{build: ./" + filepath.Base(folder) + "}", expectedOutput: OutsidePart{Name: defaultPartName(filepath.Base(folder)), Role: RoleRelay, Build: folder}},
+		{name: "empty role - should take that of the slot", input: "{image: x, role: \"\"}", expectedOutput: OutsidePart{Name: "x", Role: RoleRelay, Image: "x"}},
+		{name: "settings merged from an anchor - should read them", input: "{image: x, env: {<<: *env, LEVEL: info}}", expectedOutput: OutsidePart{Name: "x", Role: RoleRelay, Image: "x", Env: map[string]string{"LEVEL": "info", "COUNT": "5", "ON": "true"}}},
+		{name: "fields merged into the description - should read them", input: "{image: x, <<: {port: 5}}", expectedOutput: OutsidePart{Name: "x", Role: RoleRelay, Image: "x", Port: 5}},
+		{name: "settings from an anchor - should read them", input: "{image: x, env: *env}", expectedOutput: OutsidePart{Name: "x", Role: RoleRelay, Image: "x", Env: map[string]string{"LEVEL": "debug", "COUNT": "5", "ON": "true"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var file struct {
+				X     yaml.Node
+				Parts slots
+			}
+			require.NoError(t, yaml.Unmarshal([]byte(shared+"parts: {relay: "+tc.input+"}\n"), &file))
+			output, err := file.Parts.parts()
+			require.NoError(t, err)
+			assert.Equal(t, Parts{{Name: tc.expectedOutput.Name, Role: RoleRelay, Outside: &tc.expectedOutput}}, output)
 		})
 	}
 }

@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"syscall"
+	"unicode"
 
 	"github.com/gugabfigueiredo/area21"
 	"github.com/gugabfigueiredo/area21/lab"
@@ -39,8 +40,8 @@ func runTest(ctx context.Context, args []string, stdout, stderr io.Writer, d dep
 			return nil
 		}
 	}
-	fs.Func("swap", "put another part in a slot of the lab (slot=part, such as relay=khatru), repeatable", collect(lab.Swap))
-	fs.Func("set", "change a value of a case (path=value, such as app.1.pay=100; null removes), repeatable", collect(lab.Set))
+	fs.Func("use", "use this part in a slot of the lab (slot=part, such as relay=khatru; or a description in YAML or JSON), repeatable", collect(lab.Use))
+	fs.Func("set", "change a value of a case (path=value, such as app.1.pay=100; the value is YAML or JSON, null removes), repeatable", collect(lab.Set))
 	show := fs.Bool("print", false, "write the chosen cases, with their changes, as a test file and run nothing")
 	names, err := parseMixed(fs, args)
 	if err != nil {
@@ -131,7 +132,7 @@ func changeCases(raw []byte, chosen []lab.TestCase, changes []lab.Change) (lab.C
 func printCases(fs *flag.FlagSet, w io.Writer, file, wanted string, changes []lab.Change, cases []byte) error {
 	var lost []string
 	fs.Visit(func(f *flag.Flag) {
-		if !slices.Contains([]string{"print", "case", "swap", "set"}, f.Name) {
+		if !slices.Contains([]string{"print", "case", "use", "set"}, f.Name) {
 			lost = append(lost, "--"+f.Name)
 		}
 	})
@@ -156,7 +157,25 @@ func quoted(arg string) string {
 	if arg != "" && strings.Trim(arg, safe) == "" {
 		return arg
 	}
+	if strings.ContainsFunc(arg, unicode.IsControl) {
+		return "$" + ansiQuoted(arg)
+	}
 	return "'" + strings.ReplaceAll(arg, "'", `'\''`) + "'"
+}
+
+func ansiQuoted(arg string) string {
+	var out strings.Builder
+	for _, r := range arg {
+		switch {
+		case r == '\'' || r == '\\':
+			out.WriteString(`\` + string(r))
+		case unicode.IsControl(r):
+			fmt.Fprintf(&out, `\u%04x`, r)
+		default:
+			out.WriteRune(r)
+		}
+	}
+	return "'" + out.String() + "'"
 }
 
 // testAll runs one case after another and stops at the first that a21 cannot run, because the next ones would not fare better.

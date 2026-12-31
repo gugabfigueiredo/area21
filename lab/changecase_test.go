@@ -8,18 +8,26 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestSwap_Refusals(t *testing.T) {
+func TestUse_Refusals(t *testing.T) {
 	for _, tc := range []struct {
 		name, input, expectedError string
 	}{
-		{name: "no part - should show the form", input: "relay=", expectedError: "invalid change: --swap relay=: it has the form <slot>=<part>, such as relay=khatru"},
-		{name: "no slot - should show the form", input: "=khatru", expectedError: "invalid change: --swap =khatru: it has the form <slot>=<part>, such as relay=khatru"},
-		{name: "app - should say that there is one", input: "app=mine", expectedError: "invalid change: --swap app=mine: no other app can fill this slot yet"},
-		{name: "part of another slot - should name its own", input: "relay=lnd", expectedError: "invalid change: --swap relay=lnd: invalid parts: lnd fills the wallet-node slot, not relay"},
-		{name: "unknown part - should list the parts", input: "relay=nope", expectedError: "invalid change: --swap relay=nope: " + parsePartsError("nope")},
+		{name: "no part - should show the form", input: "relay=", expectedError: "invalid change: --use relay=: it has the form <slot>=<part>, such as relay=khatru"},
+		{name: "no slot - should show the form", input: "=khatru", expectedError: "invalid change: --use =khatru: it has the form <slot>=<part>, such as relay=khatru"},
+		{name: "app - should say that there is one", input: "app=mine", expectedError: "invalid change: --use app=mine: no other app can fill this slot yet"},
+		{name: "part of another slot - should name its own", input: "relay=lnd", expectedError: "invalid change: --use relay=lnd: invalid parts: lnd fills the wallet-node slot, not relay"},
+		{name: "unknown part - should list the parts", input: "relay=nope", expectedError: "invalid change: --use relay=nope: " + parsePartsError("nope")},
+		{name: "description with a misspelt field - should list the fields", input: `relay={"image":"x","prot":1}`, expectedError: `invalid change: --use relay={"image":"x","prot":1}: invalid part in the relay slot: line 1: there is no field "prot" (valid: name, role, image, build, local, port, health, metrics, args, env, data)`},
+		{name: "description without a source - should ask for one", input: "relay={port: 1}", expectedError: "invalid change: --use relay={port: 1}: invalid part in the relay slot: give one of image, build (a folder) or local (a port on this machine)"},
+		{name: "description for a slot that takes only shipped parts - should say so", input: "chain={image: x}", expectedError: `invalid change: --use chain={image: x}: invalid part in the chain slot: role "chain" cannot be filled by your own part yet (valid: relay)`},
+		{name: "description of another role - should name both", input: "relay={image: x, role: wallet}", expectedError: "invalid change: --use relay={image: x, role: wallet}: invalid part in the relay slot: its role is wallet"},
+		{name: "description for a slot that does not exist - should list those that do", input: "relais={image: x}", expectedError: `invalid change: --use relais={image: x}: invalid parts: there is no slot "relais" (valid: chain, shop-node, wallet-node, relay, zap, wallet, app)`},
+		{name: "description with a fraction - should refuse it", input: "relay={image: x, port: 1.5}", expectedError: "invalid change: --use relay={image: x, port: 1.5}: line 1: 1.5 is not a plain whole number, such as 21; put it in quotes if it is text"},
+		{name: "description with a field twice - should refuse it", input: "relay={image: x, image: y}", expectedError: "invalid change: --use relay={image: x, image: y}: yaml: unmarshal errors:\n  line 1: mapping key \"image\" already defined at line 1"},
+		{name: "description with something behind it - should refuse it", input: "relay={image: x} y", expectedError: "invalid change: --use relay={image: x} y: the value is more than one YAML document"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			output, err := Swap(tc.input)
+			output, err := Use(tc.input)
 			require.EqualError(t, err, tc.expectedError)
 			assert.Equal(t, Change{}, output)
 		})
@@ -40,7 +48,7 @@ func TestSet_Refusals(t *testing.T) {
 		{name: "number in eights inside a step - should refuse it", input: "app.2={pay: 010}", expectedError: "invalid change: --set app.2={pay: 010}: line 1: 010 is not a plain whole number, such as 21; put it in quotes if it is text"},
 		{name: "only the start of a document - should ask for the value", input: "app.1.pay=---", expectedError: "invalid change: --set app.1.pay=---: the value is missing; null removes what is there"},
 		{name: "merge as a path - should refuse it", input: "app.1.<<={pay: 5}", expectedError: "invalid change: --set app.1.<<={pay: 5}: << merges values while a file is read; set each value by its own path"},
-		{name: "part of the lab - should point to swap", input: "parts.relay=khatru", expectedError: "invalid change: --set parts.relay=khatru: use --swap <slot>=<part> for the parts a lab starts with"},
+		{name: "part of the lab - should point to use", input: "parts.relay=khatru", expectedError: "invalid change: --set parts.relay=khatru: use --use <slot>=<part> for the parts a lab starts with"},
 		{name: "path from the top of the file - should point to case", input: "cases.1.name=x", expectedError: "invalid change: --set cases.1.name=x: a path starts inside a case, such as app.1.pay; choose the case with --case"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -55,7 +63,7 @@ func readChange(t *testing.T, raw string) Change {
 	t.Helper()
 	read := Set
 	if raw[0] == '!' {
-		read, raw = Swap, raw[1:]
+		read, raw = Use, raw[1:]
 	}
 	change, err := read(raw)
 	require.NoError(t, err)
@@ -84,6 +92,15 @@ func TestChangeTestCases(t *testing.T) {
 		{name: "nothing to change - should keep the file", input: one, inputNames: []string{"a - should b"}, expectedOutput: one, expectedChanged: [][]string{nil}},
 		{name: "one of two cases - should leave the other out", input: one + second + buys + expected, inputNames: []string{"c - should d"}, expectedOutput: head + second + buys + expected, expectedChanged: [][]string{nil}},
 		{name: "another relay - should be hidden and used under the name of the slot", input: head + second + buys + expected, inputNames: []string{"c - should d"}, inputChanges: []string{"!relay=khatru"}, expectedOutput: khatru + second + buys + expected, expectedChanged: [][]string{{"relay: strfry -> khatru"}}},
+		{
+			name: "relay described in JSON - should keep the description as given", input: one, inputNames: []string{"a - should b"},
+			inputChanges: []string{`!relay={"image":"me/relay:1","port":7777,"env":{"LEVEL":"1.5"}}`}, expectedOutput: "parts: {chain: bitcoind, shop-node: cln, wallet-node: lnd, relay: {\"image\": \"me/relay:1\", \"port\": 7777, \"env\": {\"LEVEL\": \"1.5\"}}}\nfor: 30s\ncases:\n" + first + buys + expected,
+			expectedChanged: [][]string{{`relay: strfry -> {"image": "me/relay:1", "port": 7777, "env": {"LEVEL": "1.5"}}`}},
+		},
+		{name: "described relay replaced - should tell what it was", input: "parts: {chain: bitcoind, shop-node: cln, wallet-node: lnd, relay: {image: me/relay:1}}\nfor: 30s\ncases:\n" + first + buys + expected, inputNames: []string{"a - should b"}, inputChanges: []string{"!relay=strfry"}, expectedOutput: one, expectedChanged: [][]string{{"relay: {image: 'me/relay:1'} -> strfry"}}},
+		{name: "values in JSON - should set them", input: one, inputNames: []string{"a - should b"}, inputChanges: []string{`app.1={"pay":5,"no-answer":"ask"}`}, expectedOutput: head + first + "    app: [{\"pay\": 5, \"no-answer\": \"ask\"}]\n" + expected, expectedChanged: [][]string{{`app.1: {pay: 21, wait: 1s} -> {"pay": 5, "no-answer": "ask"}`}}},
+		{name: "case name with spaces around it - should find it", input: head + "  - name: ' a - should b '\n    add: [{part: alby-hub}]\n" + buys + expected, inputNames: []string{"a - should b"}, expectedOutput: head + "  - name: ' a - should b '\n    add: [{part: alby-hub}]\n" + buys + expected, expectedChanged: [][]string{nil}},
+		{name: "case that is not there - should not leave it out quietly", input: one, inputNames: []string{"a - should b", "x - should y"}, expectedError: "invalid change: 2 cases were chosen and 1 found: a - should b; x - should y"},
 		{name: "same relay - should say that nothing changed", input: one, inputNames: []string{"a - should b"}, inputChanges: []string{"!relay=strfry"}, expectedOutput: one, expectedChanged: [][]string{{"relay: strfry as before"}}},
 		{name: "same relay in other letters, with spaces - should say that nothing changed", input: one, inputNames: []string{"a - should b"}, inputChanges: []string{"! relay = STRFRY "}, expectedOutput: one, expectedChanged: [][]string{{"relay: strfry as before"}}},
 		{name: "file with the relay in other letters - should say that nothing changed", input: "parts: {chain: bitcoind, shop-node: cln, wallet-node: lnd, relay: STRFRY}\nfor: 30s\ncases:\n" + first + buys + expected, inputNames: []string{"a - should b"}, inputChanges: []string{"!relay=strfry"}, expectedOutput: one, expectedChanged: [][]string{{"relay: strfry as before"}}},
@@ -113,7 +130,7 @@ func TestChangeTestCases(t *testing.T) {
 			inputChanges: []string{"app=[&s {pay: 5}, *s]", "app.1.pay=6"}, expectedOutput: head + first + "    app: [{pay: 6}, {pay: 5}]\n" + expected,
 			expectedChanged: [][]string{{"app: [{pay: 21, wait: 1s}] -> [{pay: 5}, {pay: 5}]", "app.1.pay: 5 -> 6"}},
 		},
-		{name: "wallet that joins later - should be swapped where it joins", input: one, inputNames: []string{"a - should b"}, inputChanges: []string{"!wallet=alby-hub"}, expectedOutput: one, expectedChanged: [][]string{{"wallet: alby-hub as before"}}},
+		{name: "wallet that joins later - should be replaced where it joins", input: one, inputNames: []string{"a - should b"}, inputChanges: []string{"!wallet=alby-hub"}, expectedOutput: one, expectedChanged: [][]string{{"wallet: alby-hub as before"}}},
 		{
 			name: "every kind of change - should make them in their order", input: one, inputNames: []string{"a - should b"},
 			inputChanges:    []string{"for=1m", "app.1.pay=5", "app.1.within=2s", "app.1.wait=null", "app.2={pay: 7, times: 2}", "app.1=null", "expected.paid=2", "expected.believed-paid=2", "name=x - should y"},
@@ -137,14 +154,14 @@ func TestChangeTestCases(t *testing.T) {
 			expectedChanged: [][]string{{"app.1.wait: 1s -> 2s"}},
 		},
 		{name: "file that cannot run - should say so first", input: "for: 1h\n", inputChanges: []string{"for=1m"}, expectedError: "invalid test file: for says how long to watch each case after its app starts, up to 30m0s, such as 60s"},
-		{name: "relay that only joins later - should not take it for the slot", input: "parts: {chain: bitcoind, shop-node: cln, wallet-node: lnd}\nfor: 30s\ncases:\n  - name: a - should b\n    add: [{part: strfry}, {part: alby-hub}]\n" + buys + expected, inputNames: []string{"a - should b"}, inputChanges: []string{"!relay=khatru"}, expectedError: `invalid change: --swap relay=khatru: case "a - should b" has no part in the relay slot to swap`},
-		{name: "slot that no case fills - should name the case", input: one, inputNames: []string{"a - should b"}, inputChanges: []string{"!zap=zap"}, expectedError: `invalid change: --swap zap=zap: case "a - should b" has no part in the zap slot to swap`},
+		{name: "relay that only joins later - should not take it for the slot", input: "parts: {chain: bitcoind, shop-node: cln, wallet-node: lnd}\nfor: 30s\ncases:\n  - name: a - should b\n    add: [{part: strfry}, {part: alby-hub}]\n" + buys + expected, inputNames: []string{"a - should b"}, inputChanges: []string{"!relay=khatru"}, expectedError: `invalid change: --use relay=khatru: case "a - should b" has no part in the relay slot to replace`},
+		{name: "slot that no case fills - should name the case", input: one, inputNames: []string{"a - should b"}, inputChanges: []string{"!zap=zap"}, expectedError: `invalid change: --use zap=zap: case "a - should b" has no part in the zap slot to replace`},
 		{name: "step that is not there - should say how many are", input: one, inputNames: []string{"a - should b"}, inputChanges: []string{"app.3={pay: 1}"}, expectedError: `invalid change: --set app.3={pay: 1}: case "a - should b": app has no 3 (it has 1, counted from 1)`},
 		{name: "step 0 - should say that they count from 1", input: one, inputNames: []string{"a - should b"}, inputChanges: []string{"app.0.pay=1"}, expectedError: `invalid change: --set app.0.pay=1: case "a - should b": app has no 0 (it has 1, counted from 1)`},
 		{name: "nothing to remove - should list what is there", input: one, inputNames: []string{"a - should b"}, inputChanges: []string{"app.1.tries=null"}, expectedError: `invalid change: --set app.1.tries=null: case "a - should b": app.1 has no tries (it has: pay, wait)`},
 		{name: "path through a value - should say where it ends", input: one, inputNames: []string{"a - should b"}, inputChanges: []string{"app.1.pay.x=1"}, expectedError: `invalid change: --set app.1.pay.x=1: case "a - should b": app.1.pay is a single value, so there is no x in it`},
 		{name: "path that starts nowhere - should list what a case has", input: one, inputNames: []string{"a - should b"}, inputChanges: []string{"nope.x=1"}, expectedError: `invalid change: --set nope.x=1: case "a - should b": it has no nope (it has: name, add, app, expected)`},
-		{name: "key that no step has - should name all changes", input: one, inputNames: []string{"a - should b"}, inputChanges: []string{"!relay=khatru", "app.1.payy=1"}, expectedError: "invalid change: with --swap relay=khatru --set app.1.payy=1: invalid test file: case 1 (\"a - should b\"): app: invalid steps: yaml: unmarshal errors:\n  line 3: field payy not found in type app.Step"},
+		{name: "key that no step has - should name all changes", input: one, inputNames: []string{"a - should b"}, inputChanges: []string{"!relay=khatru", "app.1.payy=1"}, expectedError: "invalid change: with --use relay=khatru --set app.1.payy=1: invalid test file: case 1 (\"a - should b\"): app: invalid steps: yaml: unmarshal errors:\n  line 3: field payy not found in type app.Step"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var changes []Change
@@ -181,8 +198,9 @@ func TestChangeTestCases_Shipped(t *testing.T) {
 		input string
 	}{
 		{name: "nothing changed - should hold the same cases"},
-		{name: "relay swapped - should fit every case", input: "khatru"},
-		{name: "relay of the user swapped in - should fit every case", input: "image:me/relay:1"},
+		{name: "another relay - should fit every case", input: "khatru"},
+		{name: "relay of the user - should fit every case", input: "image:me/relay:1"},
+		{name: "relay of the user, described - should fit every case", input: `{"image":"me/relay:1","port":7777}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.input == "" {

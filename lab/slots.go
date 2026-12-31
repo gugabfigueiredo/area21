@@ -14,42 +14,67 @@ import (
 const startRelay = string(RoleRelay)
 
 // slots names the part that does each job in the lab of a test file.
-type slots map[Role]string
+type slots map[Role]slotPart
+
+// slotPart is a part named as NewParts takes it, or a part of the user's own described with the fields of a part file.
+type slotPart struct {
+	name      string
+	described *yaml.Node
+}
+
+func (p *slotPart) UnmarshalYAML(node *yaml.Node) error {
+	if node.Kind == yaml.MappingNode {
+		if err := node.Decode(new(any)); err != nil {
+			return err
+		}
+		p.described = expand(node)
+		return nil
+	}
+	return node.Decode(&p.name)
+}
 
 func (s *slots) UnmarshalYAML(node *yaml.Node) error {
 	if node.Kind != yaml.MappingNode {
 		return errors.New("parts names a part for each job, such as {chain: bitcoind, shop-node: cln, wallet-node: lnd, relay: strfry}")
 	}
-	return node.Decode((*map[Role]string)(s))
+	return node.Decode((*map[Role]slotPart)(s))
 }
 
 func (s slots) parts() (Parts, error) {
-	var names []string
+	var found []Part
 	for _, slot := range slices.Sorted(maps.Keys(s)) {
-		if err := checkSlot(slot, s[slot]); err != nil {
+		part, err := s[slot].fill(slot)
+		if err != nil {
 			return nil, err
 		}
-		names = append(names, s[slot])
+		found = append(found, part)
 	}
-	return NewParts(names...)
+	return formParts(found)
 }
 
-func checkSlot(slot Role, name string) error {
+func (p slotPart) fill(slot Role) (Part, error) {
 	if !slices.Contains(deployOrder, slot) {
 		var valid []string
 		for _, role := range deployOrder {
 			valid = append(valid, string(role))
 		}
-		return fmt.Errorf("%w: there is no slot %q (valid: %s)", ErrInvalidParts, slot, strings.Join(valid, ", "))
+		return Part{}, fmt.Errorf("%w: there is no slot %q (valid: %s)", ErrInvalidParts, slot, strings.Join(valid, ", "))
 	}
-	part, err := findPart(name)
+	if p.described != nil {
+		outside, err := describedPart(slot, p.described)
+		if err != nil {
+			return Part{}, fmt.Errorf("%w in the %s slot: %w", ErrInvalidPart, slot, err)
+		}
+		return Part{Name: outside.Name, Role: outside.Role, Outside: &outside}, nil
+	}
+	part, err := findPart(p.name)
 	if err != nil {
-		return err
+		return Part{}, err
 	}
 	if part.Role != slot {
-		return fmt.Errorf("%w: %s fills the %s slot, not %s", ErrInvalidParts, part.Name, part.Role, slot)
+		return Part{}, fmt.Errorf("%w: %s fills the %s slot, not %s", ErrInvalidParts, part.Name, part.Role, slot)
 	}
-	return nil
+	return part, nil
 }
 
 // resolve turns the name of the relay slot into the relay that fills it.
