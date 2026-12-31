@@ -52,6 +52,24 @@ func TestBoard_FocusOverTime(t *testing.T) {
 			expectedAside: []bool{true, true},
 		},
 		{
+			name: "key was listed for a neighbour first and is the app's now - should count",
+			story: func(b *Board) {
+				b.Connect(app, other)
+				b.Connect(app, mine)
+				b.Pass(passes(1, front, true, Message{ID: "rrrrrrrr9", Kind: KindRequest, Author: app}, Dropped))
+			},
+			expectedOutput: counted{Watch: 2, Requests: 1}, expectedAside: []bool{false, false},
+		},
+		{
+			name: "key was the app's first and is listed for a neighbour now - should count",
+			story: func(b *Board) {
+				b.Connect(app, mine)
+				b.Connect(app, other)
+				b.Pass(passes(1, front, true, Message{ID: "rrrrrrrr9", Kind: KindRequest, Author: app}, Dropped))
+			},
+			expectedOutput: counted{Watch: 2, Requests: 1}, expectedAside: []bool{false, false},
+		},
+		{
 			name: "stranger and an unused part are in trouble before the app is there - should take the lights back, and count them",
 			story: func(b *Board) {
 				b.Pass(passes(1, front, true, Message{ID: "rrrrrrrr9", Kind: KindRequest, Author: stranger}, Dropped))

@@ -119,7 +119,7 @@ func printWatchSummary(w io.Writer, s lab.WatchSummary, app string) {
 		fmt.Fprintln(w, who+", so this says nothing about payments")
 	}
 	if s.Unmarked > 0 {
-		fmt.Fprintf(w, "not counted: %d lights above came before a21 knew the app, and turned out to be about others\n", s.Unmarked)
+		fmt.Fprintf(w, "lights above that came on when a21 could not tell yet, and turned out to be about others: %d (not counted)\n", s.Unmarked)
 	}
 	if s.Blinds > 0 {
 		fmt.Fprintf(w, "a21 could not see everything: %d times, listed above as BLIND\n", s.Blinds)
