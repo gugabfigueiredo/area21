@@ -116,8 +116,8 @@ func TestKeeper(t *testing.T) {
 		k.later(line("1"))
 		k.later(line("2"), line("3"))
 		assert.Equal(t, 2, k.missed)
-		go func() { (<-k.batches).sent <- nil }()
 		<-k.batches
+		go func() { (<-k.batches).sent <- nil }()
 		require.EqualError(t, k.now(context.Background()), "2 lines came too fast to be kept")
 		assert.Zero(t, k.missed)
 	})
