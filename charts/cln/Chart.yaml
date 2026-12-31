@@ -3,4 +3,4 @@ name: cln
 description: Ephemeral Core Lightning regtest node for area21
 type: application
 version: 0.1.0
-appVersion: "v24.11.1"
+appVersion: "v26.12.1"

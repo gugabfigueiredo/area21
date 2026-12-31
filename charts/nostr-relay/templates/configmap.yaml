@@ -25,7 +25,7 @@ data:
         enableTcpKeepalive = false
         queryTimesliceBudgetMicroseconds = 10000
         maxFilterLimit = 500
-        maxSubsPerConnection = 20
+        maxSubsPerConnection = 200
         writePolicy {
             plugin = ""
         }

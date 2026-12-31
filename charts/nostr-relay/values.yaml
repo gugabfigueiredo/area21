@@ -4,7 +4,7 @@ runID: local
 
 image:
   repository: dockurr/strfry
-  tag: "1.0.4"
+  tag: "1.1.4"
   digest: ""
   pullPolicy: IfNotPresent
 

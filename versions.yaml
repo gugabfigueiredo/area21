@@ -8,19 +8,19 @@ cluster:
 components:
   bitcoind:
     repository: bitcoin/bitcoin
-    tag: "28.1"
+    tag: "32.1"
     milestone: M1
   cln:
     repository: elementsproject/lightningd
-    tag: "v24.11.1"
+    tag: "v26.12.1"
     milestone: M1
   strfry:
     repository: dockurr/strfry
-    tag: "1.0.4"
+    tag: "1.1.4"
     milestone: M1
   nostr-rs-relay:
     repository: scsibug/nostr-rs-relay
-    tag: "0.9.0"
+    tag: "0.10.0"
     milestone: M1
   khatru:
     repository: ghcr.io/gugabfigueiredo/area21-relay
@@ -52,7 +52,7 @@ components:
     milestone: M2
   lnd:
     repository: lightninglabs/lnd
-    tag: "v0.18.5-beta"
+    tag: "v0.22.0-beta"
     milestone: M3
   zap:
     repository: ghcr.io/gugabfigueiredo/area21-zap

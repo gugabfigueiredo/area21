@@ -337,7 +337,7 @@ func knownPorts(part member, pod surfacePod) map[int]portFacts {
 	return nil
 }
 
-// WHY: bitcoind opens its control ports to this machine alone unless it is told otherwise, so who opened them here is not known https://github.com/bitcoin/bitcoin/blob/v28.1/doc/JSON-RPC-interface.md#security
+// WHY: bitcoind opens its control ports to this machine alone unless it is told otherwise, so who opened them here is not known https://github.com/bitcoin/bitcoin/blob/v32.1/doc/JSON-RPC-interface.md#security
 func bitcoindPorts() map[int]portFacts {
 	return map[int]portFacts{
 		18443: {what: "bitcoind control (RPC)", encrypted: "no", openedBy: unknownSurface, question: &scan.Question{Method: "POST", Path: "/", Body: `{"method":"getblockcount"}`}},
@@ -359,17 +359,14 @@ func lightningPeers() portFacts {
 }
 
 func relayPorts(part member, pod surfacePod) map[int]portFacts {
-	relay := portFacts{what: "Nostr relay", encrypted: "no", login: "no, by its settings", openedBy: byPart}
+	relay := portFacts{what: "Nostr relay, and its metrics without a login", encrypted: "no", login: "no, by its settings", openedBy: byPart}
 	switch {
 	case part.local:
-		relay.login, relay.encrypted, relay.openedBy = unknownSurface, "", byLab
+		relay.what, relay.login, relay.encrypted, relay.openedBy = "Nostr relay", unknownSurface, "", byLab
 	case !slices.Contains(relayVariants, RelayVariant(part.component)):
-		relay.login, relay.encrypted = unknownSurface, ""
-	case part.component == string(RelayKhatru):
-		relay.what = "Nostr relay, and its metrics without a login"
-		if part.requireAuth {
-			relay.login = "yes, by its settings"
-		}
+		relay.what, relay.login, relay.encrypted = "Nostr relay", unknownSurface, ""
+	case part.requireAuth:
+		relay.login = "yes, by its settings"
 	case part.component == string(RelayStrfry):
 		relay.openedBy = byLab
 	}

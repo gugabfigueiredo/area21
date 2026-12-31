@@ -522,7 +522,7 @@ func TestRunVerify_DeployFailure(t *testing.T) {
 	raw, err := os.ReadFile("../../versions.yaml")
 	require.NoError(t, err)
 	edited := filepath.Join(tmp, "versions.yaml")
-	require.NoError(t, os.WriteFile(edited, bytes.Replace(raw, []byte(`tag: "1.0.4"`), []byte(`tag: "1.0.5"`), 1), 0o600))
+	require.NoError(t, os.WriteFile(edited, bytes.Replace(raw, []byte(`tag: "1.1.4"`), []byte(`tag: "1.1.5"`), 1), 0o600))
 
 	tt := []struct {
 		name           string
@@ -534,29 +534,29 @@ func TestRunVerify_DeployFailure(t *testing.T) {
 	}{
 		{
 			name:           "overridden relay never becomes ready - should publish FAIL for every contract of the run",
-			args:           []string{"--override", "strfry=1.0.5"},
-			expectedTarget: "override:strfry=1.0.5",
+			args:           []string{"--override", "strfry=1.1.5"},
+			expectedTarget: "override:strfry=1.1.5",
 			expectedChecks: []string{"nip11-info 0", "nip01-roundtrip 0", "traefik-relay-route 0"},
 		},
 		{
 			name:           "manifest file with another relay version - should not publish under baseline",
 			args:           []string{"--file", edited},
-			expectedTarget: "override:strfry=1.0.5",
+			expectedTarget: "override:strfry=1.1.5",
 			expectedChecks: []string{"nip11-info 0", "nip01-roundtrip 0", "traefik-relay-route 0"},
 		},
 		{
 			name:      "run interrupted by the user - should publish nothing",
-			args:      []string{"--override", "strfry=1.0.5"},
+			args:      []string{"--override", "strfry=1.1.5"},
 			cancelled: true,
 		},
 		{
 			name:      "registry is down - should publish nothing",
-			args:      []string{"--override", "strfry=1.0.5"},
+			args:      []string{"--override", "strfry=1.1.5"},
 			helmError: lab.ErrLabFault,
 		},
 		{
 			name:      "helm is not installed - should publish nothing",
-			args:      []string{"--override", "strfry=1.0.5"},
+			args:      []string{"--override", "strfry=1.1.5"},
 			helmError: &exec.Error{Name: "helm", Err: exec.ErrNotFound},
 		},
 	}
@@ -666,7 +666,7 @@ func TestRunVerify_CompletedRun(t *testing.T) {
 			}))
 			defer srv.Close()
 
-			args := []string{"verify", "--profile", "nostr", "--check-ingress=false", "--override", "strfry=1.0.5",
+			args := []string{"verify", "--profile", "nostr", "--check-ingress=false", "--override", "strfry=1.1.5",
 				"--kubeconfig", filepath.Join(t.TempDir(), "area21.yaml"), "--pushgateway", srv.URL, "--no-metrics=" + strconv.FormatBool(tc.noMetrics)}
 			getNamespace := "kubectl --kubeconfig " + args[7] + " get namespace a21-demo1 -o json --ignore-not-found=true"
 			runner := &namelessRunnerStub{losesNames: tc.losesNames, labRunnerStub: labRunnerStub{outputs: map[string][]byte{getNamespace: []byte(`{"metadata":{"labels":{"app.kubernetes.io/managed-by":"area21","area21.dev/ephemeral":"true"}}}`)}}}
@@ -712,8 +712,8 @@ func TestRunVerify_MisleadingFlags(t *testing.T) {
 	}{
 		{
 			name:          "baseline target with another version - should refuse",
-			args:          []string{"--override", "strfry=1.0.5", "--target", "baseline"},
-			expectedError: errors.New("usage: --target baseline is only for the parts and versions area21 pins; this run is override:strfry=1.0.5"),
+			args:          []string{"--override", "strfry=1.1.5", "--target", "baseline"},
+			expectedError: errors.New("usage: --target baseline is only for the parts and versions area21 pins; this run is override:strfry=1.1.5"),
 		},
 		{
 			name:          "target names a version the run does not use - should refuse",

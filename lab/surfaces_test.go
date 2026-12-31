@@ -29,6 +29,7 @@ func TestManager_Surfaces(t *testing.T) {
 	strfry := deploymentJSON("a21-demo", "strfry", "strfry", "x:1")
 	khatru := deploymentJSON("a21-demo", "khatru", "khatru", "x:1")
 	khatruAuth := strings.Replace(khatru, `"env":[]`, `"env":[{"name":"A21_RELAY_REQUIRE_AUTH","value":"true"}]`, 1)
+	rustRelay := deploymentJSON("a21-demo", "nostr-rs-relay", "nostr-rs-relay", "x:1")
 	mine := deploymentJSON("a21-demo", "mine", "mine", "x:1")
 	local := deploymentJSON("a21-demo", "local-relay", "local-relay", "area21/bridge:0123")
 	refused := errors.New("refused")
@@ -80,19 +81,20 @@ func TestManager_Surfaces(t *testing.T) {
 			},
 		},
 		{
-			name: "relays of every kind - should not guess about a program area21 does not ship", running: []string{strfry, khatruAuth, mine, local},
-			pods:            []string{podJSON("strfry", 7777), podJSON("khatru", 7777), podJSON("mine", 9000), podJSON("local-relay", 7777)},
-			reports:         []scan.Report{open(plain(7777, scan.LoginUnknown)), open(plain(7070, scan.LoginUnknown), plain(7777, scan.LoginUnknown)), open(scan.Port{Number: 9000, TLS: scan.TLSUnknown, Login: scan.LoginUnknown}, plain(9001, scan.LoginUnknown)), open(plain(7777, scan.LoginUnknown))},
-			expectedTargets: []string{"khatru []", "local-relay []", "mine []", "strfry []"}, expectedScanning: true,
+			name: "relays of every kind - should not guess about a program area21 does not ship", running: []string{strfry, rustRelay, khatruAuth, mine, local},
+			pods:            []string{podJSON("strfry", 7777), podJSON("khatru", 7777), podJSON("mine", 9000), podJSON("local-relay", 7777), podJSON("nostr-rs-relay", 8080)},
+			reports:         []scan.Report{open(plain(7777, scan.LoginUnknown)), open(plain(7070, scan.LoginUnknown), plain(7777, scan.LoginUnknown)), open(scan.Port{Number: 9000, TLS: scan.TLSUnknown, Login: scan.LoginUnknown}, plain(9001, scan.LoginUnknown)), open(plain(8080, scan.LoginUnknown)), open(plain(7777, scan.LoginUnknown))},
+			expectedTargets: []string{"khatru []", "local-relay []", "mine []", "nostr-rs-relay []", "strfry []"}, expectedScanning: true,
 			expectedOutput: Surfaces{
-				Scanned: []string{"khatru", "local-relay", "mine", "strfry"},
+				Scanned: []string{"khatru", "local-relay", "mine", "nostr-rs-relay", "strfry"},
 				Open: []Surface{
 					{Part: "khatru", Port: 7777, What: "Nostr relay, and its metrics without a login", Encrypted: "no", Login: "yes, by its settings", OpenedBy: "part"},
 					{Part: "local-relay", Port: 7070, What: "area21's connection to this machine", Encrypted: "no", Login: "yes, by design", OpenedBy: "lab setting"},
 					{Part: "local-relay", Port: 7777, What: "Nostr relay", Encrypted: "no TLS", Login: "unknown", OpenedBy: "lab setting"},
 					{Part: "mine", Port: 9000, What: "Nostr relay", Encrypted: "unknown", Login: "unknown", OpenedBy: "part"},
 					{Part: "mine", Port: 9001, What: "unknown", Encrypted: "no TLS", Login: "unknown", OpenedBy: "unknown"},
-					{Part: "strfry", Port: 7777, What: "Nostr relay", Encrypted: "no", Login: "no, by its settings", OpenedBy: "lab setting"},
+					{Part: "nostr-rs-relay", Port: 8080, What: "Nostr relay, and its metrics without a login", Encrypted: "no", Login: "no, by its settings", OpenedBy: "part"},
+					{Part: "strfry", Port: 7777, What: "Nostr relay, and its metrics without a login", Encrypted: "no", Login: "no, by its settings", OpenedBy: "lab setting"},
 				},
 			},
 		},

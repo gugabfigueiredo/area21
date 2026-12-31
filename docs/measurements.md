@@ -28,3 +28,8 @@ What was tried or measured while area21 was built, and is not said in [architect
 | 2026-12-29 | The same, the app buys again with a new invoice (a reaction that was removed the same day) | the app believes it paid once; cln-alice was paid twice |
 | 2026-12-29 | A client sends 20 events to strfry and leaves at once | between 2 and 17 of 20 arrive; through the hostile relay, which waits for each `OK`, 20 of 20 |
 | 2026-12-29 | The hostile relay holds a payment request back for 15 s, the simulated app is killed after 4 s | cln-alice has the money; the app, started again, does not know |
+| 2026-12-31 | Every part stopped and started once, with Bitcoin Core 32.1, LND 0.22.0, CLN 26.12.1, strfry 1.1.4 and Alby Hub 1.24.11 | all came back; LND follows the chain again |
+| 2026-12-31 | Only the `bitcoind` in LND's pod restarts, LND 0.22.0 | LND works again after 281 s |
+| 2026-12-31 | The disk of this machine more than 85% full | the nodes delete every image no pod uses, also the relay and zap images of area21, which no registry gives them back; khatru and the zap service then fail with "the registry is unavailable" until `a21 relay build` and `a21 zap build`, or `k3d image import` of a copy Docker still has |
+| 2026-12-31 | LND sends coins while the miner (`bitcoind` part) is stopped; the miner returns, then LND 0.22.0 is stopped and started | twice of two tries the miner never hears of it: LND logs "already broadcasted", because its own `bitcoind` still holds the transaction. By its source, 0.18.5 sent it again |
+| 2026-12-31 | `GET /metrics` on the port of strfry 1.1.4 | its metrics, without a login; 1.0.4 answered with a web page |

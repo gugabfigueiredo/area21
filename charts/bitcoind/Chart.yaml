@@ -3,4 +3,4 @@ name: bitcoind
 description: Ephemeral Bitcoin Core regtest node for area21
 type: application
 version: 0.1.0
-appVersion: "28.1"
+appVersion: "32.1"

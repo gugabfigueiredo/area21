@@ -14,14 +14,14 @@ import (
 const (
 	bitcoindDataDir = "/home/bitcoin/.bitcoin"
 	initialBlocks   = 101
-	// WHY: bitcoind tries a lost peer again after a minute https://github.com/bitcoin/bitcoin/blob/v28.1/src/net.cpp#L2889
+	// WHY: bitcoind tries a lost peer again after a minute https://github.com/bitcoin/bitcoin/blob/v32.1/src/net.cpp#L3099
 	chainTimeout = 2 * time.Minute
 )
 
 // WHY: bitcoind answers RPC_INVALID_ADDRESS_OR_KEY when a node handed it a bad address https://github.com/bitcoin/bitcoin/blob/master/src/rpc/protocol.h
 const rpcInvalidAddress = "error code: -5"
 
-// WHY: bitcoin-cli says this when there is no cookie, and bitcoind writes none when it is given a password https://github.com/bitcoin/bitcoin/blob/v28.1/src/httprpc.cpp
+// WHY: bitcoin-cli of the versions an older a21 used says this when there is no cookie, and bitcoind writes none when it is given a password https://github.com/bitcoin/bitcoin/blob/v28.1/src/httprpc.cpp
 const rpcNoLogin = "Could not locate RPC credentials"
 
 var errBitcoindCommand = errors.New("bitcoind command failed")
@@ -336,7 +336,7 @@ func (m *Manager) bitcoinCLI(ctx context.Context, kc, ns string, args ...string)
 	return out, err
 }
 
-// WHY: a node hands its transactions to other nodes seconds later, and only blocks mined after that contain them https://github.com/bitcoin/bitcoin/blob/v28.1/src/net_processing.cpp#L146
+// WHY: a node hands its transactions to other nodes seconds later, and only blocks mined after that contain them https://github.com/bitcoin/bitcoin/blob/v32.1/src/net_processing.cpp#L168
 func (m *Manager) waitTransaction(ctx context.Context, kc, ns, txid string) error {
 	if txid == "" {
 		return errors.New("the node named no transaction")

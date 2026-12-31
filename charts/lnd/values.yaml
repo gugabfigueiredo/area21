@@ -3,12 +3,12 @@ alias: lnd
 
 image:
   repository: lightninglabs/lnd
-  tag: "v0.18.5-beta"
+  tag: "v0.22.0-beta"
   digest: ""
   pullPolicy: IfNotPresent
 
 bitcoind:
-  image: bitcoin/bitcoin:28.1
+  image: bitcoin/bitcoin:32.1
   peers: [bitcoind]
   rpcPort: 18443
   p2pPort: 18444

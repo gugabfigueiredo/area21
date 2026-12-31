@@ -3,12 +3,12 @@ alias: alice
 
 image:
   repository: elementsproject/lightningd
-  tag: "v24.11.1"
+  tag: "v26.12.1"
   digest: ""
   pullPolicy: IfNotPresent
 
 bitcoind:
-  image: bitcoin/bitcoin:28.1
+  image: bitcoin/bitcoin:32.1
   peers: [bitcoind]
   rpcPort: 18443
   p2pPort: 18444

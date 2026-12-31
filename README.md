@@ -27,12 +27,12 @@ a21 doctor
 a21 doctor --remote --kubeconfig /path/to/remote.yaml
 a21 kubeconfig
 a21 versions
-a21 versions --override bitcoind=30.2
+a21 versions --override bitcoind=32.2rc1
 
 # Ephemeral stack lifecycle
 a21 up --profile core
 a21 up --profile core --relay nostr-rs-relay
-a21 up --profile core --override bitcoind=29.0
+a21 up --profile core --override bitcoind=32.2rc1
 a21 up --parts bitcoind,strfry  # your own list instead of a profile; refused when a part lacks something it needs
 a21 up --run-id demo            # an empty lab
 a21 add demo bitcoind           # add one part at a time; also your own, as in --relay below
@@ -54,11 +54,11 @@ a21 down --force <persistent-namespace>
 
 # Automated cross-seam upgrade verification (spins up, runs contracts, tears down)
 a21 verify --profile core
-a21 verify --profile core --override bitcoind=29.0
+a21 verify --profile core --override bitcoind=32.2rc1
 a21 verify --profile nostr --relay nostr-rs-relay
 a21 verify --parts bitcoind,khatru
 a21 verify --profile lightning
-a21 verify --profile lightning --override lnd=v0.19.3-beta
+a21 verify --profile lightning --override lnd=v0.21.8-beta   # an older version works the same way
 
 # Build and import the zap service, then prove a NIP-57 zap end to end (one scorecard row per relay)
 a21 zap build
@@ -230,7 +230,7 @@ kubectl -n a21-demo exec deploy/lnd -c bitcoind -- sh -c \
   'bitcoin-cli -datadir=/bitcoin -regtest sendrawtransaction $(bitcoin-cli -datadir=/bitcoin -regtest getrawtransaction <txid>)'
 ```
 
-Some seconds later the miner has it, and the next block you mine takes it. Stopping and starting LND does the same for its own transactions; for CLN a restart was not enough.
+Some seconds later the miner has it, and the next block you mine takes it. Restarting the node instead is not enough, neither for LND nor for CLN: its `bitcoind` still holds the transaction, so nothing is announced again.
 
 ## Testing Your Own Relay
 
