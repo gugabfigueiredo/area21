@@ -37,7 +37,7 @@ func lndChecks(client *http.Client, env lab.Env, minHeight *int) []contractCheck
 			return checkLNDRPC(ctx, env, *minHeight)
 		})},
 	}
-	if env.Parts.Has(lab.RoleCLN) {
+	if env.Parts.Has(lab.RoleShopNode) {
 		checks = append(checks, contractCheck{seam: "cln<->lnd", name: "cross-impl-payment", run: needsTip(minHeight, func(ctx context.Context) (string, []MetricSample, error) {
 			return checkCrossImplPayment(ctx, client, env)
 		})})

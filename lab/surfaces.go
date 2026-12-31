@@ -315,13 +315,13 @@ func knownPorts(part member, pod surfacePod) map[int]portFacts {
 	switch part.role {
 	case RoleChain:
 		return bitcoindPorts()
-	case RoleCLN:
+	case RoleShopNode:
 		return withBitcoind(map[int]portFacts{
 			9735: lightningPeers(),
 			7171: {what: "Core Lightning control (REST)", openedBy: unknownSurface, question: &scan.Question{Method: "POST", Path: "/v1/getinfo"}},
 			9736: {what: "Core Lightning control (gRPC)", login: "yes, by design", openedBy: unknownSurface},
 		})
-	case RoleLND:
+	case RoleWalletNode:
 		return withBitcoind(map[int]portFacts{
 			9735:  lightningPeers(),
 			8080:  {what: "LND control (REST)", openedBy: byLab, question: &scan.Question{Method: "GET", Path: "/v1/getinfo", Refusal: "macaroon"}},

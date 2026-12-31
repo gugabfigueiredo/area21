@@ -73,7 +73,7 @@ func AllPassed(results []Result) bool {
 
 // CheckParts reports parts whose checks cannot run because the part that pays in them is missing.
 func CheckParts(parts lab.Parts) error {
-	if parts.Has(lab.RoleCLN) {
+	if parts.Has(lab.RoleShopNode) {
 		return nil
 	}
 	for _, role := range []lab.Role{lab.RoleZap, lab.RoleWallet} {
@@ -130,7 +130,7 @@ func contractChecks(env lab.Env, opts Options) []contractCheck {
 	if env.Parts.Has(lab.RoleChain) {
 		checks = append(checks, bitcoindChecks(client, env, &minHeight)...)
 	}
-	if env.Parts.Has(lab.RoleCLN) {
+	if env.Parts.Has(lab.RoleShopNode) {
 		checks = append(checks,
 			contractCheck{seam: "bitcoind<->cln", name: "sync-and-channel", run: needsTip(&minHeight, func(ctx context.Context) (string, []MetricSample, error) {
 				return checkCLNSyncAndChannel(ctx, client, env, minHeight)
@@ -140,7 +140,7 @@ func contractChecks(env lab.Env, opts Options) []contractCheck {
 			})},
 		)
 	}
-	if env.Parts.Has(lab.RoleLND) {
+	if env.Parts.Has(lab.RoleWalletNode) {
 		checks = append(checks, lndChecks(client, env, &minHeight)...)
 	}
 	if env.Parts.Has(lab.RoleRelay) {

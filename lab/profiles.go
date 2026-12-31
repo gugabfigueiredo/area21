@@ -36,12 +36,12 @@ var profiles = []struct {
 	roles []Role
 }{
 	{name: ProfileNone},
-	{name: ProfileCore, roles: []Role{RoleChain, RoleCLN, RoleRelay}},
+	{name: ProfileCore, roles: []Role{RoleChain, RoleShopNode, RoleRelay}},
 	{name: ProfileBitcoin, roles: []Role{RoleChain}},
 	{name: ProfileNostr, roles: []Role{RoleRelay}},
-	{name: ProfileLightning, roles: []Role{RoleChain, RoleCLN, RoleLND}},
-	{name: ProfileZaps, roles: []Role{RoleChain, RoleCLN, RoleLND, RoleRelay, RoleZap}},
-	{name: ProfileNWC, roles: []Role{RoleChain, RoleCLN, RoleLND, RoleRelay, RoleWallet}},
+	{name: ProfileLightning, roles: []Role{RoleChain, RoleShopNode, RoleWalletNode}},
+	{name: ProfileZaps, roles: []Role{RoleChain, RoleShopNode, RoleWalletNode, RoleRelay, RoleZap}},
+	{name: ProfileNWC, roles: []Role{RoleChain, RoleShopNode, RoleWalletNode, RoleRelay, RoleWallet}},
 }
 
 var (

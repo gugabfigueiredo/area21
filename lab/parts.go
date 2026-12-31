@@ -23,16 +23,16 @@ func (p Part) component() string { return cmp.Or(p.Component, p.Name) }
 type Role string
 
 const (
-	RoleChain  Role = "chain"
-	RoleCLN    Role = "cln"
-	RoleLND    Role = "lnd"
-	RoleRelay  Role = "relay"
-	RoleZap    Role = "zap"
-	RoleWallet Role = "wallet"
-	RoleApp    Role = "app"
+	RoleChain      Role = "chain"
+	RoleShopNode   Role = "shop-node"
+	RoleWalletNode Role = "wallet-node"
+	RoleRelay      Role = "relay"
+	RoleZap        Role = "zap"
+	RoleWallet     Role = "wallet"
+	RoleApp        Role = "app"
 )
 
-var deployOrder = []Role{RoleChain, RoleCLN, RoleLND, RoleRelay, RoleZap, RoleWallet, RoleApp}
+var deployOrder = []Role{RoleChain, RoleShopNode, RoleWalletNode, RoleRelay, RoleZap, RoleWallet, RoleApp}
 
 // ErrInvalidParts reports a list of parts that cannot form a lab.
 var ErrInvalidParts = errors.New("invalid parts")
@@ -40,15 +40,15 @@ var ErrInvalidParts = errors.New("invalid parts")
 func partSpecs() []Part {
 	specs := []Part{
 		{Name: "bitcoind", Role: RoleChain},
-		{Name: "cln", Role: RoleCLN, Needs: []Role{RoleChain}},
-		{Name: lndNode, Role: RoleLND, Needs: []Role{RoleChain}},
+		{Name: "cln", Role: RoleShopNode, Needs: []Role{RoleChain}},
+		{Name: lndNode, Role: RoleWalletNode, Needs: []Role{RoleChain}},
 	}
 	for _, relay := range relayVariants {
 		specs = append(specs, Part{Name: string(relay), Role: RoleRelay})
 	}
-	specs = append(specs, Part{Name: zapNode, Role: RoleZap, Needs: []Role{RoleLND, RoleRelay}})
+	specs = append(specs, Part{Name: zapNode, Role: RoleZap, Needs: []Role{RoleWalletNode, RoleRelay}})
 	for _, wallet := range WalletVariants() {
-		specs = append(specs, Part{Name: string(wallet), Role: RoleWallet, Needs: []Role{RoleLND, RoleRelay}})
+		specs = append(specs, Part{Name: string(wallet), Role: RoleWallet, Needs: []Role{RoleWalletNode, RoleRelay}})
 	}
 	return specs
 }
@@ -57,7 +57,7 @@ func partSpecs() []Part {
 func actorSpecs() []Part {
 	return []Part{
 		{Name: HostileRelay, Role: RoleRelay},
-		{Name: AppPart, Role: RoleApp, Needs: []Role{RoleCLN, RoleWallet}},
+		{Name: AppPart, Role: RoleApp, Needs: []Role{RoleShopNode, RoleWallet}},
 	}
 }
 

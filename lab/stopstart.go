@@ -104,10 +104,10 @@ func needsOf(part member) []Role {
 
 func channelPeers(role Role) []Role {
 	switch role {
-	case RoleCLN:
-		return []Role{RoleLND}
-	case RoleLND:
-		return []Role{RoleCLN}
+	case RoleShopNode:
+		return []Role{RoleWalletNode}
+	case RoleWalletNode:
+		return []Role{RoleShopNode}
 	}
 	return nil
 }

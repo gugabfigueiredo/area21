@@ -39,6 +39,9 @@ type TestCase struct {
 	For      time.Duration
 	Expected Outcome
 
+	// Changed says what was changed after the case was read from its file.
+	Changed []string
+
 	planned []plannedStep
 	present members
 	buys    int
@@ -62,7 +65,7 @@ type plannedStep struct {
 }
 
 type testFile struct {
-	Parts []string   `yaml:"parts"`
+	Parts slots      `yaml:"parts"`
 	For   wait.Time  `yaml:"for"`
 	Cases []caseFile `yaml:"cases"`
 }
@@ -107,6 +110,13 @@ func parseTestCases(raw []byte) ([]TestCase, error) {
 	if err := dec.Decode(new(any)); !errors.Is(err, io.EOF) {
 		return nil, errors.New("only one YAML document fits in a file; put every case under cases")
 	}
+	var numbers yaml.Node
+	if err := yaml.Unmarshal(raw, &numbers); err != nil {
+		return nil, err
+	}
+	if err := checkNumbers(&numbers); err != nil {
+		return nil, err
+	}
 	limit := time.Duration(file.For)
 	switch {
 	case limit <= 0 || limit > longestCase:
@@ -114,7 +124,7 @@ func parseTestCases(raw []byte) ([]TestCase, error) {
 	case len(file.Cases) == 0:
 		return nil, errors.New("cases is empty; there is nothing to test")
 	}
-	parts, err := ParseParts(strings.Join(file.Parts, ","))
+	parts, err := file.Parts.parts()
 	if err != nil {
 		return nil, fmt.Errorf("parts: %w", err)
 	}
@@ -145,6 +155,10 @@ func (f caseFile) testCase(parts Parts, limit time.Duration) (TestCase, error) {
 		tc.present = append(tc.present, member{name: part.Name, component: part.component(), role: part.Role})
 	}
 	for _, part := range f.Add {
+		part, err := part.resolve(parts.Filling(RoleRelay))
+		if err != nil {
+			return TestCase{}, fmt.Errorf("add %s: %w", part.Part, err)
+		}
 		if err := tc.plan(part); err != nil {
 			return TestCase{}, fmt.Errorf("add %s: %w", part.Part, err)
 		}

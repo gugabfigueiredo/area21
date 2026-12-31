@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"slices"
 	"strings"
 	"syscall"
 
@@ -31,12 +32,30 @@ func runTest(ctx context.Context, args []string, stdout, stderr io.Writer, d dep
 	file := fs.String("file", "", "path to versions.yaml (defaults to embedded manifest)")
 	overrides := overrideMap{}
 	fs.Var(&overrides, "override", "override a component tag (component=tag), repeatable")
+	var asked []func() (lab.Change, error)
+	collect := func(read func(string) (lab.Change, error)) func(string) error {
+		return func(raw string) error {
+			asked = append(asked, func() (lab.Change, error) { return read(raw) })
+			return nil
+		}
+	}
+	fs.Func("swap", "put another part in a slot of the lab (slot=part, such as relay=khatru), repeatable", collect(lab.Swap))
+	fs.Func("set", "change a value of a case (path=value, such as app.1.pay=100; null removes), repeatable", collect(lab.Set))
+	show := fs.Bool("print", false, "write the chosen cases, with their changes, as a test file and run nothing")
 	names, err := parseMixed(fs, args)
 	if err != nil {
 		return err
 	}
 	if len(names) != 1 {
 		return fmt.Errorf("%w: test requires exactly one <file> with test cases", errUsage)
+	}
+	var changes []lab.Change
+	for _, read := range asked {
+		change, err := read()
+		if err != nil {
+			return err
+		}
+		changes = append(changes, change)
 	}
 	raw, err := os.ReadFile(names[0])
 	if err != nil {
@@ -49,6 +68,16 @@ func runTest(ctx context.Context, args []string, stdout, stderr io.Writer, d dep
 	chosen, err := chooseCases(cases, *wanted)
 	if err != nil {
 		return err
+	}
+	if *show || len(changes) > 0 {
+		changed, err := changeCases(raw, chosen, changes)
+		if err != nil {
+			return fmt.Errorf("%s: %w", names[0], err)
+		}
+		if *show {
+			return printCases(fs, stdout, names[0], *wanted, changes, changed.YAML)
+		}
+		chosen = changed.Cases
 	}
 	if len(chosen) > 1 && (*keep || *runID != "") {
 		return fmt.Errorf("%w: --keep and --run-id are for one case, and this runs %d; choose one with --case", errUsage, len(chosen))
@@ -91,6 +120,45 @@ func chooseCases(cases []lab.TestCase, wanted string) ([]lab.TestCase, error) {
 	return chosen, nil
 }
 
+func changeCases(raw []byte, chosen []lab.TestCase, changes []lab.Change) (lab.ChangedTests, error) {
+	var names []string
+	for _, tc := range chosen {
+		names = append(names, tc.Name)
+	}
+	return lab.ChangeTestCases(raw, names, changes)
+}
+
+func printCases(fs *flag.FlagSet, w io.Writer, file, wanted string, changes []lab.Change, cases []byte) error {
+	var lost []string
+	fs.Visit(func(f *flag.Flag) {
+		if !slices.Contains([]string{"print", "case", "swap", "set"}, f.Name) {
+			lost = append(lost, "--"+f.Name)
+		}
+	})
+	if len(lost) > 0 {
+		return fmt.Errorf("%w: --print runs nothing, and a test file does not hold %s", errUsage, strings.Join(lost, ", "))
+	}
+	from := []string{"# from", quoted(file)}
+	if wanted != "" {
+		from = append(from, "--case", quoted(wanted))
+	}
+	for _, change := range changes {
+		name, value, _ := strings.Cut(change.String(), " ")
+		from = append(from, name, quoted(value))
+	}
+	_, err := fmt.Fprintf(w, "%s\n\n%s", plain(strings.Join(from, " ")), cases)
+	return err
+}
+
+// quoted writes an argument the way a shell takes it back as one.
+func quoted(arg string) string {
+	const safe = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_./:=@%+,"
+	if arg != "" && strings.Trim(arg, safe) == "" {
+		return arg
+	}
+	return "'" + strings.ReplaceAll(arg, "'", `'\''`) + "'"
+}
+
 // testAll runs one case after another and stops at the first that a21 cannot run, because the next ones would not fare better.
 func testAll(cases []lab.TestCase, w io.Writer, test func(lab.TestCase) (lab.TestResult, error)) error {
 	verdicts := map[lab.Verdict]int{}
@@ -100,6 +168,9 @@ func testAll(cases []lab.TestCase, w io.Writer, test func(lab.TestCase) (lab.Tes
 			fmt.Fprintln(w)
 		}
 		fmt.Fprintf(w, "case %d of %d: %s\n", i+1, len(cases), plain(tc.Name))
+		if len(tc.Changed) > 0 {
+			fmt.Fprintf(w, "changed   %s\n", plain(strings.Join(tc.Changed, "; ")))
+		}
 		result, err := test(tc)
 		if result.Verdict != "" {
 			verdicts[result.Verdict]++
@@ -138,7 +209,11 @@ func printResult(w io.Writer, tc lab.TestCase, r lab.TestResult) {
 	for _, doubt := range r.Doubts {
 		fmt.Fprintf(w, "  doubt: %s\n", plain(doubt))
 	}
-	fmt.Fprintf(w, "%s: %s\n", strings.ToUpper(string(r.Verdict)), plain(tc.Name))
+	verdict := strings.ToUpper(string(r.Verdict)) + ": " + tc.Name
+	if len(tc.Changed) > 0 {
+		verdict += " (changed: " + strings.Join(tc.Changed, "; ") + ")"
+	}
+	fmt.Fprintln(w, plain(verdict))
 }
 
 // endingWriter ends the run when nobody reads its output any more, so that the lab is still deleted.

@@ -438,14 +438,14 @@ func (m *Manager) readRunning(ctx context.Context, d *deployment, present member
 			return "bitcoind", err
 		}
 	}
-	if adding.Role == RoleLND && d.running[RoleCLN] {
+	if adding.Role == RoleWalletNode && d.running[RoleShopNode] {
 		pub, err := m.clnPubKey(ctx, d.kc, d.ns, "cln-alice")
 		if err != nil {
 			return "cln", fmt.Errorf("read the running cln: %w", err)
 		}
 		d.creds.CLNAlicePubKey = pub
 	}
-	if slices.Contains(adding.Needs, RoleLND) {
+	if slices.Contains(adding.Needs, RoleWalletNode) {
 		cert, err := m.lndFile(ctx, d.kc, d.ns, lndTLSCertPath)
 		if err != nil {
 			return lndNode, fmt.Errorf("read the running lnd: %w", err)
@@ -549,9 +549,9 @@ func partReleases(role Role, name string) (releases, secrets []string) {
 	switch role {
 	case RoleChain:
 		return []string{"bitcoind"}, nil
-	case RoleCLN:
+	case RoleShopNode:
 		return []string{clnAliceNode, clnBobNode}, nil
-	case RoleLND:
+	case RoleWalletNode:
 		return []string{lndNode}, nil
 	case RoleRelay:
 		return []string{name}, nil
@@ -593,7 +593,7 @@ func (m *Manager) clearLeftovers(ctx context.Context, kc, ns string, role Role, 
 	var claims []string
 	for _, release := range releases {
 		claims = append(claims, release+"-data")
-		if role == RoleCLN || role == RoleLND {
+		if role == RoleShopNode || role == RoleWalletNode {
 			claims = append(claims, release+"-bitcoin")
 		}
 	}

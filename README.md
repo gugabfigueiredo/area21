@@ -189,14 +189,18 @@ a21 test testcases/payments.yaml --case "answer is lost"   # the cases with this
 ```
 
 ```yaml
-parts: [bitcoind, cln, lnd, strfry]      # what the lab of every case starts with
+parts:                                   # what the lab of every case starts with: a part for each job
+  chain: bitcoind
+  shop-node: cln                         # the node of the shop, which is paid
+  wallet-node: lnd                       # the node behind the wallet, which pays
+  relay: strfry
 for: 30s                                 # how long to watch once the app runs
 
 cases:
   - name: wallet's answer is lost - should learn that it was paid
     add:                                 # added one by one, in this order
       - part: hostile-relay
-        in-front-of: strfry
+        in-front-of: relay               # the relay above, whichever it is
         steps:                           # as in a steps file
           - {do: drop, from: relay, kind: 23195, times: 1}
       - part: alby-hub
@@ -214,7 +218,25 @@ A name has the form `<scenario> - should <expectation>`. `paid` counts the purch
 | `FAILED` | a light was worse, a count differs, or the app was wrong about a purchase it should have been right about | 3 |
 | `INCONCLUSIVE` | the run may not show what happened: a step of the hostile relay never acted, the app did not get through its purchases, a payment may still go through, the app was started again, or a21 could not see everything | 4 |
 
-With several cases, one that failed decides the exit code, then one that is inconclusive. 1 means that `a21` could not run a case, and it stops there; 2 that the command is wrong. A part that is not ready for a moment, for example because this machine is overloaded, lights `WATCH` and so fails a case with `worst-light: none`; the light names the part. `--keep` leaves the lab running, for one case. The app can spend 10,000 sat in all; beyond that its wallet refuses.
+With several cases, one that failed decides the exit code, then one that is inconclusive. 1 means that `a21` could not run a case, and it stops there; 2 that the command is wrong, also when a change does not fit. A part that is not ready for a moment, for example because this machine is overloaded, lights `WATCH` and so fails a case with `worst-light: none`; the light names the part. `--keep` leaves the lab running, for one case. The app can spend 10,000 sat in all; beyond that its wallet refuses.
+
+### Changing a Case
+
+Pick a case and change it from the command line. The file stays as it is.
+
+```bash
+a21 test testcases/payments.yaml --swap relay=khatru                       # another part in a slot
+a21 test testcases/payments.yaml --case honest --set app.1.pay=100         # another value
+a21 test testcases/payments.yaml --swap relay=khatru --print > khatru.yaml # save it as a test file, run nothing
+```
+
+- `--swap <slot>=<part>` takes the slots `chain`, `shop-node`, `wallet-node`, `relay` and `wallet`, and `zap` in a file that has one. So far only `relay` has more than one part to choose from: `strfry`, `nostr-rs-relay`, `khatru`, or [your own](#testing-your-own-relay) as `image:`, `build:` or a part file.
+- `--set <path>=<value>` starts inside a case and counts from 1: `app.1.pay=100`, `expected.paid=0`. Added parts also go by name: `add.hostile-relay.steps.1.times=2`. The value is YAML, so `app.2='{pay: 5}'` adds a second step to a case with one, and `null` removes what is there. Numbers are whole and plain, here as in a test file: `1.5` and `010` are refused. `for=60s` changes the time of the whole file.
+- Both can be repeated and are applied in the order given, to every case that `--case` picks. A change that fits nothing, or makes a case that cannot run, is refused before a lab starts.
+- What was changed is printed with each case and again with its verdict. What a case expects stays the same unless you change that too.
+- `--override <component>=<tag>` is something else: another version of the same part. A test file does not hold versions, so `--print` refuses it.
+
+In a test file, `relay` always means the relay in that slot, so a case does not name the software there. That is what lets you swap it.
 
 ## A Transaction No Block Takes
 

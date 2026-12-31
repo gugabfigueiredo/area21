@@ -46,7 +46,7 @@ func TestParseParts(t *testing.T) {
 func TestParts_Filling(t *testing.T) {
 	parts := mustParts("bitcoind", "khatru")
 	output := map[Role]string{}
-	for _, role := range []Role{RoleChain, RoleCLN, RoleLND, RoleRelay, RoleZap, RoleWallet} {
+	for _, role := range []Role{RoleChain, RoleShopNode, RoleWalletNode, RoleRelay, RoleZap, RoleWallet} {
 		if parts.Has(role) {
 			output[role] = parts.Filling(role)
 		}

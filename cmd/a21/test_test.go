@@ -20,7 +20,7 @@ import (
 func TestTestAll(t *testing.T) {
 	cases := []lab.TestCase{
 		{Name: "one - should hold", Expected: lab.Outcome{Paid: 1, BelievedPaid: 1, WorstLight: lab.NoLight}},
-		{Name: "two\n - should hold", Expected: lab.Outcome{WorstLight: lights.Danger}},
+		{Name: "two\n - should hold", Changed: []string{"relay: a -> b", "for: 1s\a -> 2s"}, Expected: lab.Outcome{WorstLight: lights.Danger}},
 	}
 	good := lab.TestResult{
 		Verdict: lab.Passed, Actual: cases[0].Expected, Summary: lab.WatchSummary{Requests: 1, Paid: map[string]bool{"h1": true}},
@@ -34,7 +34,7 @@ func TestTestAll(t *testing.T) {
 	failed.Verdict, inconclusive.Verdict = lab.Failed, lab.Inconclusive
 	const (
 		first  = "case 1 of 2: one - should hold\nrequests to a wallet: 1; lights: 0 harm, 0 danger, 0 watch\nexpected  paid: 1, believed-paid: 1, worst-light: none\nactual    paid: 1, believed-paid: 1, worst-light: none\nPASSED: one - should hold\n\n"
-		second = "case 2 of 2: two? - should hold\n"
+		second = "case 2 of 2: two? - should hold\nchanged   relay: a -> b; for: 1s? -> 2s\n"
 		unmet  = second + "requests to a wallet: 1; lights: 1 harm, 0 danger, 0 watch\npurchase 1 was not paid; the app believes \"not paid\", because: NO?\nexpected  paid: 0, believed-paid: 0, worst-light: danger\nactual    paid: 0, believed-paid: 0, worst-light: harm\n  wrong: w?x\n  doubt: d\n"
 	)
 	boom := errors.New("boom")
@@ -46,8 +46,8 @@ func TestTestAll(t *testing.T) {
 		expectedError  string
 		expectedCode   int
 	}{
-		{name: "one failed - should run them all and fail", results: []lab.TestResult{good, failed}, errs: []error{nil, nil}, expectedOutput: first + unmet + "FAILED: two? - should hold\n\n1 passed, 1 failed, 0 inconclusive, 0 not finished\n", expectedError: "not every case passed", expectedCode: 3},
-		{name: "one inconclusive - should not pass", results: []lab.TestResult{good, inconclusive}, errs: []error{nil, nil}, expectedOutput: first + unmet + "INCONCLUSIVE: two? - should hold\n\n1 passed, 0 failed, 1 inconclusive, 0 not finished\n", expectedError: "not every case showed what it is about", expectedCode: 4},
+		{name: "one failed - should run them all and fail", results: []lab.TestResult{good, failed}, errs: []error{nil, nil}, expectedOutput: first + unmet + "FAILED: two? - should hold (changed: relay: a -> b; for: 1s? -> 2s)\n\n1 passed, 1 failed, 0 inconclusive, 0 not finished\n", expectedError: "not every case passed", expectedCode: 3},
+		{name: "one inconclusive - should not pass", results: []lab.TestResult{good, inconclusive}, errs: []error{nil, nil}, expectedOutput: first + unmet + "INCONCLUSIVE: two? - should hold (changed: relay: a -> b; for: 1s? -> 2s)\n\n1 passed, 0 failed, 1 inconclusive, 0 not finished\n", expectedError: "not every case showed what it is about", expectedCode: 4},
 		{name: "second cannot run - should tell that from a failure", results: []lab.TestResult{good, {}}, errs: []error{nil, boom}, expectedOutput: first + second + "\n1 passed, 0 failed, 0 inconclusive, 1 not finished\n", expectedError: "boom", expectedCode: 1},
 		{name: "first leaves its lab behind - should give its verdict and stop", results: []lab.TestResult{good}, errs: []error{boom}, expectedOutput: first + "1 passed, 0 failed, 0 inconclusive, 1 not finished\n", expectedError: "boom", expectedCode: 1},
 	} {
@@ -102,7 +102,20 @@ func TestChooseCases(t *testing.T) {
 	}
 }
 
+// noLabRunner fails the test at the first command for a lab, which would otherwise reach the cluster of whoever runs it.
+type noLabRunner struct{ t *testing.T }
+
+func (r noLabRunner) Run(_ context.Context, name string, args ...string) ([]byte, error) {
+	r.t.Errorf("a lab was started: %s %v", name, args)
+	return nil, errors.New("no lab in this test")
+}
+
+func (r noLabRunner) RunInput(ctx context.Context, _ []byte, name string, args ...string) ([]byte, error) {
+	return r.Run(ctx, name, args...)
+}
+
 func TestRunTest_Refusals(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
 	bad := filepath.Join(t.TempDir(), "bad.yaml")
 	require.NoError(t, os.WriteFile(bad, []byte("for: 1h\n"), 0o600))
 	const shipped = "../../testcases/payments.yaml"
@@ -117,12 +130,72 @@ func TestRunTest_Refusals(t *testing.T) {
 		{name: "file that cannot be run - should name it, before any lab starts", args: []string{bad}, expectedError: bad + ": invalid test file: for says how long to watch each case after its app starts, up to 30m0s, such as 60s"},
 		{name: "keep with several cases - should ask for one", args: []string{shipped, "--keep"}, expectedError: "usage: --keep and --run-id are for one case, and this runs 4; choose one with --case"},
 		{name: "keep and run id with one case - should get past that", args: []string{shipped, "--case", "honest relay", "--keep", "--run-id", "x", "--file", "/nope.yaml"}, expectedError: "read /nope.yaml: open /nope.yaml: no such file or directory"},
+		{name: "changed to something that cannot run - should say with what, before any lab starts", args: []string{shipped, "--case", "honest", "--set", "app.1.pay=0"}, expectedError: shipped + `: invalid change: with --set app.1.pay=0: invalid test file: case 1 ("honest relay - should pay without a warning"): app: invalid steps: step 1: pay 0 is not from 1 to 100000000 sat`},
+		{name: "change without a value - should show the form", args: []string{shipped, "--swap", "relay"}, expectedError: "invalid change: --swap relay: it has the form <slot>=<part>, such as relay=khatru"},
+		{name: "print with what a test file cannot hold - should refuse it", args: []string{shipped, "--print", "--keep", "--override", "strfry=1.0.4"}, expectedError: "usage: --print runs nothing, and a test file does not hold --keep, --override"},
 		{name: "run id with several cases - should ask for one", args: []string{shipped, "--run-id", "x"}, expectedError: "usage: --keep and --run-id are for one case, and this runs 4; choose one with --case"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
-			require.EqualError(t, run(context.Background(), append([]string{"test"}, tc.args...), &stdout, &stderr, deps{}), tc.expectedError)
+			require.EqualError(t, run(context.Background(), append([]string{"test"}, tc.args...), &stdout, &stderr, deps{labRun: noLabRunner{t}}), tc.expectedError)
 			assert.Empty(t, stdout.String())
+		})
+	}
+}
+
+func TestRunTest_Changed(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	args := []string{"test", "../../testcases/payments.yaml", "--case", "honest", "--swap", "relay=khatru", "--kubeconfig", filepath.Join(t.TempDir(), "kc.yaml")}
+	require.Error(t, run(context.Background(), args, &stdout, &stderr, deps{labRun: &endedRunnerStub{}}))
+	assert.Equal(t, "case 1 of 1: honest relay - should pay without a warning\nchanged   relay: strfry -> khatru\n\n0 passed, 0 failed, 0 inconclusive, 1 not finished\n", stdout.String())
+	assert.Contains(t, stderr.String(), "starting a lab with bitcoind,cln,lnd,khatru\n")
+}
+
+func TestExitCode_InvalidChange(t *testing.T) {
+	_, err := lab.Set("app.1.pay")
+	assert.Equal(t, 2, exitCode(err))
+}
+
+func TestQuoted(t *testing.T) {
+	for _, tc := range []struct{ name, input, expectedOutput string }{
+		{name: "plain - should stay as it is", input: "relay=khatru", expectedOutput: "relay=khatru"},
+		{name: "empty - should still be one argument", expectedOutput: "''"},
+		{name: "space inside - should be one argument", input: "a b", expectedOutput: "'a b'"},
+		{name: "quote inside - should be one argument", input: "app.1.x=it's", expectedOutput: `'app.1.x=it'\''s'`},
+	} {
+		t.Run(tc.name, func(t *testing.T) { assert.Equal(t, tc.expectedOutput, quoted(tc.input)) })
+	}
+}
+
+func TestRunTest_Print(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	file := filepath.Join(t.TempDir(), "cases.yaml")
+	const content = "parts: {chain: bitcoind, shop-node: cln, wallet-node: lnd, relay: strfry, wallet: alby-hub}\nfor: 30s\ncases:\n" +
+		"  - name: a - should pay\n    app: [{pay: 21}]\n    expected: {paid: 1, believed-paid: 1, worst-light: none}\n" +
+		"  - name: b - should pay\n    app: [{pay: 21}]\n    expected: {paid: 1, believed-paid: 1, worst-light: none}\n"
+	require.NoError(t, os.WriteFile(file, []byte(content), 0o600))
+	for _, tc := range []struct {
+		name           string
+		args           []string
+		expectedOutput string
+	}{
+		{name: "nothing changed - should write the file as it is", expectedOutput: "# from " + file + "\n\n" + content},
+		{
+			name: "one case, changed by both flags in turn - should write that case in the order given",
+			args: []string{"--set", "app.1.pay=1", "--swap", "relay=khatru", "--set", "app.1.pay=2", "--case", "b -"},
+			expectedOutput: "# from " + file + " --case 'b -' --set app.1.pay=1 --swap relay=khatru --set app.1.pay=2\n\n" +
+				"parts: {chain: bitcoind, shop-node: cln, wallet-node: lnd, relay: khatru, wallet: alby-hub}\nfor: 30s\ncases:\n" +
+				"  - name: b - should pay\n    app: [{pay: 2}]\n    expected: {paid: 1, believed-paid: 1, worst-light: none}\n",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			require.NoError(t, run(context.Background(), append([]string{"test", file, "--print"}, tc.args...), &stdout, &stderr, deps{labRun: noLabRunner{t}}))
+			assert.Equal(t, tc.expectedOutput, stdout.String())
+			assert.Empty(t, stderr.String())
+			kept, err := os.ReadFile(file)
+			require.NoError(t, err)
+			assert.Equal(t, content, string(kept))
 		})
 	}
 }

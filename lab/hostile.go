@@ -69,6 +69,13 @@ func decodeSteps[S interface{ Validate() error }](raw []byte, steps *S) error {
 	if err := dec.Decode(new(any)); !errors.Is(err, io.EOF) {
 		return fmt.Errorf("%w: a steps file holds one document", ErrInvalidSteps)
 	}
+	var numbers yaml.Node
+	if err := yaml.Unmarshal(raw, &numbers); err != nil {
+		return fmt.Errorf("%w: %w", ErrInvalidSteps, err)
+	}
+	if err := checkNumbers(&numbers); err != nil {
+		return fmt.Errorf("%w: %w", ErrInvalidSteps, err)
+	}
 	if err := file.Steps.Validate(); err != nil {
 		return fmt.Errorf("%w: %w", ErrInvalidSteps, err)
 	}

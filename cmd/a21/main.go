@@ -56,7 +56,7 @@ commands:
   fund        send regtest BTC from bitcoind to an address in a namespace
   surfaces    list what an outsider finds open in a lab: every TCP port of every part (surfaces <lab>)
   watch       warn at the first sign that payments in a lab go wrong, while they do (watch <lab>)
-  test        run the test cases of a file, each in a lab of its own, and say which hold (test <file>)
+  test        run the test cases of a file, each in a lab of its own, and say which hold; --swap and --set change them (test <file>)
   logs        dump pod status, Kubernetes events, and recent logs for a namespace`
 
 type deps struct {
@@ -84,9 +84,11 @@ func main() {
 	}
 }
 
-// exitCode tells a test that did not pass from an a21 that could not do its work.
+// exitCode tells a wrong change and a test that did not pass from an a21 that could not do its work.
 func exitCode(err error) int {
 	switch {
+	case errors.Is(err, lab.ErrInvalidChange):
+		return 2
 	case errors.Is(err, errTestFailed):
 		return 3
 	case errors.Is(err, errTestInconclusive):
@@ -521,12 +523,12 @@ func printParts(stdout io.Writer, env lab.Env) {
 		fmt.Fprintf(stdout, "bitcoind_rpc_login=kubectl --kubeconfig %s -n %s exec deploy/bitcoind -- cat /home/bitcoin/.bitcoin/regtest/.cookie\n", env.Kubeconfig, env.Namespace)
 		fmt.Fprintf(stdout, "port_forward_bitcoind=kubectl --kubeconfig %s -n %s port-forward deployment/bitcoind :18443 :28332 :28333\n", env.Kubeconfig, env.Namespace)
 	}
-	if env.Parts.Has(lab.RoleCLN) {
+	if env.Parts.Has(lab.RoleShopNode) {
 		fmt.Fprintf(stdout, "cln_alice_pubkey=%s cln_alice_rune=%s\n", env.Credentials.CLNAlicePubKey, env.Credentials.CLNAliceRune)
 		fmt.Fprintf(stdout, "cln_bob_pubkey=%s cln_bob_rune=%s\n", env.Credentials.CLNBobPubKey, env.Credentials.CLNBobRune)
 		fmt.Fprintf(stdout, "port_forward_cln=kubectl --kubeconfig %s -n %s port-forward deployment/cln-alice :7171\n", env.Kubeconfig, env.Namespace)
 	}
-	if env.Parts.Has(lab.RoleLND) {
+	if env.Parts.Has(lab.RoleWalletNode) {
 		fmt.Fprintf(stdout, "lnd_pubkey=%s\n", env.Credentials.LNDPubKey)
 		fmt.Fprintf(stdout, "lnd_macaroon_hex=kubectl --kubeconfig %s -n %s exec deploy/lnd -c lnd -- cat /root/.lnd/data/chain/bitcoin/regtest/admin.macaroon | od -An -v -tx1 | tr -d ' \\n'\n", env.Kubeconfig, env.Namespace)
 		fmt.Fprintf(stdout, "lnd_tls_cert=kubectl --kubeconfig %s -n %s exec deploy/lnd -c lnd -- cat /root/.lnd/tls.cert\n", env.Kubeconfig, env.Namespace)

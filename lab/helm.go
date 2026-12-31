@@ -93,9 +93,9 @@ func (m *Manager) deployPart(ctx context.Context, d *deployment, part Part) (str
 		}
 		d.bitcoind = m.runningInstance(ctx, d.kc, d.ns, "bitcoind")
 		return "", nil
-	case RoleCLN:
+	case RoleShopNode:
 		return part.Name, m.deployCLN(ctx, d)
-	case RoleLND:
+	case RoleWalletNode:
 		if err := m.installLND(ctx, d.kc, d.ns, d.charts, d.opts.Manifest, d.bitcoinNodes()); err != nil {
 			return part.Name, err
 		}
@@ -128,7 +128,7 @@ func (m *Manager) deployCLN(ctx context.Context, d *deployment) error {
 	d.creds.CLNBobRune = nodes.CLNBobRune
 	d.creds.CLNAlicePubKey = nodes.CLNAlicePubKey
 	d.creds.CLNBobPubKey = nodes.CLNBobPubKey
-	if !d.running[RoleLND] {
+	if !d.running[RoleWalletNode] {
 		return nil
 	}
 	if err := m.joinRunningLND(ctx, d.kc, d.ns, nodes.CLNAlicePubKey); err != nil {
@@ -278,7 +278,7 @@ func ownBitcoind(manifest versions.Manifest, peers []string) ([]string, error) {
 
 func (d *deployment) bitcoinNodes() []string {
 	nodes := []string{"bitcoind"}
-	for _, role := range []Role{RoleCLN, RoleLND} {
+	for _, role := range []Role{RoleShopNode, RoleWalletNode} {
 		if d.deployed[role] {
 			releases, _ := partReleases(role, "")
 			nodes = append(nodes, releases...)

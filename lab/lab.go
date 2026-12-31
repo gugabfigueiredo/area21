@@ -438,7 +438,7 @@ func (m *Manager) startPortForwards(ctx context.Context, kc, ns string, env *Env
 		env.Endpoints.BitcoindZMQBlock = fmt.Sprintf("tcp://127.0.0.1:%d", zmqBlockPort)
 		env.Endpoints.BitcoindZMQTx = fmt.Sprintf("tcp://127.0.0.1:%d", zmqTxPort)
 	}
-	if env.Parts.Has(RoleCLN) {
+	if env.Parts.Has(RoleShopNode) {
 		alicePort, err := pf.Forward(ctx, "deployment/cln-alice", 7171)
 		if err != nil {
 			return err
@@ -450,7 +450,7 @@ func (m *Manager) startPortForwards(ctx context.Context, kc, ns string, env *Env
 		env.Endpoints.CLNAliceREST = fmt.Sprintf("http://127.0.0.1:%d", alicePort)
 		env.Endpoints.CLNBobREST = fmt.Sprintf("http://127.0.0.1:%d", bobPort)
 	}
-	if env.Parts.Has(RoleLND) {
+	if env.Parts.Has(RoleWalletNode) {
 		grpcPort, err := pf.Forward(ctx, "lnd", 10009)
 		if err != nil {
 			return err

@@ -1,4 +1,4 @@
-parts: [bitcoind, cln, lnd, strfry]
+parts: {chain: bitcoind, shop-node: cln, wallet-node: lnd, relay: strfry}
 for: 30s
 
 cases:
@@ -12,7 +12,7 @@ cases:
   - name: wallet's answer is lost - should learn that it was paid
     add:
       - part: hostile-relay
-        in-front-of: strfry
+        in-front-of: relay
         steps:
           - {do: drop, from: relay, kind: 23195, times: 1}
       - part: alby-hub
@@ -24,7 +24,7 @@ cases:
   - name: app's request is lost - should not take it for paid
     add:
       - part: hostile-relay
-        in-front-of: strfry
+        in-front-of: relay
         steps:
           - {do: drop, from: client, kind: 23194, times: 1}
       - part: alby-hub
