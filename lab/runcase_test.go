@@ -68,6 +68,7 @@ func TestTestCase_Judge(t *testing.T) {
 		expected        Outcome
 		purchases       []Purchase
 		summary         summary
+		unknown         bool
 		expectedVerdict Verdict
 		expectedActual  Outcome
 		expectedWrong   []string
@@ -93,10 +94,12 @@ func TestTestCase_Judge(t *testing.T) {
 		{name: "paid where nobody was to pay, and something in doubt - should fail all the same", expected: Outcome{0, 0, NoLight}, purchases: []Purchase{buy(1, app.Paid)}, summary: summary{Paid: first, Blinds: 1, Until: later}, expectedVerdict: Failed, expectedActual: Outcome{1, 1, NoLight}, expectedWrong: []string{"purchases that were paid: 1, and 0 expected", "purchases that the app believes are paid: 1, and 0 expected"}, expectedDoubts: []string{"a21 could not see everything, so a light may be missing"}},
 		{name: "wrong about two purchases with fitting totals - should fail", expected: Outcome{1, 1, lights.Danger}, purchases: []Purchase{buy(1, app.Unknown), buy(2, app.Paid)}, summary: summary{Paid: first, Danger: 2, Until: later}, expectedVerdict: Failed, expectedActual: Outcome{1, 1, lights.Danger}, expectedWrong: []string{"purchases that the app is wrong about: 2, and 0 expected"}},
 		{name: "taken for paid a moment before the end - should not accuse the app", expected: Outcome{1, 1, NoLight}, purchases: []Purchase{buy(1, app.Paid)}, summary: summary{Until: over.Add(time.Second - 1)}, expectedVerdict: Inconclusive, expectedActual: Outcome{0, 1, NoLight}, expectedWrong: []string{"purchases that were paid: 0, and 1 expected"}, expectedDoubts: []string{"the app took purchase 1 for paid just before the end, and no node was asked since; watch longer with for"}},
+		{name: "connection of the app never read - should prove nothing, because lights about others cannot be told apart", expected: Outcome{1, 1, NoLight}, purchases: []Purchase{buy(1, app.Paid)}, summary: summary{Paid: first, Until: later}, unknown: true, expectedVerdict: Inconclusive, expectedActual: Outcome{1, 1, NoLight}, expectedDoubts: []string{"a21 never read the connection of the app, so it cannot tell its payments from those of others"}},
 		{name: "invoice of somebody else paid - should not count it", expected: Outcome{1, 1, NoLight}, purchases: []Purchase{buy(1, app.Paid)}, summary: summary{Paid: both, Until: later}, expectedVerdict: Passed, expectedActual: Outcome{1, 1, NoLight}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var output TestResult
+			tc.summary.Known = !tc.unknown
 			output.Summary = tc.summary
 			one := TestCase{Expected: tc.expected, buys: max(len(tc.purchases), 1)}
 			one.judge(&output, observation{progress: Progress{Purchases: tc.purchases}, summary: tc.summary})
@@ -133,7 +136,7 @@ func TestObservation_Mistakes(t *testing.T) {
 		{name: "not over - should wait for it", purchases: []Purchase{{Number: 1, Invoice: "0123456789", Belief: app.Unknown}}, paid: true, until: time.Minute},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			seen := observation{progress: Progress{Purchases: tc.purchases}, summary: WatchSummary{Paid: map[string]bool{}, Until: over.Add(tc.until)}}
+			seen := observation{progress: Progress{Purchases: tc.purchases}, summary: WatchSummary{Known: true, Paid: map[string]bool{}, Until: over.Add(tc.until)}}
 			if tc.paid {
 				seen.summary.Paid["0123456789"] = true
 			}
@@ -155,6 +158,7 @@ type fakeBench struct {
 	unread                  error
 	progress                Progress
 	purchases               int
+	about                   string
 }
 
 func (f *fakeBench) Up(_ context.Context, opts UpOptions) (Env, error) {
@@ -175,7 +179,7 @@ func (f *fakeBench) Add(_ context.Context, ns string, opts AddOptions) (Env, err
 }
 
 func (f *fakeBench) Watch(ctx context.Context, _ string, opts WatchOptions) (WatchSummary, error) {
-	f.purchases = opts.Purchases
+	f.purchases, f.about = opts.Purchases, opts.App
 	if f.endsAtOnce {
 		return f.summary, f.watchErr
 	}
@@ -206,7 +210,7 @@ func TestRunCase(t *testing.T) {
 	}
 	both := map[string]bool{"h1": true, "h2": true}
 	over := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
-	good := WatchSummary{Requests: 2, Acted: map[string][]int{"bad": {2, 1}}, Paid: both, Until: over.Add(time.Second)}
+	good := WatchSummary{Known: true, Requests: 2, Acted: map[string][]int{"bad": {2, 1}}, Paid: both, Until: over.Add(time.Second)}
 	done := func(number int) Purchase {
 		return Purchase{Number: number, Invoice: fmt.Sprintf("h%d", number), Belief: app.Paid, Over: over}
 	}
@@ -231,8 +235,8 @@ func TestRunCase(t *testing.T) {
 		{name: "app does not know of one payment - should report that as a danger", bench: &fakeBench{progress: unaware, summary: good}, expectedCalls: all, expectedResult: TestResult{Namespace: "a21-t", Verdict: Failed, Actual: Outcome{2, 1, lights.Danger}, Wrong: []string{"the worst light is danger, and watch expected", "purchases that the app is wrong about: 1, and 0 expected", "purchases that the app believes are paid: 1, and 2 expected"}, Summary: oneDanger, Progress: unaware}, expectedReported: observation{progress: unaware, summary: good}.mistakes()},
 		{name: "keep - should leave the lab", bench: &fakeBench{progress: twoDone, summary: good}, keep: true, expectedCalls: all[:4], expectedResult: TestResult{Namespace: "a21-t", Verdict: Passed, Actual: Outcome{2, 2, NoLight}, Summary: good, Progress: twoDone}},
 		{
-			name: "one step never acted, a purchase never began, something was hidden - should doubt the run", bench: &fakeBench{progress: Progress{Purchases: []Purchase{done(1), {Number: 2, Invoice: "h2"}}}, summary: WatchSummary{Paid: both, Open: 3, Blinds: 1, Acted: map[string][]int{"bad": {1}, "other": {2}}}}, expectedCalls: all,
-			expectedResult: TestResult{Namespace: "a21-t", Progress: Progress{Purchases: []Purchase{done(1), {Number: 2, Invoice: "h2"}}}, Summary: WatchSummary{Paid: both, Open: 3, Blinds: 1, Acted: map[string][]int{"bad": {1}, "other": {2}}}, Verdict: Inconclusive, Actual: Outcome{2, 1, NoLight}, Wrong: []string{"purchases that the app believes are paid: 1, and 2 expected"}, Doubts: []string{
+			name: "one step never acted, a purchase never began, something was hidden - should doubt the run", bench: &fakeBench{progress: Progress{Purchases: []Purchase{done(1), {Number: 2, Invoice: "h2"}}}, summary: WatchSummary{Known: true, Paid: both, Open: 3, Blinds: 1, Acted: map[string][]int{"bad": {1}, "other": {2}}}}, expectedCalls: all,
+			expectedResult: TestResult{Namespace: "a21-t", Progress: Progress{Purchases: []Purchase{done(1), {Number: 2, Invoice: "h2"}}}, Summary: WatchSummary{Known: true, Paid: both, Open: 3, Blinds: 1, Acted: map[string][]int{"bad": {1}, "other": {2}}}, Verdict: Inconclusive, Actual: Outcome{2, 1, NoLight}, Wrong: []string{"purchases that the app believes are paid: 1, and 2 expected"}, Doubts: []string{
 				"step 2 of bad (delay) never acted, so the trouble it stands for did not happen",
 				"by its own log, which a restart empties, the app asked for 2 of 2 payments and was done with 1 after 20ms; give it more time with for, or look there for why it did not ask",
 				"the end of 3 requests or payments was not known yet; watch longer with for",
@@ -240,13 +244,19 @@ func TestRunCase(t *testing.T) {
 			}},
 		},
 		{
+			name: "step acted on a neighbour only - should doubt the run", bench: &fakeBench{progress: twoDone, summary: WatchSummary{Known: true, Paid: both, Acted: map[string][]int{"bad": {1}}, Missed: map[string][]int{"bad": {2}}}}, expectedCalls: all,
+			expectedResult: TestResult{Namespace: "a21-t", Progress: twoDone, Summary: WatchSummary{Known: true, Paid: both, Acted: map[string][]int{"bad": {1}}, Missed: map[string][]int{"bad": {2}}}, Verdict: Inconclusive, Actual: Outcome{2, 2, NoLight}, Doubts: []string{
+				"step 2 of bad (delay) acted on messages of others, or on one that does not tell whose it is, so the app may not have had the trouble it stands for",
+			}},
+		},
+		{
 			name: "requests that a21 never saw - should doubt the run for each, with what a relay said", expectedCalls: all,
 			bench: &fakeBench{
-				summary:  WatchSummary{Seen: map[string]bool{"seen01234": true}, Acted: good.Acted, Paid: both},
+				summary:  WatchSummary{Known: true, Seen: map[string]bool{"seen01234": true}, Acted: good.Acted, Paid: both},
 				progress: Progress{Purchases: twoDone.Purchases, Sent: []string{"seen01234", "refused0123", "lost01234"}, Refused: map[string]string{"refused0123": "blocked: no"}},
 			},
 			expectedResult: TestResult{
-				Namespace: "a21-t", Summary: WatchSummary{Seen: map[string]bool{"seen01234": true}, Acted: good.Acted, Paid: both},
+				Namespace: "a21-t", Summary: WatchSummary{Known: true, Seen: map[string]bool{"seen01234": true}, Acted: good.Acted, Paid: both},
 				Progress: Progress{Purchases: twoDone.Purchases, Sent: []string{"seen01234", "refused0123", "lost01234"}, Refused: map[string]string{"refused0123": "blocked: no"}},
 				Verdict:  Inconclusive, Actual: Outcome{2, 2, NoLight},
 				Doubts: []string{
@@ -284,6 +294,7 @@ func TestRunCase(t *testing.T) {
 			assert.NoError(t, tc.bench.downCtx)
 			if tc.bench.watching {
 				assert.Equal(t, 2, tc.bench.purchases)
+				assert.Equal(t, "app", tc.bench.about)
 			}
 		})
 	}

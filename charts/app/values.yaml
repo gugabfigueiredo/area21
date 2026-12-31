@@ -2,6 +2,8 @@ image:
   repository: area21/app
   tag: ""
 
+name: app
+wallet: alby-hub
 secretName: app-secrets
 
 dns:

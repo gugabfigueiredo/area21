@@ -83,7 +83,7 @@ a21 cluster destroy --force  # deletes the cluster with the scorecard and every 
 # Open http://grafana.localhost:21080 and http://prometheus.localhost:21080
 ```
 
-A lab can hold any number of relays and one of every other part. Each relay has its own address: `ws://<name>.example.com:7777` inside the lab and `ws://<name>.<run-id>.localhost:21080` from this machine. `up` starts at most one relay, `add` brings the others. A wallet gets its relays when you add it and keeps that list; with one relay in the lab you can leave `--relay` out. The zap service needs no list, because each payer names the relays for the receipt. To put another relay behind an address that is in use, remove the old one and give its name to the new one: `a21 add demo khatru --name strfry`. It starts empty. area21 does not repair what the parts make of that: Alby Hub, for one, announces itself only when it starts, so apps on the new relay cannot find it. Removing `bitcoind` or `lnd` leaves the parts that use it running without it. They cannot use a new one, so `add` refuses until you remove them. A relay added with `local:` stays in the lab until you press Ctrl-C.
+A lab can hold any number of relays, nodes behind wallets (`lnd`), wallets and apps, each under a name of its own ([Neighbours](#neighbours)), and one of every other part. Each relay has its own address: `ws://<name>.example.com:7777` inside the lab and `ws://<name>.<run-id>.localhost:21080` from this machine. `up` starts at most one relay, `add` brings the others. A wallet gets its relays when you add it and keeps that list; with one relay in the lab you can leave `--relay` out. The zap service needs no list, because each payer names the relays for the receipt. To put another relay behind an address that is in use, remove the old one and give its name to the new one: `a21 add demo khatru --name strfry`. It starts empty. area21 does not repair what the parts make of that: Alby Hub, for one, announces itself only when it starts, so apps on the new relay cannot find it. Removing `bitcoind` or `lnd` leaves the parts that use it running without it. They cannot use a new one, so `add` refuses until you remove them. A relay added with `local:` stays in the lab until you press Ctrl-C.
 
 Every lab is a small internet of its own. A part answers at `<name>.example.com`, and at the short name as well; any other name does not exist, as on the internet. No part can open a connection to the internet, except by address in the first second after it starts. Parts have no IPv6 between them: the nodes drop it, because the rules of the lab would not cover it. A cluster made by an older `a21` lacks this until you run `a21 cluster init` again, which interrupts nothing; `a21 doctor` tells. `lab-dns` answers the names. It is equipment of the lab and not a part, so `status` gives its state apart from the parts, and `stop` and `rm` do not take it. Its log on the dashboard shows which address in the lab asked for which name and whether it exists, so you see when a program looks for something outside. A `local:` relay is the exception: it runs on this machine, outside the lab, and keeps its own names and connections. Labs made by an older `a21` have none of this: `add` asks you to create them again.
 
@@ -154,6 +154,22 @@ kubectl --kubeconfig ~/.config/area21/kubeconfig.yaml -n a21-demo exec -c lightn
 
 It has a connection of its own to the wallet, which may spend 10,000 sat in total, and uses the relays named in it. It remembers what it did over `stop` and `start`: a request that was waiting for its answer counts as not answered, and nothing done is done again. To run other steps, remove it and add it again. All its invoices, 50 at most, are made when it is added.
 
+## Neighbours
+
+The real network is open: your app runs among many others. `--name` puts another node, wallet or app in the lab:
+
+```bash
+a21 add demo lnd --name lnd-2
+a21 add demo alby-hub --name hub-2 --node lnd-2          # which node it pays from
+a21 add demo app --name app-2 --wallet hub-2 --steps buy.yaml
+a21 add demo app --name app-3 --wallet alby-hub --steps buy.yaml   # shares the first wallet
+a21 watch demo --app app-3                               # judge this one; the others are aside
+```
+
+With one node or wallet to choose from, `--node` and `--wallet` can be left out. The zap service takes `--node` too. Each app gets a connection of its own from its wallet, also when two share one, and each may spend 10,000 sat through it. An app that is removed and added again under the same name gets its old connection back, with what is left on it. `rm` and `stop` touch only the part you name and say which ones used it. All nodes behind wallets have a channel with `cln-alice`, the shop of every app.
+
+What is still missing beside a real network: only one shop, and nobody yet who comes uninvited. Everybody in the lab was given what they use.
+
 ## Warning Lights
 
 `a21 watch` runs beside a lab and warns at the first sign that a payment goes wrong, before an app that guesses does harm. Start it before the app does anything: what went wrong earlier is not shown.
@@ -161,7 +177,10 @@ It has a connection of its own to the wallet, which may spend 10,000 sat in tota
 ```bash
 a21 watch demo                          # until Ctrl-C, or --for 2m
 a21 watch demo --purchases 3            # you will buy three times: a fourth paid invoice is harm
+a21 watch demo --app app-2              # judge one app among several
 ```
+
+With `--app`, lights about others are still printed, but marked `(aside, not about the app under test)`, and neither the counts at the end nor `--purchases` include them. A light is aside only when `a21` is sure: it is about the message of another app, or about a part that this app has never used. What was the app's once stays its own, also after `rm`. `--purchases` counts from the moment `a21` knows the connection of the app, and then includes what it bought before. Without `--app` everything counts, for all apps together.
 
 ```
 04:56:25  DANGER  the wallet told the app "NOT_FOUND ..." while a request that may pay it is still on its way
@@ -210,13 +229,15 @@ cases:
     expected: {paid: 1, believed-paid: 1, worst-light: danger}
 ```
 
+`add` also takes neighbours, with `name`, `node` and `wallet` as in [Neighbours](#neighbours); an app there needs a name and its `steps`. A case judges only the app under `app:`. A neighbour that shares a hostile relay with the app can use up a step with `times`; then the case is inconclusive, so give the neighbour another relay or the step more turns. On a relay that the app does not use, a step may meet anybody: such a case asks whether the app notices the trouble of others. When the lab has several wallets, `wallet:` beside `app:` names the one it uses; `testcases/payments.yaml` ends with such a case. In Grafana the lights about neighbours are in the list of a run, and not in the counts by colour.
+
 A name has the form `<scenario> - should <expectation>`. `paid` counts the purchases whose money reached the shop, `believed-paid` those that the app takes for paid, and `worst-light` is the worst [light](#warning-lights) that may come on: `none`, `watch` or `danger`. Above, `danger` is right even for a good app: the shop is paid while the app does not know yet, which would mislead a poor one.
 
 | A case ends as | When | Exit code |
 |---|---|---|
 | `PASSED` | all is as expected | 0 |
 | `FAILED` | a light was worse, a count differs, or the app was wrong about a purchase it should have been right about | 3 |
-| `INCONCLUSIVE` | the run may not show what happened: a step of the hostile relay never acted, the app did not get through its purchases, a payment may still go through, the app was started again, or a21 could not see everything | 4 |
+| `INCONCLUSIVE` | the run may not show what happened: a step of the hostile relay never acted, or only on others than the app, the app did not get through its purchases, a payment may still go through, the app was started again, or a21 could not see everything | 4 |
 
 With several cases, one that failed decides the exit code, then one that is inconclusive. 1 means that `a21` could not run a case, and it stops there; 2 that the command is wrong, also when a change does not fit. A part that is not ready for a moment, for example because this machine is overloaded, lights `WATCH` and so fails a case with `worst-light: none`; the light names the part. `--keep` leaves the lab running, for one case. The app can spend 10,000 sat in all; beyond that its wallet refuses.
 

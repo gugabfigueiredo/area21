@@ -32,6 +32,9 @@ func TestPrintLight(t *testing.T) {
           shows: e?f ü
           next:  g
 `},
+		{name: "about another app - should say so first", input: lab.Light{Level: "harm", At: at, What: "paid twice", Aside: true, Next: "gone"}, expectedOutput: `12:00:01  HARM    (aside, not about the app under test) paid twice
+          next:  gone
+`},
 		{name: "about nobody - should leave out who", input: lab.Light{Level: "watch", At: at, What: "strfry is gone", Evidence: []string{"one"}, Next: "misses it"}, expectedOutput: `12:00:01  WATCH   strfry is gone
           shows: one
           next:  misses it
@@ -49,15 +52,17 @@ func TestPrintWatchSummary(t *testing.T) {
 	for _, tc := range []struct {
 		name           string
 		input          lab.WatchSummary
+		app            string
 		expectedOutput string
 	}{
 		{name: "lights came on - should count them", input: lab.WatchSummary{Requests: 7, Watch: 3, Danger: 2, Harm: 1}, expectedOutput: "requests to a wallet: 7; lights: 1 harm, 2 danger, 3 watch\n"},
 		{name: "nobody asked for anything - should not pass for a good result", expectedOutput: "requests to a wallet: 0; lights: 0 harm, 0 danger, 0 watch\nno app asked a wallet for anything, so this says nothing about payments\n"},
+		{name: "the app asked for nothing - should name it", app: "app-2", expectedOutput: "requests to a wallet: 0; lights: 0 harm, 0 danger, 0 watch\nthe app \"app-2\" asked no wallet for anything, so this says nothing about payments\n"},
 		{name: "something was hidden - should say so", input: lab.WatchSummary{Requests: 1, Blinds: 2}, expectedOutput: "requests to a wallet: 1; lights: 0 harm, 0 danger, 0 watch\na21 could not see everything: 2 times, listed above as BLIND\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var output bytes.Buffer
-			printWatchSummary(&output, tc.input)
+			printWatchSummary(&output, tc.input, tc.app)
 			assert.Equal(t, tc.expectedOutput, output.String())
 		})
 	}

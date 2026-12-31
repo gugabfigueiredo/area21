@@ -148,9 +148,9 @@ func TestBoard_Payments(t *testing.T) {
 		{
 			name: "no answer while the payment is under way and a source was gone - should say both", now: 6,
 			facts: func(b *Board) {
-				b.Blind("the messages on strfry", "gone", at(2))
-				b.Blind("the messages on strfry", "still gone", at(2.5))
-				b.Blind("the messages on strfry", "", at(3))
+				b.Blind("the messages on strfry", "strfry", "gone", at(2))
+				b.Blind("the messages on strfry", "strfry", "still gone", at(2.5))
+				b.Blind("the messages on strfry", "strfry", "", at(3))
 				b.See(request)
 				b.Node(payerKnows(5, Payment{Bolt11: "lnbc1", Hash: paid.Hash, State: UnderWay, Started: at(1.5)}))
 			},

@@ -145,7 +145,7 @@ func TestManager_DeployWallet(t *testing.T) {
 }
 
 func TestManager_DeployWallet_WrongConnectionCount(t *testing.T) {
-	walletDeployers["one-uri"] = func(context.Context, *Manager, walletTarget) ([]string, error) { return []string{"uri"}, nil }
+	walletDeployers["one-uri"] = walletDeployer{deploy: func(context.Context, *Manager, walletTarget) ([]string, error) { return []string{"uri"}, nil }}
 	t.Cleanup(func() { delete(walletDeployers, "one-uri") })
 	var creds Credentials
 	err := NewManager(&execRunnerStub{}, Options{}).deployWallet(context.Background(), "one-uri", walletTarget{}, &creds)

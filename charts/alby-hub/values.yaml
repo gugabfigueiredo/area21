@@ -4,7 +4,9 @@ image:
   digest: ""
   pullPolicy: IfNotPresent
 
-lndAddress: lnd.example.com:10009
+name: alby-hub
+node: lnd
+lndPort: 10009
 network: regtest
 relay: ws://strfry.example.com:7777
 secretName: alby-hub-secrets

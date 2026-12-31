@@ -79,6 +79,7 @@ type caseFile struct {
 	Name     string       `yaml:"name"`
 	Add      []casePart   `yaml:"add"`
 	App      yaml.Node    `yaml:"app"`
+	Wallet   string       `yaml:"wallet"`
 	Expected expectedFile `yaml:"expected"`
 }
 
@@ -92,6 +93,8 @@ type casePart struct {
 	Part      string    `yaml:"part"`
 	Name      string    `yaml:"name"`
 	Relays    []string  `yaml:"relays"`
+	Node      string    `yaml:"node"`
+	Wallet    string    `yaml:"wallet"`
 	InFrontOf string    `yaml:"in-front-of"`
 	Steps     yaml.Node `yaml:"steps"`
 }
@@ -168,7 +171,7 @@ func (f caseFile) testCase(parts Parts, limit time.Duration) (TestCase, error) {
 			return TestCase{}, fmt.Errorf("add %s: %w", part.Part, err)
 		}
 	}
-	if err := tc.planApp(casePart{Part: AppPart, Steps: f.App}); err != nil {
+	if err := tc.planApp(casePart{Part: AppPart, Wallet: f.Wallet, Steps: f.App}); err != nil {
 		return TestCase{}, fmt.Errorf("app: %w", err)
 	}
 	var err error
@@ -193,7 +196,7 @@ func (e expectedFile) outcome(buys int) (Outcome, error) {
 }
 
 func (p casePart) options() (AddOptions, Part, actorSteps, error) {
-	opts := AddOptions{Part: p.Part, Name: p.Name, Relays: p.Relays, InFrontOf: p.InFrontOf}
+	opts := AddOptions{Part: p.Part, Name: p.Name, Relays: p.Relays, Node: p.Node, Wallet: p.Wallet, InFrontOf: p.InFrontOf}
 	if !p.Steps.IsZero() {
 		var plain any
 		if err := p.Steps.Decode(&plain); err != nil {
@@ -221,8 +224,8 @@ func (tc *TestCase) plan(p casePart) error {
 	switch {
 	case err != nil:
 		return err
-	case part.Role == RoleApp:
-		return errors.New("the app has a place of its own in the case: app")
+	case part.Name == AppPart:
+		return errors.New("the app under test has a place of its own in the case: app; give another app a name")
 	case part.Outside != nil && part.Outside.Local != "":
 		return errLocalInTest
 	}
@@ -264,6 +267,10 @@ func (tc *TestCase) join(part Part, opts AddOptions) error {
 	if _, err := chooseRelays(here, tc.present, part, opts); err != nil {
 		return err
 	}
-	tc.present = append(tc.present, member{name: part.Name, component: part.component(), role: part.Role})
+	used, err := chooseUsed(here, tc.present, part, opts)
+	if err != nil {
+		return err
+	}
+	tc.present = append(tc.present, member{name: part.Name, component: part.component(), role: part.Role, uses: used.name})
 	return nil
 }

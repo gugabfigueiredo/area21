@@ -136,12 +136,12 @@ func TestRunTest_Refusals(t *testing.T) {
 		{name: "two files - should refuse them", args: []string{"a", "b"}, expectedError: "usage: test requires exactly one <file> with test cases"},
 		{name: "file that is not there - should say so", args: []string{"/nope.yaml"}, expectedError: "read test cases: open /nope.yaml: no such file or directory"},
 		{name: "file that cannot be run - should name it, before any lab starts", args: []string{bad}, expectedError: bad + ": invalid test file: for says how long to watch each case after its app starts, up to 30m0s, such as 60s"},
-		{name: "keep with several cases - should ask for one", args: []string{shipped, "--keep"}, expectedError: "usage: --keep and --run-id are for one case, and this runs 4; choose one with --case"},
+		{name: "keep with several cases - should ask for one", args: []string{shipped, "--keep"}, expectedError: "usage: --keep and --run-id are for one case, and this runs 5; choose one with --case"},
 		{name: "keep and run id with one case - should get past that", args: []string{shipped, "--case", "honest relay", "--keep", "--run-id", "x", "--file", "/nope.yaml"}, expectedError: "read /nope.yaml: open /nope.yaml: no such file or directory"},
 		{name: "changed to something that cannot run - should say with what, before any lab starts", args: []string{shipped, "--case", "honest", "--set", "app.1.pay=0"}, expectedError: shipped + `: invalid change: with --set app.1.pay=0: invalid test file: case 1 ("honest relay - should pay without a warning"): app: invalid steps: step 1: pay 0 is not from 1 to 100000000 sat`},
 		{name: "change without a value - should show the form", args: []string{shipped, "--use", "relay"}, expectedError: "invalid change: --use relay: it has the form <slot>=<part>, such as relay=khatru"},
 		{name: "print with what a test file cannot hold - should refuse it", args: []string{shipped, "--print", "--keep", "--override", "strfry=1.0.4"}, expectedError: "usage: --print runs nothing, and a test file does not hold --keep, --override"},
-		{name: "run id with several cases - should ask for one", args: []string{shipped, "--run-id", "x"}, expectedError: "usage: --keep and --run-id are for one case, and this runs 4; choose one with --case"},
+		{name: "run id with several cases - should ask for one", args: []string{shipped, "--run-id", "x"}, expectedError: "usage: --keep and --run-id are for one case, and this runs 5; choose one with --case"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
@@ -310,7 +310,7 @@ func TestRunTest_Keeps(t *testing.T) {
 		args           []string
 		expectedOutput []string
 	}{
-		{name: "a21 cannot start a lab - should keep every case as not finished", expectedOutput: []string{notFinished, notFinished, notFinished, notFinished}},
+		{name: "a21 cannot start a lab - should keep every case as not finished", expectedOutput: []string{notFinished, notFinished, notFinished, notFinished, notFinished}},
 		{name: "switched off - should keep nothing", args: []string{"--no-metrics"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

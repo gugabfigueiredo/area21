@@ -171,7 +171,11 @@ func lineOfLight(l lab.Light, labels map[string]string) journal.Line {
 			all[name] = value
 		}
 	}
-	return journal.Line{At: l.At, Labels: all, Body: lightLine{Level: string(l.Level), What: kept(l.What, longestText), Who: kept(l.Who, longestText), Shows: kept(strings.Join(l.Evidence, "; "), longestText), Next: kept(l.Next, longestText)}}
+	what := l.What
+	if l.Aside {
+		all["level"], what = "aside", asideMark+what
+	}
+	return journal.Line{At: l.At, Labels: all, Body: lightLine{Level: string(l.Level), What: kept(what, longestText), Who: kept(l.Who, longestText), Shows: kept(strings.Join(l.Evidence, "; "), longestText), Next: kept(l.Next, longestText)}}
 }
 
 type resultLine struct {

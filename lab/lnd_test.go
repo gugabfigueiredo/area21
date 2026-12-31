@@ -85,7 +85,7 @@ func TestManager_BootstrapLND(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			runner := &execRunnerStub{replies: synced, overrides: tc.replies, failOn: tc.failOn}
 			output := Credentials{CLNAlicePubKey: tc.alice}
-			err := NewManager(runner, Options{}).bootstrapLND(context.Background(), "/tmp/kc.yaml", "a21-demo", &output)
+			err := NewManager(runner, Options{}).bootstrapLND(context.Background(), "/tmp/kc.yaml", "a21-demo", "lnd", &output)
 			output.CLNAlicePubKey = ""
 			if tc.expectedError != nil {
 				require.EqualError(t, err, tc.expectedError.Error())
@@ -112,12 +112,14 @@ func TestManager_LightningWaits(t *testing.T) {
 				"lncli --network=regtest getinfo":       `{"synced_to_chain":false,"block_height":119}`,
 				"lncli --network=regtest walletbalance": `{"confirmed_balance":"1"}`,
 			},
-			wait: func(ctx context.Context, m *Manager) error { return m.waitLNDFunded(ctx, "", "ns", 119) },
+			wait: func(ctx context.Context, m *Manager) error { return m.waitLNDFunded(ctx, "", "ns", "lnd", 119) },
 		},
 		{
 			name:    "lnd channel is with another peer - should keep waiting",
 			replies: map[string]string{"lncli --network=regtest listchannels": `{"channels":[{"active":true,"remote_pubkey":"other"}]}`},
-			wait:    func(ctx context.Context, m *Manager) error { return m.waitLNDChannelActive(ctx, "", "ns", "03alice") },
+			wait: func(ctx context.Context, m *Manager) error {
+				return m.waitLNDChannelActive(ctx, "", "ns", "lnd", "03alice")
+			},
 		},
 		{
 			name:    "cln channel is with another peer - should keep waiting",
@@ -228,7 +230,7 @@ func TestManager_LNDFailure(t *testing.T) {
 	for _, tc := range tt {
 		t.Run(tc.name, func(t *testing.T) {
 			runner := &execRunnerStub{failOn: tc.failOn, replies: map[string]string{bitcoind: "119", "lightning-cli --network=regtest getinfo": `{"id":"03cln"}`}}
-			err := NewManager(runner, Options{}).deployFailure(context.Background(), &deployment{kc: "/tmp/kc.yaml", ns: "a21-demo"}, "lnd", tc.cause)
+			err := NewManager(runner, Options{}).deployFailure(context.Background(), &deployment{kc: "/tmp/kc.yaml", ns: "a21-demo", adding: Part{Name: "lnd", Role: RoleWalletNode}}, "lnd", tc.cause)
 			require.EqualError(t, err, tc.expectedError.Error())
 			var output *DeployError
 			require.ErrorAs(t, err, &output)
@@ -239,7 +241,7 @@ func TestManager_LNDFailure(t *testing.T) {
 
 func TestManager_LNDFailure_ClusterDown(t *testing.T) {
 	cause := &DeployError{Component: "cln<->lnd", Err: errors.New("open channel lnd->cln-alice: refused")}
-	err := NewManager(&probeRunnerStub{failOn: "namespace"}, Options{}).deployFailure(context.Background(), &deployment{kc: "/tmp/kc.yaml", ns: "a21-demo"}, "lnd", cause)
+	err := NewManager(&probeRunnerStub{failOn: "namespace"}, Options{}).deployFailure(context.Background(), &deployment{kc: "/tmp/kc.yaml", ns: "a21-demo", adding: Part{Name: "lnd", Role: RoleWalletNode}}, "lnd", cause)
 	require.EqualError(t, err, "the lab itself failed: the cluster does not answer: open channel lnd->cln-alice: refused")
 	var output *DeployError
 	assert.False(t, errors.As(err, &output))

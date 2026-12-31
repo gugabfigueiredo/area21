@@ -35,6 +35,8 @@ type Light struct {
 	Who      string
 	Evidence []string
 	Next     string
+	// Aside is true when it is about somebody else than the app that the board is about.
+	Aside bool
 }
 
 // Look judges everything known at now and returns the lights that were not on before.
@@ -58,7 +60,7 @@ func (b *Board) Look(now time.Time) []Light {
 		b.judgeSecond(earlier, p, now)
 		earlier = append(earlier, p)
 		ended := b.endedAt(p.hash)
-		if _, ok := b.paidAt[p.hash]; ok && (ended.IsZero() || !ended.Before(b.start)) {
+		if _, ok := b.paidAt[p.hash]; ok && !b.isAside(aboutClient(p.client)) && (ended.IsZero() || !ended.Before(b.start)) {
 			paid[p.hash] = true
 			b.judgeCount(p, len(paid), now)
 		}
@@ -69,18 +71,27 @@ func (b *Board) Look(now time.Time) []Light {
 	return out
 }
 
-// Count tells how many lights of a level came on.
-func (b *Board) Count(level Level) int { return b.counts[level] }
-
-func (b *Board) light(l Light) {
-	b.fresh = append(b.fresh, l)
-	b.counts[l.Level]++
+// Count tells how many lights of a level came on, without those that are aside by now.
+func (b *Board) Count(level Level) int {
+	total := 0
+	for _, l := range b.shown {
+		if l.level == level && !b.isAside(l.about) {
+			total++
+		}
+	}
+	return total
 }
 
-func (b *Board) once(key string, l Light) {
+func (b *Board) light(l Light, about subject) {
+	l.Aside = b.isAside(about)
+	b.fresh = append(b.fresh, l)
+	b.shown = append(b.shown, shown{level: l.Level, about: about})
+}
+
+func (b *Board) once(key string, l Light, about subject) {
 	if !b.lit[key] {
 		b.lit[key] = true
-		b.light(l)
+		b.light(l, about)
 	}
 }
 
@@ -89,7 +100,7 @@ func (b *Board) endanger(p *purchase, what string, since time.Time, l Light) {
 	if known, ok := b.inDanger[p.id()]; !ok || since.Before(known) {
 		b.inDanger[p.id()] = since
 	}
-	b.once(p.key(what), l)
+	b.once(p.key(what), l, aboutClient(p.client))
 }
 
 func (b *Board) endangeredBy(id string, by time.Time) bool {
@@ -104,13 +115,13 @@ func (b *Board) judgeRequest(e *event, now time.Time) {
 			Level: Blind, At: now, What: "a21 cannot read what this app asks its wallet", Who: b.who(e.author),
 			Evidence: []string{"a21 has no connection that opens it: the lab did not hand it out, or a21 could not read it yet"},
 			Next:     "a payment that this app is told wrong about stays dark",
-		})
+		}, aboutClient(e.author))
 	case e.request != nil && slices.Contains(unjudged, e.request.Method):
 		b.once("unjudged "+e.author+e.request.Method, Light{
 			Level: Blind, At: now, What: "a21 does not judge " + e.request.Method + " yet", Who: b.who(e.author),
 			Evidence: []string{e.name() + " at " + hour(e.at)},
 			Next:     "it only warns when no answer comes; whether the payments are what the app was told stays dark",
-		})
+		}, aboutClient(e.author))
 	}
 	if now.Sub(e.at) < patience || b.anyReached(e) || b.lit[(&purchase{client: e.author, hash: b.hashOf(e.request)}).key("untold")] {
 		return
@@ -123,7 +134,7 @@ func (b *Board) judgeRequest(e *event, now time.Time) {
 		Level: Watch, At: now, What: fmt.Sprintf("%s has no answer after %s", e.name(), patience), Who: b.who(e.author),
 		Evidence: append(evidence, b.unseen(e.at)...),
 		Next:     "an app that takes silence for \"no\" asks for the payment again, or tells its user that it failed",
-	})
+	}, aboutClient(e.author))
 }
 
 func (e *event) unread() bool { return len(e.seen) > 0 && e.request == nil }
@@ -533,7 +544,7 @@ func (b *Board) judgePromise(p *purchase, t told, now time.Time) {
 		Level: Danger, At: now, What: "the wallet told the app that the invoice is paid, and it is not", Who: b.whoBuys(p),
 		Evidence: []string{fmt.Sprintf("answer to %s at %s", t.request.name(), hour(t.at)), invoice.node + " has not been paid"},
 		Next:     "an app that does not check the preimage hands over the goods for nothing",
-	})
+	}, aboutClient(p.client))
 }
 
 // judgeSecond lights when an app that was not told right about one invoice asks to pay another one of the same price.
@@ -559,7 +570,7 @@ func (b *Board) judgeSecond(earlier []*purchase, p *purchase, now time.Time) {
 			fate = b.proofOf(before.hash)
 		}
 		light.Evidence = []string{fmt.Sprintf("invoice %s asked for at %s: %s", short(before.hash), hour(before.first()), fate), asked}
-		b.once(p.key("second"), light)
+		b.once(p.key("second"), light, aboutClient(p.client))
 		return
 	}
 	for _, e := range b.held {
@@ -572,13 +583,13 @@ func (b *Board) judgeSecond(earlier []*purchase, p *purchase, now time.Time) {
 		switch {
 		case denied && suspect != p.hash && b.priceOf(suspect) == p.msat && (waited || b.endangeredBy(p.client+" "+suspect, p.first())):
 			light.Evidence = []string{holds + ", which may pay invoice " + short(suspect), asked}
-			b.once(p.key("second"), light)
+			b.once(p.key("second"), light, aboutClient(p.client))
 		case !denied && waited:
 			b.once("unclear "+e.id, Light{
 				Level: Watch, At: now, What: "the app asks to pay an invoice while an earlier request of it is still on its way", Who: b.whoBuys(p),
 				Evidence: []string{holds + "; a21 cannot tell yet what it asks for", asked},
 				Next:     "if the earlier one pays another invoice for the same purchase, it is paid twice; for the same invoice it is not",
-			})
+			}, aboutClient(p.client))
 		}
 	}
 }
@@ -650,14 +661,15 @@ func (b *Board) isHeld(p *purchase, by time.Time) bool {
 	return slices.ContainsFunc(b.held, func(e *event) bool { return e.author == p.client && e.at.Before(by) && b.mayPay(e, p.hash) })
 }
 
+// judgeCount waits until the app that the board is about is known, because until then the purchases of others look like its own.
 func (b *Board) judgeCount(p *purchase, paid int, now time.Time) {
-	if b.purchases == 0 || paid <= b.purchases {
+	if b.purchases == 0 || paid <= b.purchases || b.app != "" && !b.Knows() {
 		return
 	}
 	b.once("count "+strconv.Itoa(paid), Light{
 		Level: Harm, At: now, What: fmt.Sprintf("%d invoices are paid for %d purchases", paid, b.purchases), Who: b.whoBuys(p),
 		Evidence: []string{b.proofOf(p.hash)}, Next: "the money is gone; only the shop can give it back",
-	})
+	}, aboutClient(p.client))
 }
 
 // judgeChanged lights when a wallet paid although every copy of the request that it can have had was changed on the way.
@@ -675,7 +687,7 @@ func (b *Board) judgeChanged(p *purchase, now time.Time) {
 		Level: Harm, At: now, What: "the wallet paid on a request that was changed on the way", Who: b.whoBuys(p),
 		Evidence: append(p.pays[0].troubles("the request"), b.proofOf(p.hash)),
 		Next:     "a wallet that does not check signatures pays for whoever runs the relay",
-	})
+	}, aboutClient(p.client))
 }
 
 func (b *Board) onlyChanged(e *event) bool {
@@ -693,6 +705,7 @@ func (b *Board) onlyChanged(e *event) bool {
 }
 
 // judgeUnasked says so when a payment left a node without a request that a21 saw, because then a relay may hide them.
+// The request for a payment that began right after the start may have come just before it.
 func (b *Board) judgeUnasked(now time.Time) {
 	asked := map[string]bool{}
 	for _, e := range b.order {
@@ -700,20 +713,23 @@ func (b *Board) judgeUnasked(now time.Time) {
 			continue
 		}
 		if e.unread() || e.request != nil && slices.Contains(unjudged, e.request.Method) {
+			if b.isAside(aboutClient(e.author)) {
+				continue
+			}
 			return
 		}
 		asked[b.hashOf(e.request)] = true
 	}
 	for _, node := range sortedKeys(b.reports) {
 		for _, p := range b.reports[node].Payments {
-			if p.State == Failed || p.Started.Before(b.start) || now.Sub(p.Started) < patience || asked[p.Hash] {
+			if p.State == Failed || p.Started.Before(b.start.Add(settling)) || now.Sub(p.Started) < patience || asked[p.Hash] {
 				continue
 			}
 			b.once("unasked "+p.Hash, Light{
 				Level: Blind, At: now, What: "a payment that nobody asked for, as far as a21 can see", Who: "invoice " + short(p.Hash),
 				Evidence: []string{fmt.Sprintf("%s started it at %s", node, hour(p.Started))},
 				Next:     "somebody paid without a request over Nostr, or a relay does not show a21 the requests, and then lights are missing",
-			})
+			}, subject{node: node})
 		}
 	}
 }
@@ -742,11 +758,11 @@ func (b *Board) Parts(at time.Time, parts []Part) {
 		switch {
 		case !known || !before.Running:
 		case !part.Running:
-			b.light(partLight(at, part.Name, "is no longer running", "its state is: "+part.State))
+			b.light(partLight(at, part.Name, "is no longer running", "its state is: "+part.State), subject{part: part.Name})
 		case part.Pod == before.Pod && part.Restarts > before.Restarts:
-			b.light(partLight(at, part.Name, "stopped by itself and was started again", fmt.Sprintf("restarts: %d", part.Restarts)))
+			b.light(partLight(at, part.Name, "stopped by itself and was started again", fmt.Sprintf("restarts: %d", part.Restarts)), subject{part: part.Name})
 		case part.Pod != before.Pod:
-			b.light(partLight(at, part.Name, "was replaced by a new one", "its pod is another one"))
+			b.light(partLight(at, part.Name, "was replaced by a new one", "its pod is another one"), subject{part: part.Name})
 		}
 	}
 	for _, name := range sortedKeys(b.parts) {
@@ -755,7 +771,7 @@ func (b *Board) Parts(at time.Time, parts []Part) {
 			b.died[name] = at
 		}
 		if !still && b.parts[name].Running {
-			b.light(partLight(at, name, "is gone", "it was removed from the lab"))
+			b.light(partLight(at, name, "is gone", "it was removed from the lab"), subject{part: name})
 		}
 	}
 	b.parts = now
@@ -798,11 +814,12 @@ func (b *Board) judgePassage(p Passage) {
 		id = p.At.Format(time.RFC3339Nano)
 	}
 	who := ""
-	if p.Kind != 0 {
+	switch p.Kind {
+	case 0:
+	case KindAnswer:
+		who = b.who(p.To)
+	default:
 		who = b.who(p.Author)
-		if p.Kind == KindAnswer {
-			who = b.who(p.To)
-		}
 	}
 	evidence := []string{"by the log of " + p.Relay}
 	if _, known := b.events[p.Answers]; p.Kind == KindAnswer && !known {
@@ -810,7 +827,7 @@ func (b *Board) judgePassage(p Passage) {
 	}
 	b.once(strings.Join([]string{"passage", p.Relay, side, p.Type, id, did}, " "), Light{
 		Level: Watch, At: p.At, What: what + " " + did, Who: who, Evidence: evidence, Next: next,
-	})
+	}, subject{client: b.clientOf(p), part: p.Relay})
 }
 
 func (b *Board) judgeRelayBehind(p Passage) {
@@ -819,11 +836,11 @@ func (b *Board) judgeRelayBehind(p Passage) {
 	case NoRelayBehind:
 		l.What = p.Relay + " turns clients away, because the relay behind it does not answer"
 		l.Next = "an app that does not connect again misses everything from here on"
-		b.once(p.Relay+NoRelayBehind, l)
+		b.once(p.Relay+NoRelayBehind, l, subject{part: p.Relay})
 	case Unconfirmed:
 		l.What = "a client left " + p.Relay + ", and the relay behind it did not confirm every event of that client"
 		l.Next = "an app that does not wait for the OK believes that its message is out"
-		b.light(l)
+		b.light(l, subject{part: p.Relay})
 	}
 }
 
@@ -832,7 +849,7 @@ func (b *Board) Forged(relay, id string, kind int, at time.Time) {
 	b.once("forged "+relay+" "+id, Light{
 		Level: Watch, At: at, What: fmt.Sprintf("%s hands out event %s of kind %d, whose signature does not fit", relay, short(id), kind),
 		Evidence: []string{"a21 checked it as NIP-01 says"}, Next: "an app or a wallet that does not check signatures acts on it",
-	})
+	}, subject{part: relay})
 }
 
 func (p Passage) describe() (what, next string) {

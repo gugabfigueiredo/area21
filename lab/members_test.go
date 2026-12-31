@@ -68,7 +68,7 @@ func TestManager_Add_Refusals(t *testing.T) {
 		{name: "name of half a pair - should refuse", part: "khatru", as: "cln-bob", expectedError: `invalid parts: name "cln-bob" is taken by area21`},
 		{name: "name that is no address - should refuse", part: "khatru", as: "My_Relay", expectedError: `invalid parts: name "My_Relay" must start with a letter and have only lowercase letters, digits and dashes, at most 40 in all`},
 		{name: "name that starts with a digit - should refuse", part: "khatru", as: "2nd", expectedError: `invalid parts: name "2nd" must start with a letter and have only lowercase letters, digits and dashes, at most 40 in all`},
-		{name: "name for a part that is no relay - should refuse", part: "lnd", as: "lnd-2", expectedError: "invalid parts: only a relay can have a name of its own, lnd keeps its name"},
+		{name: "name for a part of which there is one - should refuse", part: "cln", as: "cln-2", expectedError: "invalid parts: only a wallet's node, a relay, a wallet or an app can have a name of its own, cln keeps its name"},
 		{name: "wallet among several relays - should ask which", running: []string{bitcoind, lnd, strfry, nostrRS}, part: "alby-hub", expectedError: "invalid relay option: a21-demo has several relays; say which ones alby-hub uses with --relay (one or more of nostr-rs-relay,strfry)"},
 		{name: "wallet on a relay that is not there - should list what is", running: []string{bitcoind, lnd, strfry}, part: "alby-hub", relays: []string{"strfry", "khatru"}, expectedError: `invalid relay option: a21-demo has no relay called "khatru" (it has: strfry)`},
 		{name: "wallet on a part that is no relay - should refuse", running: []string{bitcoind, lnd, strfry}, part: "alby-hub", relays: []string{"lnd"}, expectedError: `invalid relay option: a21-demo has no relay called "lnd" (it has: strfry)`},
@@ -148,7 +148,7 @@ func TestManager_Add(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, versions.Component{Repository: "bitcoin/bitcoin", Tag: "29.0"}, output.Manifest.Components["bitcoind"])
 		assert.Equal(t, "default", manifest.Components["bitcoind"].Tag)
-		assert.Contains(t, runner.installArgs, "--set-string bitcoind.image=bitcoin/bitcoin:29.0 --set bitcoind.peers={bitcoind,lnd,cln-")
+		assert.Contains(t, runner.installArgs, "--set-string bitcoind.image=bitcoin/bitcoin:29.0 --set-string bitcoind.peers={bitcoind,lnd,cln-")
 		assert.True(t, runner.called("lncli --network=regtest openchannel --node_key="+output.Credentials.CLNAlicePubKey+" --local_amt=1000000 --push_amt=500000"))
 	})
 
@@ -164,7 +164,7 @@ func TestManager_Add(t *testing.T) {
 		_, err := add(runner, "lnd", false)
 		require.NoError(t, err)
 		assert.Contains(t, strings.Join(runner.calls, "\n"), "lncli --network=regtest openchannel")
-		assert.Contains(t, runner.installArgs, "--set-string bitcoind.image=bitcoin/bitcoin:29.0 --set bitcoind.peers={bitcoind,cln-alice,cln-bob}")
+		assert.Contains(t, runner.installArgs, "--set-string bitcoind.image=bitcoin/bitcoin:29.0 --set-string bitcoind.peers={bitcoind,cln-alice,cln-bob}")
 		assert.Contains(t, strings.Join(runner.kubectl, "\n"), "get persistentvolumeclaims --ignore-not-found=true -o name lnd-data lnd-bitcoin")
 	})
 
@@ -333,10 +333,10 @@ func TestManager_Remove(t *testing.T) {
 func TestManager_WalletGetsItsRelays(t *testing.T) {
 	useTempCache(t)
 	var output []string
-	walletDeployers["other"] = func(_ context.Context, _ *Manager, t walletTarget) ([]string, error) {
+	walletDeployers["other"] = walletDeployer{deploy: func(_ context.Context, _ *Manager, t walletTarget) ([]string, error) {
 		output = t.relays
 		return []string{"payer", "reader", "app"}, nil
-	}
+	}}
 	t.Cleanup(func() { delete(walletDeployers, "other") })
 	manifest := versions.Manifest{Components: map[string]versions.Component{"coredns": {Repository: "coredns/coredns", Tag: "1"}}}
 	for _, name := range PartNames() {
@@ -367,8 +367,9 @@ func TestManager_WalletGetsItsRelays(t *testing.T) {
 		require.NoError(t, add(running(khatru), "strfry", " khatru"))
 		assert.Equal(t, []string{"ws://strfry.example.com:7777", "ws://khatru.example.com:7777"}, output)
 	})
-	t.Run("another wallet is there - should refuse", func(t *testing.T) {
-		require.EqualError(t, add(running(deploymentJSON("a21-demo", "alby-hub", "", "x:1"))), "invalid parts: alby-hub already fills the wallet role in a21-demo; remove it first")
+	t.Run("another wallet is there - should join it", func(t *testing.T) {
+		require.NoError(t, add(running(deploymentJSON("a21-demo", "alby-hub", "", "x:1"))))
+		assert.Equal(t, []string{"ws://strfry.example.com:7777"}, output)
 	})
 	t.Run("lab made with a relay and a wallet - should use that relay", func(t *testing.T) {
 		output = nil

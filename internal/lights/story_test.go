@@ -1435,7 +1435,8 @@ func TestBoard_Acted(t *testing.T) {
 	for _, p := range []Passage{did(2, Dropped, ""), did(2, Dropped, ""), did(3, Passed, ""), did(4, Delayed, "the connection ended first"), did(0, Passed, "")} {
 		b.Pass(p)
 	}
-	assert.Equal(t, map[string][]int{front: {2}}, b.Acted())
+	acted, missed := b.Acted()
+	assert.Equal(t, []map[string][]int{{front: {2}}, nil}, []map[string][]int{acted, missed})
 }
 
 func TestBoard_Open(t *testing.T) {

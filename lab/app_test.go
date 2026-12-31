@@ -33,7 +33,7 @@ func TestManager_Add_App(t *testing.T) {
 	kc := filepath.Join(t.TempDir(), "kc.yaml")
 	require.NoError(t, os.WriteFile(kc, []byte("current-context: k3d-area21\n"), 0o600))
 	manifest := versions.Manifest{Components: map[string]versions.Component{"coredns": {Repository: "coredns/coredns", Tag: "1"}}}
-	wallet := walletJSON(RelayURL("strfry"))
+	wallet, second := walletJSON(RelayURL("strfry")), manyJSON("hub-2", "alby-hub", "lnd")
 	add := func(present string, opts AddOptions, change func(*appRunner)) (Env, *appRunner, error) {
 		runner := &appRunner{
 			hostileAddRunner: hostileAddRunner{labRunner: labRunner{execRunnerStub: execRunnerStub{replies: lightningReplies}, deployments: present}, build: bridgeBuildRunner{image: appImageRepo}},
@@ -68,6 +68,17 @@ func TestManager_Add_App(t *testing.T) {
 		assert.Regexp(t, regexp.MustCompile(`^invoice 21000 a21-app-[0-9a-f]{8}-1 area21 shop$`), runner.invoices[0])
 		assert.Regexp(t, regexp.MustCompile(`^invoice 7000 a21-app-[0-9a-f]{8}-2 area21 shop$`), runner.invoices[1])
 		assert.NotContains(t, runner.installArgs, "walletconnect")
+		assert.Contains(t, strings.Fields(runner.installArgs), "wallet=alby-hub")
+	})
+
+	t.Run("second app on the second wallet - should get what is its own there", func(t *testing.T) {
+		output, runner, err := add(appLab(wallet, second), AddOptions{Steps: []byte("steps: [{pay: 21}]"), Name: "app-2", Wallet: "hub-2"}, nil)
+		require.NoError(t, err)
+		assert.Equal(t, "app-2", output.Parts.String())
+		assert.Equal(t, []string{"uninstall app-2", "install app-2"}, runner.helm)
+		for _, arg := range []string{"name=app-2", "wallet=hub-2", "secretName=app-2-secrets"} {
+			assert.Contains(t, strings.Fields(runner.installArgs), arg)
+		}
 	})
 
 	steps := AddOptions{Steps: []byte(paySteps)}
@@ -83,11 +94,14 @@ func TestManager_Add_App(t *testing.T) {
 		{name: "wrong step - should say which", present: appLab(wallet), opts: AddOptions{Steps: []byte("steps: [{pay: 21, no-answer: cry}]")}, expectedError: `invalid steps: step 1: no-answer "cry" is not known (valid: give-up, ask, same-invoice)`},
 		{name: "step of the hostile relay - should refuse it", present: appLab(wallet), opts: AddOptions{Steps: []byte("steps: [{do: drop}]")}, expectedError: "invalid steps: yaml: unmarshal errors:\n  line 1: field do not found in type app.Step"},
 		{name: "told which relay to use - should refuse", present: appLab(wallet), opts: AddOptions{Steps: []byte(paySteps), Relays: []string{"strfry"}}, expectedError: "invalid relay option: --relay is for wallets, app is not told which relays to use"},
-		{name: "own name - should refuse", present: appLab(wallet), opts: AddOptions{Steps: []byte(paySteps), Name: "shopper"}, expectedError: "invalid parts: only a relay can have a name of its own, app keeps its name"},
+		{name: "name of a connection that is not for apps - should refuse", present: appLab(wallet), opts: AddOptions{Steps: []byte(paySteps), Name: "payer"}, expectedError: `invalid parts: name "payer" is taken by area21`},
+		{name: "several wallets - should ask which one", present: appLab(wallet, second), opts: steps, expectedError: "invalid parts: a21-demo has several parts that app can use; name one with --wallet (one of alby-hub, hub-2)"},
+		{name: "wallet that is not there - should name those that are", present: appLab(wallet, second), opts: AddOptions{Steps: []byte(paySteps), Wallet: "hub-3"}, expectedError: `invalid parts: a21-demo has no wallet called "hub-3" (it has: alby-hub, hub-2)`},
+		{name: "node instead of a wallet - should say whom that is for", present: appLab(wallet), opts: AddOptions{Steps: []byte(paySteps), Node: "lnd"}, expectedError: "invalid parts: --node is for wallets and the zap service, not for app"},
 		{name: "no wallet - should ask for one", present: appLab(), opts: steps, expectedError: "invalid parts: app needs alby-hub, which a21-demo does not have; add it first"},
 		{name: "stopped wallet - should ask to start it", present: appLab(stoppedJSON(wallet)), opts: steps, expectedError: "part is stopped: cannot add app while alby-hub in a21-demo is stopped; start it first"},
-		{name: "app there already - should refuse", present: appLab(wallet, deploymentJSON("a21-demo", "app", "", "x:1")), opts: steps, expectedError: "invalid parts: app is already in a21-demo; if an interrupted command left it half set up, remove it first"},
-		{name: "wallet of an older a21 - should say how to get a connection", present: appLab(wallet), opts: steps, change: func(r *appRunner) { r.connection = "" }, expectedError: "invalid parts: alby-hub in a21-demo has no connection for an app, because an older a21 added it; remove it and add it again"},
+		{name: "app there already - should refuse", present: appLab(wallet, deploymentJSON("a21-demo", "app", "", "x:1")), opts: steps, expectedError: "invalid parts: app is already in a21-demo; choose another name with --name, or remove it first if an interrupted command left it half set up"},
+		{name: "wallet of an older a21 - should say how to get a connection", present: appLab(wallet), opts: steps, change: func(r *appRunner) { r.connection = "" }, expectedError: "ask alby-hub for a connection for app: invalid parts: alby-hub in a21-demo has no password that a21 knows; remove it and add it again"},
 		{name: "connections cannot be read - should say so", present: appLab(wallet), opts: steps, change: func(r *appRunner) { r.connectionErr = errors.New("forbidden") }, expectedError: "read the connections of alby-hub: forbidden"},
 		{name: "image does not build - should blame the lab", present: appLab(wallet), opts: steps, change: func(r *appRunner) { r.build.err = errors.New("refused") }, expectedError: "prepare app: the lab itself failed: app: build image: refused"},
 		{name: "shop gives no invoice - should not start the app", present: appLab(wallet), opts: steps, change: func(r *appRunner) { r.invoice = "{}" }, expectedHelm: []string{"uninstall app", "uninstall app"}, expectedError: "add app: cln-alice returned an incomplete invoice (app was removed again, the other parts of a21-demo were left alone)"},
@@ -142,7 +156,7 @@ type appRunner struct {
 
 func (r *appRunner) Run(ctx context.Context, name string, args ...string) ([]byte, error) {
 	call := strings.Join(args, " ")
-	if strings.Contains(call, "get secret alby-hub-connections --ignore-not-found=true -o jsonpath={.data.app}") {
+	if strings.Contains(call, "get secret alby-hub-connections --ignore-not-found=true -o jsonpath={.data.app}") || strings.Contains(call, "get secret hub-2-connections --ignore-not-found=true -o jsonpath={.data.app-2}") {
 		return []byte(base64.StdEncoding.EncodeToString([]byte(r.connection))), r.connectionErr
 	}
 	if _, bill, ok := strings.Cut(call, "deploy/cln-alice -- lightning-cli --network=regtest invoice "); ok {

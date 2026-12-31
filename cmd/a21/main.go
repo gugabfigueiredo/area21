@@ -528,11 +528,11 @@ func printParts(stdout io.Writer, env lab.Env) {
 		fmt.Fprintf(stdout, "cln_bob_pubkey=%s cln_bob_rune=%s\n", env.Credentials.CLNBobPubKey, env.Credentials.CLNBobRune)
 		fmt.Fprintf(stdout, "port_forward_cln=kubectl --kubeconfig %s -n %s port-forward deployment/cln-alice :7171\n", env.Kubeconfig, env.Namespace)
 	}
-	if env.Parts.Has(lab.RoleWalletNode) {
+	if node := env.Parts.Filling(lab.RoleWalletNode); node != "" {
 		fmt.Fprintf(stdout, "lnd_pubkey=%s\n", env.Credentials.LNDPubKey)
-		fmt.Fprintf(stdout, "lnd_macaroon_hex=kubectl --kubeconfig %s -n %s exec deploy/lnd -c lnd -- cat /root/.lnd/data/chain/bitcoin/regtest/admin.macaroon | od -An -v -tx1 | tr -d ' \\n'\n", env.Kubeconfig, env.Namespace)
-		fmt.Fprintf(stdout, "lnd_tls_cert=kubectl --kubeconfig %s -n %s exec deploy/lnd -c lnd -- cat /root/.lnd/tls.cert\n", env.Kubeconfig, env.Namespace)
-		fmt.Fprintf(stdout, "port_forward_lnd=kubectl --kubeconfig %s -n %s port-forward svc/lnd :10009 :8080\n", env.Kubeconfig, env.Namespace)
+		fmt.Fprintf(stdout, "lnd_macaroon_hex=kubectl --kubeconfig %s -n %s exec deploy/%s -c lnd -- cat /root/.lnd/data/chain/bitcoin/regtest/admin.macaroon | od -An -v -tx1 | tr -d ' \\n'\n", env.Kubeconfig, env.Namespace, node)
+		fmt.Fprintf(stdout, "lnd_tls_cert=kubectl --kubeconfig %s -n %s exec deploy/%s -c lnd -- cat /root/.lnd/tls.cert\n", env.Kubeconfig, env.Namespace, node)
+		fmt.Fprintf(stdout, "port_forward_lnd=kubectl --kubeconfig %s -n %s port-forward svc/%s :10009 :8080\n", env.Kubeconfig, env.Namespace, node)
 	}
 	if env.Endpoints.NostrRelayIngress != "" {
 		fmt.Fprintf(stdout, "relay=%s\n", lab.RelayURL(env.Parts.Filling(lab.RoleRelay)))
@@ -544,7 +544,7 @@ func printParts(stdout io.Writer, env lab.Env) {
 		fmt.Fprintf(stdout, "port_forward_zap=kubectl --kubeconfig %s -n %s port-forward svc/zap :8080\n", env.Kubeconfig, env.Namespace)
 	}
 	if env.Parts.Has(lab.RoleWallet) {
-		fmt.Fprintf(stdout, "wallet=%s wallet_budget_sat=%d\n", env.Wallet, lab.WalletBudgetSat)
+		fmt.Fprintf(stdout, "wallet=%s wallet_budget_sat=%d\n", env.Parts.Filling(lab.RoleWallet), lab.WalletBudgetSat)
 		fmt.Fprintf(stdout, "wallet_payer_uri=%s\nwallet_reader_uri=%s\nwallet_app_uri=%s\n", env.Credentials.WalletPayerURI, env.Credentials.WalletReaderURI, env.Credentials.WalletAppURI)
 	}
 }
@@ -581,8 +581,10 @@ func runAdd(ctx context.Context, args []string, stdout, stderr io.Writer, d deps
 	fs.SetOutput(stderr)
 	kubeconfig := fs.String("kubeconfig", "", "path to isolated kubeconfig")
 	kubeCtx := fs.String("context", "", "kubernetes context")
-	name := fs.String("name", "", "name and address of a relay in the lab (default: the part's own name)")
+	name := fs.String("name", "", "name and address of a wallet's node, relay, wallet or app in the lab (default: the part's own name)")
 	relays := fs.String("relay", "", "relays a wallet uses, by name, separated by commas (default: the only relay)")
+	node := fs.String("node", "", "Lightning node behind a wallet or the zap service, by name (default: the only one)")
+	wallet := fs.String("wallet", "", "wallet that an app uses, by name (default: the only one)")
 	requireAuth := fs.Bool("require-auth", false, "require NIP-42 login on khatru")
 	inFrontOf := fs.String("in-front-of", "", "relay that "+lab.HostileRelay+" hides, by name (default: the only relay)")
 	stepsFile := fs.String("steps", "", "file with what an actor does: "+lab.AppPart+" needs one, and without one "+lab.HostileRelay+" passes on everything")
@@ -621,7 +623,7 @@ func runAdd(ctx context.Context, args []string, stdout, stderr io.Writer, d deps
 		fmt.Fprintf(stderr, "a21: preparing %s; a first build can take a minute\n", name)
 	}
 	env, err := mgr.Add(ctx, labNamespace(rest[0]), lab.AddOptions{
-		Part: rest[1], Name: *name, Relays: splitList(*relays), InFrontOf: *inFrontOf, Steps: steps, RequireAuth: *requireAuth, KeepOnFailure: *keepOnFailure, Manifest: m, ChartsFS: area21.ChartsFS(),
+		Part: rest[1], Name: *name, Relays: splitList(*relays), Node: *node, Wallet: *wallet, InFrontOf: *inFrontOf, Steps: steps, RequireAuth: *requireAuth, KeepOnFailure: *keepOnFailure, Manifest: m, ChartsFS: area21.ChartsFS(),
 	})
 	if err != nil {
 		return err
@@ -629,7 +631,7 @@ func runAdd(ctx context.Context, args []string, stdout, stderr io.Writer, d deps
 	fmt.Fprintf(stdout, "namespace=%s run_id=%s added=%s\n", env.Namespace, env.RunID, env.Parts)
 	printParts(stdout, env)
 	if env.Parts.Has(lab.RoleApp) {
-		fmt.Fprintf(stdout, "app_log=kubectl --kubeconfig %s -n %s logs deploy/%s\n", env.Kubeconfig, env.Namespace, lab.AppPart)
+		fmt.Fprintf(stdout, "app_log=kubectl --kubeconfig %s -n %s logs deploy/%s\n", env.Kubeconfig, env.Namespace, env.Parts.Filling(lab.RoleApp))
 	}
 	warnNetworkRules(ctx, stderr, d.labRun, kc, *kubeCtx)
 	return holdLocal(ctx, mgr, &env, stderr, "removes it from the lab", "removed "+env.Parts.String()+" from "+env.Namespace)

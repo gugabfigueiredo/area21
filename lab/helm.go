@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -38,8 +37,9 @@ type deployment struct {
 	runID    string
 	charts   labCharts
 	opts     UpOptions
-	running  map[Role]bool
-	deployed map[Role]bool
+	adding   Part
+	uses     string
+	present  members
 	relays   []string
 	bitcoind podInstance
 	network  podInstance
@@ -66,20 +66,22 @@ func (m *Manager) deployParts(ctx context.Context, d *deployment) error {
 		}
 	}
 	d.network = m.runningInstance(ctx, d.kc, d.ns, labDNS)
-	d.deployed = maps.Clone(d.running)
-	if d.deployed == nil {
-		d.deployed = map[Role]bool{}
-	}
+	d.present = slices.Clone(d.present)
 	for _, part := range d.opts.Parts {
 		if component, err := m.deployPart(ctx, d, part); err != nil {
 			return m.deployFailure(ctx, d, component, err)
 		}
-		d.deployed[part.Role] = true
+		d.present = append(d.present, member{name: part.Name, component: part.component(), role: part.Role})
 	}
 	return nil
 }
 
 func (m *Manager) deployPart(ctx context.Context, d *deployment, part Part) (string, error) {
+	d.adding = part
+	if used, ok := usedRole(part); ok && d.uses == "" {
+		only, _ := d.present.filling(used)
+		d.uses = only.name
+	}
 	switch part.Role {
 	case RoleChain:
 		if err := m.installBitcoind(ctx, d.kc, d.ns, d.charts, d.opts.Manifest); err != nil {
@@ -96,19 +98,19 @@ func (m *Manager) deployPart(ctx context.Context, d *deployment, part Part) (str
 	case RoleShopNode:
 		return part.Name, m.deployCLN(ctx, d)
 	case RoleWalletNode:
-		if err := m.installLND(ctx, d.kc, d.ns, d.charts, d.opts.Manifest, d.bitcoinNodes()); err != nil {
-			return part.Name, err
+		if err := m.installLND(ctx, d.kc, d.ns, part.Name, d.charts, d.opts.Manifest, d.bitcoinNodes()); err != nil {
+			return part.component(), err
 		}
-		return part.Name, m.bootstrapLND(ctx, d.kc, d.ns, &d.creds)
+		return part.component(), m.bootstrapLND(ctx, d.kc, d.ns, part.Name, &d.creds)
 	case RoleRelay:
 		return part.Name, m.installRelay(ctx, d.kc, d.ns, d.runID, d.charts, part.Name, d.opts)
 	case RoleZap:
-		if err := m.createZapSecret(ctx, d.kc, d.ns, &d.creds); err != nil {
+		if err := m.createZapSecret(ctx, d.kc, d.ns, d.uses, &d.creds); err != nil {
 			return lndNode, err
 		}
-		return part.Name, m.installZap(ctx, d.kc, d.ns, d.charts, d.opts.Manifest)
+		return part.Name, m.installZap(ctx, d.kc, d.ns, d.uses, d.charts, d.opts.Manifest)
 	case RoleWallet:
-		t := walletTarget{kc: d.kc, ns: d.ns, charts: d.charts, manifest: d.opts.Manifest, relays: relayURLs(d.relays)}
+		t := walletTarget{kc: d.kc, ns: d.ns, name: part.Name, node: d.uses, charts: d.charts, manifest: d.opts.Manifest, relays: relayURLs(d.relays)}
 		return string(d.opts.Wallet), m.deployWallet(ctx, d.opts.Wallet, t, &d.creds)
 	case RoleApp:
 		return m.deployApp(ctx, d)
@@ -128,11 +130,10 @@ func (m *Manager) deployCLN(ctx context.Context, d *deployment) error {
 	d.creds.CLNBobRune = nodes.CLNBobRune
 	d.creds.CLNAlicePubKey = nodes.CLNAlicePubKey
 	d.creds.CLNBobPubKey = nodes.CLNBobPubKey
-	if !d.running[RoleWalletNode] {
-		return nil
-	}
-	if err := m.joinRunningLND(ctx, d.kc, d.ns, nodes.CLNAlicePubKey); err != nil {
-		return &DeployError{Component: lndChannelSeam, Err: err}
+	for _, node := range d.present.all(RoleWalletNode) {
+		if err := m.joinRunningLND(ctx, d.kc, d.ns, node.name, nodes.CLNAlicePubKey); err != nil {
+			return &DeployError{Component: lndChannelSeam, Err: err}
+		}
 	}
 	return nil
 }
@@ -161,8 +162,8 @@ func (m *Manager) deployFailure(ctx context.Context, d *deployment, component st
 			return &DeployError{Component: "bitcoind", Err: err}
 		}
 	}
-	if isWallet && !m.lndAnswers(ctx, kc, ns) {
-		return &DeployError{Component: lndNode, Err: fmt.Errorf("lnd stopped answering: %w", err)}
+	if isWallet && !m.lndAnswers(ctx, kc, ns, d.uses) {
+		return &DeployError{Component: lndNode, Err: fmt.Errorf("%s stopped answering: %w", d.uses, err)}
 	}
 	var channelErr *DeployError
 	if !errors.As(err, &channelErr) {
@@ -174,8 +175,10 @@ func (m *Manager) deployFailure(ctx context.Context, d *deployment, component st
 	}) {
 		return &DeployError{Component: "cln", Err: fmt.Errorf("cln-alice stopped answering: %w", err)}
 	}
-	if !m.lndAnswers(ctx, kc, ns) {
-		return &DeployError{Component: lndNode, Err: fmt.Errorf("lnd stopped answering: %w", err)}
+	for _, name := range d.lightningNodes() {
+		if !m.lndAnswers(ctx, kc, ns, name) {
+			return &DeployError{Component: lndNode, Err: fmt.Errorf("%s stopped answering: %w", name, err)}
+		}
 	}
 	return channelErr
 }
@@ -198,9 +201,9 @@ func (m *Manager) bitcoindFailed(ctx context.Context, kc, ns string, before podI
 	})
 }
 
-func (m *Manager) lndAnswers(ctx context.Context, kc, ns string) bool {
+func (m *Manager) lndAnswers(ctx context.Context, kc, ns, node string) bool {
 	return answers(ctx, func(ctx context.Context) error {
-		_, err := m.lndCLI(ctx, kc, ns, "getinfo")
+		_, err := m.lndCLI(ctx, kc, ns, node, "getinfo")
 		return err
 	})
 }
@@ -273,18 +276,27 @@ func ownBitcoind(manifest versions.Manifest, peers []string) ([]string, error) {
 	if !ok {
 		return nil, errors.New("bitcoind component missing from manifest")
 	}
-	return []string{"--set-string", "bitcoind.image=" + comp.Image(), "--set", "bitcoind.peers={" + strings.Join(peers, ",") + "}"}, nil
+	return []string{"--set-string", "bitcoind.image=" + comp.Image(), "--set-string", "bitcoind.peers={" + strings.Join(peers, ",") + "}"}, nil
 }
 
 func (d *deployment) bitcoinNodes() []string {
 	nodes := []string{"bitcoind"}
 	for _, role := range []Role{RoleShopNode, RoleWalletNode} {
-		if d.deployed[role] {
-			releases, _ := partReleases(role, "")
+		for _, node := range d.present.all(role) {
+			releases, _ := partReleases(role, node.name)
 			nodes = append(nodes, releases...)
 		}
 	}
 	return nodes
+}
+
+// lightningNodes names every LND there, and the one that is being added.
+func (d *deployment) lightningNodes() []string {
+	names := d.present.all(RoleWalletNode).names()
+	if d.adding.Role == RoleWalletNode {
+		names = append(names, d.adding.Name)
+	}
+	return names
 }
 
 func (m *Manager) installRelay(ctx context.Context, kc, ns, runID string, charts labCharts, name string, opts UpOptions) error {

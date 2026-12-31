@@ -1,9 +1,9 @@
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: app
+  name: {{ .Values.name | quote }}
   labels:
-    app.kubernetes.io/name: app
+    app.kubernetes.io/name: {{ .Values.name | quote }}
     app.kubernetes.io/managed-by: area21
 spec:
   replicas: 1
@@ -11,11 +11,13 @@ spec:
     type: Recreate
   selector:
     matchLabels:
-      app.kubernetes.io/name: app
+      app.kubernetes.io/name: {{ .Values.name | quote }}
   template:
     metadata:
       labels:
-        app.kubernetes.io/name: app
+        app.kubernetes.io/name: {{ .Values.name | quote }}
+        app.kubernetes.io/component: app
+        area21.dev/uses: {{ .Values.wallet | quote }}
         app.kubernetes.io/managed-by: area21
     spec:
       enableServiceLinks: false
@@ -48,4 +50,4 @@ spec:
             secretName: {{ .Values.secretName }}
         - name: data
           persistentVolumeClaim:
-            claimName: app-data
+            claimName: {{ .Values.name }}-data

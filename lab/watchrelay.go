@@ -27,13 +27,13 @@ const (
 )
 
 // again keeps one source open until ctx ends and says when it cannot be read.
-func (w *watcher) again(ctx context.Context, source string, visit func(ctx context.Context) error) {
+func (w *watcher) again(ctx context.Context, source, relay string, visit func(ctx context.Context) error) {
 	for ctx.Err() == nil {
 		err := visit(ctx)
 		if err == nil {
 			err = errors.New("the connection ended")
 		}
-		w.blind(ctx, source, err)
+		w.blind(ctx, source, relay, err)
 		select {
 		case <-ctx.Done():
 		case <-time.After(sourceAgain):
@@ -43,7 +43,7 @@ func (w *watcher) again(ctx context.Context, source string, visit func(ctx conte
 
 func (w *watcher) listen(ctx context.Context, relay string) {
 	source := "the messages on " + relay
-	w.again(ctx, source, func(ctx context.Context) error {
+	w.again(ctx, source, relay, func(ctx context.Context) error {
 		base, done, err := w.m.reach(ctx, w.kc, w.ns, relay, relayPort)
 		if err != nil {
 			return err
@@ -57,7 +57,7 @@ func (w *watcher) listen(ctx context.Context, relay string) {
 		defer conn.Close()
 		defer context.AfterFunc(ctx, func() { _ = conn.Close() })()
 		e := &ear{conn: conn, relay: relay, key: nostr.Generate(), silence: relaySilence, hear: w.hear, open: func() {
-			w.blind(ctx, source, nil)
+			w.blind(ctx, source, relay, nil)
 			w.settled(relay)
 		}}
 		return e.listen()
@@ -298,7 +298,7 @@ func decodeReply(plain string) *lights.Reply {
 func (w *watcher) readLog(ctx context.Context, relay string) {
 	source := "the log of " + relay
 	since, seen := w.start, map[string]bool{}
-	w.again(ctx, source, func(ctx context.Context) error {
+	w.again(ctx, source, relay, func(ctx context.Context) error {
 		w.mu.Lock()
 		up := w.up[relay]
 		w.mu.Unlock()
@@ -306,7 +306,7 @@ func (w *watcher) readLog(ctx context.Context, relay string) {
 			return errors.New(relay + " is not running")
 		}
 		return w.m.followLog(ctx, w.kc, w.ns, relay, since, func() {
-			w.blind(ctx, source, nil)
+			w.blind(ctx, source, relay, nil)
 			w.settled(relay)
 		}, func(raw string) {
 			if seen[raw] {

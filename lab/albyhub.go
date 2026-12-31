@@ -16,7 +16,6 @@ import (
 
 const (
 	albyHubNode       = string(WalletAlbyHub)
-	albyHubSecretName = "alby-hub-secrets"
 	albyHubPort       = 8080
 	albyHubStartup    = 60 * time.Second
 	albyHubSetupLimit = 2 * time.Minute
@@ -30,11 +29,11 @@ func deployAlbyHub(ctx context.Context, m *Manager, t walletTarget) ([]string, e
 	if err != nil {
 		return nil, fmt.Errorf("%w: generate wallet password: %w", ErrLabFault, err)
 	}
-	macaroon, err := m.bakeMacaroon(ctx, t.kc, t.ns, albyHubPermissions)
+	macaroon, err := m.bakeMacaroon(ctx, t.kc, t.ns, t.node, albyHubPermissions)
 	if err != nil {
 		return nil, &DeployError{Component: lndNode, Err: err}
 	}
-	if err := m.createSecret(ctx, t.kc, t.ns, albyHubSecretName, map[string][]byte{
+	if err := m.createSecret(ctx, t.kc, t.ns, t.name+secretsSuffix, map[string][]byte{
 		"tls.cert": []byte(t.lndCert), "lnd.macaroon": macaroon, "password": []byte(password),
 	}); err != nil {
 		return nil, err
@@ -42,13 +41,37 @@ func deployAlbyHub(ctx context.Context, m *Manager, t walletTarget) ([]string, e
 	if err := m.installAlbyHub(ctx, t); err != nil {
 		return nil, err
 	}
-	baseURL, closeForward, err := m.reach(ctx, t.kc, t.ns, albyHubNode, albyHubPort)
+	hub, closeForward, err := m.albyHub(ctx, t.kc, t.ns, t.name, password)
 	if err != nil {
-		return nil, fmt.Errorf("%w: reach alby-hub: %w", ErrLabFault, err)
+		return nil, err
 	}
 	defer closeForward()
-	hub := &albyHubClient{baseURL: baseURL, password: password, http: &http.Client{Timeout: 10 * time.Second}, limit: albyHubSetupLimit}
 	return hub.connect(ctx, t.grants)
+}
+
+func (m *Manager) albyHub(ctx context.Context, kc, ns, name, password string) (*albyHubClient, func(), error) {
+	baseURL, closeForward, err := m.reach(ctx, kc, ns, name, albyHubPort)
+	if err != nil {
+		return nil, nil, fmt.Errorf("%w: reach %s: %w", ErrLabFault, name, err)
+	}
+	return &albyHubClient{baseURL: baseURL, password: password, http: &http.Client{Timeout: 10 * time.Second}, limit: albyHubSetupLimit}, closeForward, nil
+}
+
+// grantAlbyHub makes one more connection at a wallet that runs, as its owner would for a new app.
+func grantAlbyHub(ctx context.Context, m *Manager, kc, ns, name string, grant walletGrant) (string, error) {
+	password, err := m.secretValue(ctx, kc, ns, name+secretsSuffix, "password")
+	if err != nil {
+		return "", fmt.Errorf("read the password of %s: %w", name, err)
+	}
+	if password == "" {
+		return "", fmt.Errorf("%w: %s in %s has no password that a21 knows; remove it and add it again", ErrInvalidParts, name, ns)
+	}
+	hub, closeForward, err := m.albyHub(ctx, kc, ns, name, password)
+	if err != nil {
+		return "", err
+	}
+	defer closeForward()
+	return hub.connectOne(ctx, grant)
 }
 
 func (m *Manager) installAlbyHub(ctx context.Context, t walletTarget) error {
@@ -56,14 +79,16 @@ func (m *Manager) installAlbyHub(ctx context.Context, t walletTarget) error {
 	if !ok {
 		return errors.New("install alby-hub: component missing from manifest")
 	}
-	args := m.partArgs(t.kc, t.ns, albyHubNode, t.charts, albyHubNode,
+	args := m.partArgs(t.kc, t.ns, t.name, t.charts, albyHubNode,
+		"--set-string", "name="+t.name,
+		"--set-string", "node="+t.node,
 		"--set-string", "image.repository="+comp.Repository,
 		"--set-string", "image.tag="+comp.Tag,
 		"--set-string", "image.digest="+comp.Digest,
-		"--set-string", "secretName="+albyHubSecretName,
+		"--set-string", "secretName="+t.name+secretsSuffix,
 		"--set-string", "relay="+strings.Join(t.relays, `\,`),
 	)
-	if err := m.installRelease(ctx, t.kc, t.ns, albyHubNode, args); err != nil {
+	if err := m.installRelease(ctx, t.kc, t.ns, t.name, args); err != nil {
 		return fmt.Errorf("helm install alby-hub: %w", err)
 	}
 	return nil
@@ -104,6 +129,20 @@ func (c *albyHubClient) connect(ctx context.Context, grants []walletGrant) ([]st
 		uris = append(uris, uri)
 	}
 	return uris, nil
+}
+
+// connectOne makes a connection at a hub that was set up before.
+func (c *albyHubClient) connectOne(ctx context.Context, grant walletGrant) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, c.limit)
+	defer cancel()
+	var opened struct {
+		Token string `json:"token"`
+	}
+	if err := c.call(ctx, http.MethodPost, "/api/unlock", map[string]any{"unlockPassword": c.password, "permission": "full"}, &opened); err != nil {
+		return "", err
+	}
+	c.token = opened.Token
+	return c.createApp(ctx, grant)
 }
 
 func (c *albyHubClient) waitRunning(ctx context.Context) error {
@@ -200,8 +239,8 @@ func (c *albyHubClient) send(ctx context.Context, method, path string, raw []byt
 	return resp.StatusCode, body, err
 }
 
-func (m *Manager) bakeMacaroon(ctx context.Context, kc, ns string, permissions []string) ([]byte, error) {
-	out, err := m.lndCLI(ctx, kc, ns, append([]string{"bakemacaroon"}, permissions...)...)
+func (m *Manager) bakeMacaroon(ctx context.Context, kc, ns, node string, permissions []string) ([]byte, error) {
+	out, err := m.lndCLI(ctx, kc, ns, node, append([]string{"bakemacaroon"}, permissions...)...)
 	if err != nil {
 		return nil, fmt.Errorf("lnd bakemacaroon: %w", err)
 	}

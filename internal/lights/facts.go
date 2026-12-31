@@ -90,9 +90,11 @@ func (p Passage) arrived() bool {
 	return p.Undone == "" && (p.Did == Passed || p.Did == Delayed || p.Did == Repeated)
 }
 
-// Client is an app that holds a connection which the lab handed out. Relays are the names of the relays in it.
+// Client is an app that holds a connection which the lab handed out. Relays are the names of the relays in it,
+// and App is the name of the part that has it, when one has.
 type Client struct {
 	Name   string
+	App    string
 	Wallet string
 	Relays []string
 }
@@ -168,11 +170,17 @@ type Board struct {
 	hashes   map[string]string
 	invoices map[string]known[Invoice]
 	payments map[string]known[Payment]
-	counts   map[Level]int
-	acted    map[string][]int
+	acts     []act
 	looked   time.Time
 
 	restarted []string
+
+	app    string
+	own    map[string]bool
+	others map[string]Client
+	used   map[string]bool
+	unused map[string]bool
+	shown  []shown
 }
 
 type known[T any] struct {
@@ -205,21 +213,18 @@ func NewBoard(start time.Time, purchases int) *Board {
 		start: start, purchases: purchases, behind: map[string]string{}, clients: map[string]Client{}, events: map[string]*event{},
 		reports: map[string]Report{}, paidAt: map[string]time.Time{}, parts: map[string]Part{}, blind: map[string]string{},
 		lit: map[string]bool{}, inDanger: map[string]time.Time{}, answers: map[string][]*event{}, died: map[string]time.Time{}, suspects: map[*event]string{}, hashes: map[string]string{},
-		invoices: map[string]known[Invoice]{}, payments: map[string]known[Payment]{}, counts: map[Level]int{}, acted: map[string][]int{},
+		invoices: map[string]known[Invoice]{}, payments: map[string]known[Payment]{}, own: map[string]bool{}, others: map[string]Client{}, used: map[string]bool{}, unused: map[string]bool{},
 	}
 }
 
 // Relay tells which relay a hostile one stands in front of.
 func (b *Board) Relay(hostile, behind string) { b.behind[hostile] = behind }
 
-// Connect tells whose key a client has.
-func (b *Board) Connect(key string, client Client) { b.clients[key] = client }
-
-// Requests counts the requests that were seen.
+// Requests counts the requests that were seen, without those that are surely of others than the app the board is about.
 func (b *Board) Requests() int {
 	total := 0
 	for _, e := range b.order {
-		if e.isRequest() {
+		if e.isRequest() && !b.isAside(aboutClient(e.author)) {
 			total++
 		}
 	}
@@ -230,18 +235,18 @@ func (b *Board) Requests() int {
 func (b *Board) Open() int {
 	open := map[string]bool{}
 	for _, e := range b.held {
-		if b.holder(e) != "" {
+		if b.holder(e) != "" && !b.isAside(aboutClient(e.client())) {
 			open[e.id] = true
 		}
 	}
 	seen := b.SeenUntil()
 	for _, e := range b.order {
-		if e.isRequest() && seen.Sub(b.lastMoved(e)) < patience && !b.answeredBy(e, seen.Add(-settling)) {
+		if e.isRequest() && !b.isAside(aboutClient(e.author)) && seen.Sub(b.lastMoved(e)) < patience && !b.answeredBy(e, seen.Add(-settling)) {
 			open[e.id] = true
 		}
 	}
 	for _, p := range b.purchasesAsked() {
-		if b.mayTurn(p) {
+		if b.mayTurn(p) && !b.isAside(aboutClient(p.client)) {
 			open[p.id()] = true
 		}
 	}
@@ -352,7 +357,7 @@ func (b *Board) Seen() map[string]bool {
 func (b *Board) Waiting() map[string]bool {
 	out := map[string]bool{}
 	for _, e := range b.order {
-		if e.kind != KindRequest || !b.mayReachWallet(e) || (e.request != nil && e.request.Method != payInvoice) {
+		if e.kind != KindRequest || b.isAside(aboutClient(e.author)) || !b.mayReachWallet(e) || (e.request != nil && e.request.Method != payInvoice) {
 			continue
 		}
 		if !slices.ContainsFunc(b.answersTo(e), func(answer *event) bool { return answer.reply != nil && answer.reply.Claim == NotPaid }) {
@@ -380,13 +385,10 @@ func (b *Board) Paid() map[string]bool {
 	return out
 }
 
-// Acted tells which steps of each hostile relay did more than pass a message on.
-func (b *Board) Acted() map[string][]int { return b.acted }
-
 // Pass takes in a line of the log of a hostile relay.
 func (b *Board) Pass(p Passage) {
-	if p.Step > 0 && p.Did != Passed && p.Undone == "" && !slices.Contains(b.acted[p.Relay], p.Step) {
-		b.acted[p.Relay] = append(b.acted[p.Relay], p.Step)
+	if a := (act{relay: p.Relay, step: p.Step, client: b.clientOf(p)}); p.Step > 0 && p.Did != Passed && p.Undone == "" && !slices.Contains(b.acts, a) {
+		b.acts = append(b.acts, a)
 	}
 	if (p.Kind == KindRequest || p.Kind == KindAnswer) && p.ID != "" {
 		e := b.event(p.ID, p.At)
@@ -425,7 +427,9 @@ func (b *Board) notePaid(hash string, at time.Time) {
 }
 
 // Blind tells that a source cannot be read and why, or with an empty reason that it can be read again.
-func (b *Board) Blind(source, reason string, at time.Time) {
+// The part is the one it is read from, or empty.
+func (b *Board) Blind(source, part, reason string, at time.Time) {
+	about := subject{part: part}
 	before := b.blind[source]
 	switch {
 	case reason == "" && before != "":
@@ -439,7 +443,7 @@ func (b *Board) Blind(source, reason string, at time.Time) {
 	}
 	b.blind[source] = reason
 	if reason != "" && before == "" {
-		b.light(Light{Level: Blind, At: at, What: "a21 cannot see " + source, Evidence: []string{reason}, Next: "what goes wrong there stays dark until a21 can see it again"})
+		b.light(Light{Level: Blind, At: at, What: "a21 cannot see " + source, Evidence: []string{reason}, Next: "what goes wrong there stays dark until a21 can see it again"}, about)
 	}
 }
 

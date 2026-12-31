@@ -265,7 +265,7 @@ func TestManager_NodeTimes(t *testing.T) {
 	invoices, err := m.clnInvoices(context.Background(), membersKC, "a21-demo", clnAliceNode)
 	require.NoError(t, err)
 	assert.Equal(t, lights.Report{Invoices: []lights.Invoice{{Bolt11: "lnbc1", Hash: "h1", Msat: 21000, Paid: true, PaidAt: time.Unix(1798600000, 0)}, {Bolt11: "lnbc2", Hash: "h2", Msat: 21000}}}, invoices)
-	payments, err := m.lndPayments(context.Background(), membersKC, "a21-demo")
+	payments, err := m.lndPayments(context.Background(), membersKC, "a21-demo", "lnd")
 	require.NoError(t, err)
 	assert.Equal(t, lights.Report{Payments: []lights.Payment{
 		{Bolt11: "lnbc1", Hash: "h1", Msat: 21000, State: lights.Succeeded, Started: time.Unix(1798600000, 1), Ended: time.Unix(1798600002, 0)},
@@ -387,6 +387,7 @@ func TestDecodeReply(t *testing.T) {
 func stamp() string { return time.Now().UTC().Format(time.RFC3339Nano) }
 
 type watchWorld struct {
+	about    string
 	manager  *Manager
 	runner   *watchRunner
 	relay    *watchRelay
@@ -455,7 +456,7 @@ func (w *watchWorld) start(t *testing.T) {
 	w.stop = cancel
 	t.Cleanup(cancel)
 	go func() {
-		summary, err := w.manager.Watch(ctx, "a21-demo", WatchOptions{Report: func(l Light) {
+		summary, err := w.manager.Watch(ctx, "a21-demo", WatchOptions{App: w.about, Report: func(l Light) {
 			w.mu.Lock()
 			defer w.mu.Unlock()
 			w.found = append(w.found, l)

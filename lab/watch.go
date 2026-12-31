@@ -32,25 +32,29 @@ var ErrWatchEnded = errors.New("the watch ends here")
 // Light is one warning about a lab.
 type Light = lights.Light
 
-// WatchOptions configures a watch. Purchases is how many payments are expected, 0 when unknown.
+// WatchOptions configures a watch. Purchases is how many payments are expected, 0 when unknown. App is the name of the app that
+// it is about: what is only about others is still reported, but aside, and does not count. Empty makes it about all of them.
 // Ready is called once every source answers, or after a while when some do not; without it, a notice says so.
 type WatchOptions struct {
 	Purchases int
+	App       string
 	Report    func(Light)
 	Ready     func()
 }
 
 // WatchSummary is what a watch saw. Open requests and payments had no known end when it ended, Acted has the steps of each
-// hostile relay that did something, Seen the ids of requests, Waiting the hashes of invoices that a wallet may still be
+// hostile relay that did something, Missed those that the app may not have met because others were there, Seen the ids of requests, Waiting the hashes of invoices that a wallet may still be
 // asked to pay, Paid of those known as paid at Until, and Restarted the parts that were started again.
 type WatchSummary struct {
 	Requests                    int
 	Watch, Danger, Harm, Blinds int
 	Open                        int
-	Acted                       map[string][]int
+	Acted, Missed               map[string][]int
 	Seen, Waiting, Paid         map[string]bool
 	Restarted                   []string
 	Until                       time.Time
+	// Known tells whether a21 has ever had the connection of the app that the watch is about, so that it can tell others from it.
+	Known bool
 }
 
 // sealedMessage waits for the connection that opens it, because an app may ask before a21 has read that.
@@ -92,6 +96,7 @@ func (m *Manager) Watch(ctx context.Context, namespace string, opts WatchOptions
 		m: m, kc: kc, ns: ns, start: now, opts: opts, board: lights.NewBoard(now, opts.Purchases), keys: map[string]nwc.Connection{},
 		sealed: map[string][]sealedMessage{}, running: map[string]context.CancelFunc{}, starting: map[string]bool{}, ready: make(chan struct{}),
 	}
+	w.board.Focus(opts.App)
 	return w.run(ctx)
 }
 
@@ -116,10 +121,11 @@ func (w *watcher) run(ctx context.Context) (WatchSummary, error) {
 	w.look()
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	acted, missed := w.board.Acted()
 	return WatchSummary{
-		Open: w.board.Open(), Acted: w.board.Acted(), Seen: w.board.Seen(), Waiting: w.board.Waiting(), Restarted: w.board.Restarted(), Paid: w.board.Paid(), Until: w.board.SeenUntil(),
+		Open: w.board.Open(), Acted: acted, Missed: missed, Seen: w.board.Seen(), Waiting: w.board.Waiting(), Restarted: w.board.Restarted(), Paid: w.board.Paid(), Until: w.board.SeenUntil(),
 		Requests: w.board.Requests(), Watch: w.board.Count(lights.Watch), Danger: w.board.Count(lights.Danger),
-		Harm: w.board.Count(lights.Harm), Blinds: w.board.Count(lights.Blind),
+		Harm: w.board.Count(lights.Harm), Blinds: w.board.Count(lights.Blind), Known: w.board.Knows(),
 	}, ended
 }
 
@@ -138,7 +144,7 @@ func (w *watcher) tell(change func(b *lights.Board)) {
 	change(w.board)
 }
 
-func (w *watcher) blind(ctx context.Context, source string, err error) {
+func (w *watcher) blind(ctx context.Context, source, part string, err error) {
 	if ctx.Err() != nil {
 		return
 	}
@@ -146,7 +152,7 @@ func (w *watcher) blind(ctx context.Context, source string, err error) {
 	if err != nil {
 		reason = firstLine(err.Error())
 	}
-	w.tell(func(b *lights.Board) { b.Blind(source, reason, w.m.opts.Now()) })
+	w.tell(func(b *lights.Board) { b.Blind(source, part, reason, w.m.opts.Now()) })
 }
 
 func (w *watcher) announce(ctx context.Context) {
@@ -211,24 +217,32 @@ func (w *watcher) readLab(ctx context.Context) error {
 	if err == nil {
 		pods, err = w.m.surfacePods(limited, w.kc, w.ns)
 	}
-	w.blind(ctx, "the state of the parts", err)
+	w.blind(ctx, "the state of the parts", "", err)
 	if err != nil {
 		return nil
 	}
-	parts := partsNow(deployments, pods)
-	w.tell(func(b *lights.Board) { b.Parts(w.m.opts.Now(), parts) })
+	parts, present := partsNow(deployments, pods), membersByLab(deployments)[w.ns]
+	w.tell(func(b *lights.Board) {
+		unused := present.notUsedBy(w.opts.App)
+		b.Unused(unused)
+		for _, wallet := range present.all(RoleWallet) {
+			if unused[wallet.name] {
+				b.Beside(wallet.name, relayNames(wallet.relays))
+			}
+		}
+		b.Parts(w.m.opts.Now(), parts)
+	})
 	up := map[string]bool{}
 	for _, part := range parts {
 		up[part.Name] = part.Running
 	}
-	present := membersByLab(deployments)[w.ns]
 	w.followRelays(ctx, present, up)
 
 	var asking sync.WaitGroup
-	if wallet, ok := present.filling(RoleWallet); ok {
-		asking.Go(func() { w.readConnections(ctx, limited, wallet.name) })
+	for _, wallet := range present.all(RoleWallet) {
+		asking.Go(func() { w.readConnections(ctx, limited, wallet.name, present) })
 	}
-	for name, ask := range w.nodes() {
+	for name, ask := range w.nodes(present) {
 		if running, there := up[name]; there {
 			asking.Go(func() { w.askNode(ctx, limited, name, running, ask) })
 		}
@@ -285,11 +299,11 @@ func (w *watcher) followRelays(ctx context.Context, present members, up map[stri
 	}
 }
 
-func (w *watcher) readConnections(ctx, limited context.Context, wallet string) {
+func (w *watcher) readConnections(ctx, limited context.Context, wallet string, present members) {
 	source := "the connections of " + wallet
 	out, err := w.m.runner.Run(limited, "kubectl", w.m.kubectlArgs(w.kc, "-n", w.ns, "get", "secret", wallet+connectionsSuffix, "--ignore-not-found=true", "-o", "json")...)
 	if err != nil {
-		w.blind(ctx, source, err)
+		w.blind(ctx, source, wallet, err)
 		return
 	}
 	var secret struct {
@@ -297,7 +311,7 @@ func (w *watcher) readConnections(ctx, limited context.Context, wallet string) {
 	}
 	if len(out) > 0 {
 		if err := json.Unmarshal(out, &secret); err != nil {
-			w.blind(ctx, source, errors.New("they are not readable"))
+			w.blind(ctx, source, wallet, errors.New("they are not readable"))
 			return
 		}
 	}
@@ -312,6 +326,10 @@ func (w *watcher) readConnections(ctx, limited context.Context, wallet string) {
 			invalid = fmt.Errorf("the connection %s is not valid", grant)
 			continue
 		}
+		app := ""
+		if m, ok := present.named(grant); ok && m.role == RoleApp && m.uses == wallet {
+			app = m.name
+		}
 		w.tell(func(b *lights.Board) {
 			key := connection.Client.Hex()
 			w.keys[key] = connection
@@ -321,11 +339,11 @@ func (w *watcher) readConnections(ctx, limited context.Context, wallet string) {
 			}
 			delete(w.sealed, key)
 			b.Connect(key, lights.Client{
-				Name: fmt.Sprintf("the app with the connection %q of %s", grant, wallet), Wallet: connection.Wallet.Hex(), Relays: relayNames(connection.Relays),
+				Name: fmt.Sprintf("the app with the connection %q of %s", grant, wallet), App: app, Wallet: connection.Wallet.Hex(), Relays: relayNames(connection.Relays),
 			})
 		})
 	}
-	w.blind(ctx, source, invalid)
+	w.blind(ctx, source, wallet, invalid)
 }
 
 func relayNames(addresses []string) []string {
@@ -340,25 +358,28 @@ func relayNames(addresses []string) []string {
 
 type askNode func(ctx context.Context) (lights.Report, error)
 
-func (w *watcher) nodes() map[string]askNode {
-	return map[string]askNode{
+func (w *watcher) nodes(present members) map[string]askNode {
+	out := map[string]askNode{
 		clnAliceNode: func(ctx context.Context) (lights.Report, error) {
 			return w.m.clnInvoices(ctx, w.kc, w.ns, clnAliceNode)
 		},
 		clnBobNode: func(ctx context.Context) (lights.Report, error) { return w.m.clnInvoices(ctx, w.kc, w.ns, clnBobNode) },
-		lndNode:    func(ctx context.Context) (lights.Report, error) { return w.m.lndPayments(ctx, w.kc, w.ns) },
 	}
+	for _, node := range present.all(RoleWalletNode) {
+		out[node.name] = func(ctx context.Context) (lights.Report, error) { return w.m.lndPayments(ctx, w.kc, w.ns, node.name) }
+	}
+	return out
 }
 
 func (w *watcher) askNode(ctx, limited context.Context, name string, running bool, ask askNode) {
 	source := "the payments at " + name
 	if !running {
-		w.blind(ctx, source, errors.New(name+" is not running"))
+		w.blind(ctx, source, name, errors.New(name+" is not running"))
 		return
 	}
 	asked := w.m.opts.Now()
 	report, err := ask(limited)
-	w.blind(ctx, source, err)
+	w.blind(ctx, source, name, err)
 	if err != nil {
 		return
 	}
@@ -394,7 +415,7 @@ func (m *Manager) clnInvoices(ctx context.Context, kc, ns, node string) (lights.
 	return report, nil
 }
 
-func (m *Manager) lndPayments(ctx context.Context, kc, ns string) (lights.Report, error) {
+func (m *Manager) lndPayments(ctx context.Context, kc, ns, node string) (lights.Report, error) {
 	var list struct {
 		Payments []struct {
 			Bolt11  string `json:"payment_request"`
@@ -408,7 +429,7 @@ func (m *Manager) lndPayments(ctx context.Context, kc, ns string) (lights.Report
 			} `json:"htlcs"`
 		} `json:"payments"`
 	}
-	if err := m.lndJSON(ctx, kc, ns, &list, "listpayments", "--include_incomplete", "--max_payments", mostPayments); err != nil {
+	if err := m.lndJSON(ctx, kc, ns, node, &list, "listpayments", "--include_incomplete", "--max_payments", mostPayments); err != nil {
 		return lights.Report{}, err
 	}
 	states := map[string]lights.PaymentState{"SUCCEEDED": lights.Succeeded, "FAILED": lights.Failed}

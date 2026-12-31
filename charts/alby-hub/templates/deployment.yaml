@@ -1,9 +1,9 @@
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: alby-hub
+  name: {{ .Values.name | quote }}
   labels:
-    app.kubernetes.io/name: alby-hub
+    app.kubernetes.io/name: {{ .Values.name | quote }}
     app.kubernetes.io/managed-by: area21
 spec:
   replicas: 1
@@ -11,11 +11,13 @@ spec:
     type: Recreate
   selector:
     matchLabels:
-      app.kubernetes.io/name: alby-hub
+      app.kubernetes.io/name: {{ .Values.name | quote }}
   template:
     metadata:
       labels:
-        app.kubernetes.io/name: alby-hub
+        app.kubernetes.io/name: {{ .Values.name | quote }}
+        app.kubernetes.io/component: alby-hub
+        area21.dev/uses: {{ .Values.node | quote }}
         app.kubernetes.io/managed-by: area21
     spec:
       enableServiceLinks: false
@@ -45,7 +47,7 @@ spec:
             - name: LN_BACKEND_TYPE
               value: LND
             - name: LND_ADDRESS
-              value: {{ .Values.lndAddress | quote }}
+              value: "{{ .Values.node }}.{{ .Values.dns.domain }}:{{ .Values.lndPort }}"
             - name: LND_CERT_FILE
               value: /lnd/tls.cert
             - name: LND_MACAROON_FILE
@@ -86,7 +88,7 @@ spec:
       volumes:
         - name: data
           persistentVolumeClaim:
-            claimName: alby-hub-data
+            claimName: {{ .Values.name }}-data
         - name: lnd
           secret:
             secretName: {{ .Values.secretName }}

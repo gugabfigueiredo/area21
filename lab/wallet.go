@@ -24,20 +24,27 @@ const (
 	AppBudgetSat = 10_000
 
 	connectionsSuffix = "-connections"
+	secretsSuffix     = "-secrets"
 )
 
 // ErrUnknownWalletVariant reports a wallet name area21 has no deployer for.
 var ErrUnknownWalletVariant = errors.New("unknown wallet variant")
 
 var walletDeployers = map[WalletVariant]walletDeployer{
-	WalletAlbyHub: deployAlbyHub,
+	WalletAlbyHub: {deploy: deployAlbyHub, grant: grantAlbyHub},
 }
 
-type walletDeployer func(ctx context.Context, m *Manager, t walletTarget) ([]string, error)
+// walletDeployer starts a wallet with its first connections, and makes one more at a wallet that runs.
+type walletDeployer struct {
+	deploy func(ctx context.Context, m *Manager, t walletTarget) ([]string, error)
+	grant  func(ctx context.Context, m *Manager, kc, ns, name string, grant walletGrant) (string, error)
+}
 
 type walletTarget struct {
 	kc       string
 	ns       string
+	name     string
+	node     string
 	charts   labCharts
 	manifest versions.Manifest
 	lndCert  string
@@ -54,7 +61,11 @@ type walletGrant struct {
 var walletGrants = []walletGrant{
 	{name: "payer", methods: []string{"get_info", "pay_invoice", "make_invoice", "lookup_invoice"}, budgetSat: WalletBudgetSat},
 	{name: "reader", methods: []string{"get_info"}},
-	{name: appGrant, methods: []string{"get_info", "pay_invoice", "make_invoice", "lookup_invoice"}, budgetSat: AppBudgetSat},
+	appConnection(AppPart),
+}
+
+func appConnection(app string) walletGrant {
+	return walletGrant{name: app, methods: []string{"get_info", "pay_invoice", "make_invoice", "lookup_invoice"}, budgetSat: AppBudgetSat}
 }
 
 // WalletVariants lists the supported wallet services in name order.
@@ -79,12 +90,12 @@ func ParseWalletVariant(raw string) (WalletVariant, error) {
 }
 
 func (m *Manager) deployWallet(ctx context.Context, variant WalletVariant, t walletTarget, creds *Credentials) error {
-	deploy, ok := walletDeployers[variant]
+	wallet, ok := walletDeployers[variant]
 	if !ok {
 		return fmt.Errorf("%w: %q", ErrUnknownWalletVariant, variant)
 	}
 	t.lndCert, t.grants = creds.LNDTLSCert, walletGrants
-	uris, err := deploy(ctx, m, t)
+	uris, err := wallet.deploy(ctx, m, t)
 	if err != nil {
 		return err
 	}
@@ -95,7 +106,7 @@ func (m *Manager) deployWallet(ctx context.Context, variant WalletVariant, t wal
 	for i, grant := range t.grants {
 		connections[grant.name] = []byte(uris[i])
 	}
-	if err := m.createSecret(ctx, t.kc, t.ns, string(variant)+connectionsSuffix, connections); err != nil {
+	if err := m.createSecret(ctx, t.kc, t.ns, t.name+connectionsSuffix, connections); err != nil {
 		return err
 	}
 	creds.WalletPayerURI, creds.WalletReaderURI, creds.WalletAppURI = uris[0], uris[1], uris[2]

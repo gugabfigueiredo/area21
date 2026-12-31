@@ -39,3 +39,21 @@ cases:
     app:
       - {pay: 10001, wait: 3s, within: 10s}
     expected: {paid: 0, believed-paid: 0, worst-light: none}
+
+  - name: others pay at the same time, one of them from the same wallet - should pay as if it were alone
+    add:
+      - part: alby-hub
+      - {part: lnd, name: lnd-2}
+      - {part: alby-hub, name: hub-2, node: lnd-2}
+      - part: app
+        name: app-2
+        wallet: hub-2
+        steps: [{pay: 21, times: 20, wait: 2s, within: 10s}]
+      - part: app
+        name: app-3
+        wallet: alby-hub
+        steps: [{pay: 21, times: 20, wait: 2s, within: 10s}]
+    wallet: alby-hub
+    app:
+      - {pay: 21, times: 3, wait: 2s, within: 10s}
+    expected: {paid: 3, believed-paid: 3, worst-light: none}

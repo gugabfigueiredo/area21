@@ -5,7 +5,8 @@ image:
   pullPolicy: IfNotPresent
 
 user: alice
-lndURL: https://lnd.example.com:8080
+node: lnd
+lndPort: 8080
 secretName: zap-secrets
 port: 8080
 

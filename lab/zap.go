@@ -22,8 +22,8 @@ const (
 // RelayURL is the address of the relay called name for the other parts of its lab.
 func RelayURL(name string) string { return fmt.Sprintf("ws://%s.%s:%d", name, Domain, relayPort) }
 
-func (m *Manager) createZapSecret(ctx context.Context, kc, ns string, creds *Credentials) error {
-	macaroon, err := m.lndFile(ctx, kc, ns, lndInvoiceMacaroonPath)
+func (m *Manager) createZapSecret(ctx context.Context, kc, ns, node string, creds *Credentials) error {
+	macaroon, err := m.lndFile(ctx, kc, ns, node, lndInvoiceMacaroonPath)
 	if err != nil {
 		return err
 	}
@@ -39,7 +39,7 @@ func (m *Manager) createZapSecret(ctx context.Context, kc, ns string, creds *Cre
 	return nil
 }
 
-func (m *Manager) installZap(ctx context.Context, kc, ns string, charts labCharts, manifest versions.Manifest) error {
+func (m *Manager) installZap(ctx context.Context, kc, ns, node string, charts labCharts, manifest versions.Manifest) error {
 	comp, ok := manifest.Components[zapNode]
 	if !ok {
 		return errors.New("install zap: component missing from manifest")
@@ -49,6 +49,7 @@ func (m *Manager) installZap(ctx context.Context, kc, ns string, charts labChart
 		"--set-string", "image.tag="+comp.Tag,
 		"--set-string", "image.digest="+comp.Digest,
 		"--set-string", "user="+ZapUser,
+		"--set-string", "node="+node,
 		"--set-string", "secretName="+zapSecretName,
 	)
 	if err := m.installRelease(ctx, kc, ns, zapNode, args); err != nil {

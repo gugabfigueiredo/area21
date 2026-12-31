@@ -20,6 +20,8 @@ import (
 const (
 	relayVariantLabel = "area21.dev/relay-variant"
 	nameLabel         = "app.kubernetes.io/name"
+	componentLabel    = "app.kubernetes.io/component"
+	usesLabel         = "area21.dev/uses"
 	walletRelaysEnv   = "RELAY"
 	clnAliceNode      = "cln-alice"
 	clnBobNode        = "cln-bob"
@@ -39,12 +41,15 @@ var (
 )
 
 // AddOptions configures one part to add to a running lab. Part is a name or reference as NewParts takes it.
-// Name gives a relay an address of its own. Relays names the relays a wallet uses; the only relay when empty.
+// Name gives a node, relay, wallet or app an address of its own. Relays names the relays a wallet uses; the only relay when empty.
+// Node is the Lightning node behind a wallet or zap service, and Wallet the wallet of an app; the only one when empty.
 // InFrontOf is the relay that HostileRelay hides, the only one when empty. Steps is a steps file in YAML for HostileRelay or AppPart.
 type AddOptions struct {
 	Part          string
 	Name          string
 	Relays        []string
+	Node          string
+	Wallet        string
 	InFrontOf     string
 	Steps         []byte
 	RequireAuth   bool
@@ -75,6 +80,7 @@ type member struct {
 	local       bool
 	requireAuth bool
 	relays      []string
+	uses        string
 	stopped     bool
 	keepsData   bool
 	scratchData bool
@@ -113,8 +119,10 @@ func (ms members) named(name string) (member, bool) {
 	return ms[i], true
 }
 
-func (ms members) relays() members {
-	return slices.DeleteFunc(slices.Clone(ms), func(m member) bool { return m.role != RoleRelay })
+func (ms members) relays() members { return ms.all(RoleRelay) }
+
+func (ms members) all(role Role) members {
+	return slices.DeleteFunc(slices.Clone(ms), func(m member) bool { return m.role != role })
 }
 
 func (ms members) filling(role Role) (member, bool) {
@@ -125,22 +133,41 @@ func (ms members) filling(role Role) (member, bool) {
 	return ms[i], true
 }
 
-func (ms members) needing(role Role) []string {
+// usersOf names the parts that use one member. A payer names the relays of a zap, so the zap service uses none by itself.
+func (ms members) usersOf(used member) []string {
+	if used.role == RoleRelay {
+		return ms.usingRelay(used.name)
+	}
 	var out []string
-	for _, spec := range knownSpecs() {
-		if m, ok := ms.filling(spec.Role); ok && m.name == spec.Name && slices.Contains(spec.Needs, role) {
+	for _, m := range ms {
+		role, one := usedRole(m.part())
+		if slices.Contains(m.part().Needs, used.role) && (!one || role != used.role || m.uses == used.name) {
 			out = append(out, m.name)
 		}
 	}
 	return out
 }
 
-// usersOf names the parts that use one member. A payer names the relays of a zap, so the zap service uses none by itself.
-func (ms members) usersOf(used member) []string {
-	if used.role != RoleRelay {
-		return ms.needing(used.role)
+// part is what a21 knows about parts like this one.
+func (m member) part() Part {
+	for _, spec := range knownSpecs() {
+		if spec.Name == m.component {
+			spec.Name, spec.Component = m.name, m.component
+			return spec
+		}
 	}
-	return ms.usingRelay(used.name)
+	return Part{Name: m.name, Component: m.component, Role: m.role}
+}
+
+// usedRole tells of which role a part uses exactly one part, by its name.
+func usedRole(p Part) (Role, bool) {
+	switch p.Role {
+	case RoleZap, RoleWallet:
+		return RoleWalletNode, true
+	case RoleApp:
+		return RoleWallet, true
+	}
+	return "", false
 }
 
 func (ms members) usingRelay(name string) []string {
@@ -149,6 +176,29 @@ func (ms members) usingRelay(name string) []string {
 		if slices.Contains(m.relays, RelayURL(name)) || slices.Contains(m.relays, shortRelayURL(name)) {
 			out = append(out, m.name)
 		}
+	}
+	return out
+}
+
+// notUsedBy tells for each part whether its trouble cannot be that of an app: other apps, and wallets, nodes and relays that it
+// does not use. It is empty when the app is not there, because then nothing is known.
+func (ms members) notUsedBy(app string) map[string]bool {
+	user, ok := ms.named(app)
+	if !ok || user.role != RoleApp {
+		return nil
+	}
+	used := []string{user.name}
+	for i := 0; i < len(used); i++ {
+		m, _ := ms.named(used[i])
+		for _, other := range ms {
+			if (other.name == m.uses || slices.Contains(ms.usingRelay(other.name), m.name)) && !slices.Contains(used, other.name) {
+				used = append(used, other.name)
+			}
+		}
+	}
+	out := map[string]bool{}
+	for _, m := range ms {
+		out[m.name] = slices.Contains(named, m.role) && !slices.Contains(used, m.name)
 	}
 	return out
 }
@@ -204,6 +254,10 @@ func (m *Manager) Add(ctx context.Context, namespace string, opts AddOptions) (E
 	if err != nil {
 		return Env{}, err
 	}
+	used, err := chooseUsed(ns, present, part, opts)
+	if err != nil {
+		return Env{}, err
+	}
 	if part.component() == HostileRelay {
 		if part.Outside, err = hostilePart(part.Name, relays[0], steps.hostile); err != nil {
 			return Env{}, err
@@ -221,20 +275,20 @@ func (m *Manager) Add(ctx context.Context, namespace string, opts AddOptions) (E
 	case RoleRelay:
 		up.Relay = RelayVariant(part.component())
 	case RoleWallet:
-		up.Wallet = WalletVariant(part.Name)
+		up.Wallet = WalletVariant(part.component())
 	}
 	if up, err = m.prepareOutsideParts(ctx, kc, up); err != nil {
 		return Env{}, err
 	}
 	if part.Role == RoleApp {
-		if up, err = m.prepareApp(ctx, kc, ns, up, steps.app); err != nil {
+		if up, err = m.prepareApp(ctx, kc, ns, part.Name, used, up, steps.app); err != nil {
 			return Env{}, err
 		}
 	}
 	if up.Parts.local() != nil {
 		up.link = &localLink{relay: part.Name, owner: up.Parts.local().owner}
 	}
-	d := &deployment{kc: kc, ns: ns, runID: strings.TrimPrefix(ns, NamespacePrefix), opts: up, relays: relays, charts: labCharts{dns: server}}
+	d := &deployment{kc: kc, ns: ns, runID: strings.TrimPrefix(ns, NamespacePrefix), opts: up, relays: relays, uses: used.name, present: present, charts: labCharts{dns: server}}
 	d.network = m.runningInstance(ctx, kc, ns, labDNS)
 	if component, err := m.readRunning(ctx, d, present, part); err != nil {
 		return Env{}, fmt.Errorf("add %s: %w", part.Name, d.blame(m.deployFailure(ctx, d, component, err)))
@@ -325,37 +379,42 @@ func (p Part) called(name string) (Part, error) {
 		return p, nil
 	}
 	switch {
-	case p.Role != RoleRelay:
-		return Part{}, fmt.Errorf("%w: only a relay can have a name of its own, %s keeps its name", ErrInvalidParts, p.Name)
+	case !slices.Contains(named, p.Role):
+		return Part{}, fmt.Errorf("%w: only a wallet's node, a relay, a wallet or an app can have a name of its own, %s keeps its name", ErrInvalidParts, p.Name)
 	case !addressPattern.MatchString(name):
 		return Part{}, fmt.Errorf("%w: name %q must start with a letter and have only lowercase letters, digits and dashes, at most 40 in all", ErrInvalidParts, name)
-	case isReservedPartName(name) && !slices.Contains(relayVariants, RelayVariant(name)):
+	case isReservedPartName(name) && (p.Role != RoleRelay || !slices.Contains(relayVariants, RelayVariant(name))), p.Role == RoleApp && isWalletGrant(name):
 		return Part{}, fmt.Errorf("%w: name %q is taken by area21", ErrInvalidParts, name)
 	}
 	p.Name, p.Component = name, p.Name
 	return p, nil
 }
 
+// isWalletGrant tells that every wallet has a connection of this name which is not for an app.
+func isWalletGrant(name string) bool {
+	return name != AppPart && slices.ContainsFunc(walletGrants, func(g walletGrant) bool { return g.name == name })
+}
+
 func checkAddition(ns string, present members, part Part, persistent bool) error {
 	if _, taken := present.named(part.Name); taken {
-		if part.Role == RoleRelay {
+		if slices.Contains(named, part.Role) {
 			return fmt.Errorf("%w: %s is already in %s; choose another name with --name, or remove it first if an interrupted command left it half set up", ErrInvalidParts, part.Name, ns)
 		}
 		return fmt.Errorf("%w: %s is already in %s; if an interrupted command left it half set up, remove it first", ErrInvalidParts, part.Name, ns)
 	}
-	if other, taken := present.filling(part.Role); taken && part.Role != RoleRelay {
+	if other, taken := present.filling(part.Role); taken && !slices.Contains(named, part.Role) {
 		return fmt.Errorf("%w: %s already fills the %s role in %s; remove it first", ErrInvalidParts, other.name, part.Role, ns)
 	}
 	if missing := missingRoles(present, part.Needs); len(missing) > 0 {
 		return fmt.Errorf("%w: %s needs %s, which %s does not have; add it first", ErrInvalidParts, part.Name, strings.Join(missing, " and "), ns)
 	}
-	if err := checkRunning(ns, present, "add "+part.Name, slices.Concat(part.Needs, channelPeers(part.Role))); err != nil {
+	if err := checkRunning(ns, present, "add "+part.Name, slices.Concat(sharedNeeds(part), channelPeers(part.Role))); err != nil {
 		return err
 	}
 	if replaceable(part.Role) {
 		return checkLocalLab(part, persistent)
 	}
-	if users := present.needing(part.Role); len(users) > 0 {
+	if users := present.usersOf(member{name: part.Name, role: part.Role}); len(users) > 0 {
 		return fmt.Errorf("%w: %s in %s still depend on the %s that was removed and cannot use a new one; remove them first", ErrInvalidParts, strings.Join(users, " and "), ns, part.Name)
 	}
 	return nil
@@ -400,6 +459,43 @@ func chooseRelays(ns string, present members, part Part, opts AddOptions) ([]str
 	return chosen, nil
 }
 
+// chooseUsed finds the node behind a wallet or zap service, or the wallet of an app.
+func chooseUsed(ns string, present members, part Part, opts AddOptions) (member, error) {
+	role, one := usedRole(part)
+	for _, asked := range []struct {
+		flag, name, users string
+		role              Role
+	}{
+		{"--node", opts.Node, "wallets and the zap service", RoleWalletNode},
+		{"--wallet", opts.Wallet, "apps", RoleWallet},
+	} {
+		if asked.name != "" && role != asked.role {
+			return member{}, fmt.Errorf("%w: %s is for %s, not for %s", ErrInvalidParts, asked.flag, asked.users, part.Name)
+		}
+	}
+	if !one {
+		return member{}, nil
+	}
+	flag, name := "--node", strings.TrimSpace(opts.Node)
+	if role == RoleWallet {
+		flag, name = "--wallet", strings.TrimSpace(opts.Wallet)
+	}
+	candidates := present.all(role)
+	used, found := candidates.named(name)
+	switch {
+	case name != "" && !found:
+		return member{}, fmt.Errorf("%w: %s has no %s called %q (it has: %s)", ErrInvalidParts, ns, role, name, strings.Join(candidates.names(), ", "))
+	case name == "" && len(candidates) > 1:
+		return member{}, fmt.Errorf("%w: %s has several parts that %s can use; name one with %s (one of %s)", ErrInvalidParts, ns, part.Name, flag, strings.Join(candidates.names(), ", "))
+	case name == "":
+		used = candidates[0]
+	}
+	if used.stopped {
+		return member{}, fmt.Errorf("%w: cannot add %s while %s in %s is stopped; start it first", ErrPartStopped, part.Name, used.name, ns)
+	}
+	return used, nil
+}
+
 func checkLogin(ns string, present members, part Part, relays []string, requireAuth bool) error {
 	if requireAuth && part.component() != string(RelayKhatru) {
 		return fmt.Errorf("%w: --require-auth is only supported with khatru, got %s", ErrInvalidRelayOption, part.component())
@@ -421,10 +517,6 @@ func checkLogin(ns string, present members, part Part, relays []string, requireA
 }
 
 func (m *Manager) readRunning(ctx context.Context, d *deployment, present members, adding Part) (component string, err error) {
-	d.running = map[Role]bool{}
-	for _, p := range present {
-		d.running[p.role] = true
-	}
 	if chain, ok := present.filling(RoleChain); ok {
 		d.bitcoind = m.runningInstance(ctx, d.kc, d.ns, "bitcoind")
 		d.opts.Manifest.Components = maps.Clone(d.opts.Manifest.Components)
@@ -438,7 +530,7 @@ func (m *Manager) readRunning(ctx context.Context, d *deployment, present member
 			return "bitcoind", err
 		}
 	}
-	if adding.Role == RoleWalletNode && d.running[RoleShopNode] {
+	if _, shop := present.filling(RoleShopNode); shop && adding.Role == RoleWalletNode {
 		pub, err := m.clnPubKey(ctx, d.kc, d.ns, "cln-alice")
 		if err != nil {
 			return "cln", fmt.Errorf("read the running cln: %w", err)
@@ -446,9 +538,9 @@ func (m *Manager) readRunning(ctx context.Context, d *deployment, present member
 		d.creds.CLNAlicePubKey = pub
 	}
 	if slices.Contains(adding.Needs, RoleWalletNode) {
-		cert, err := m.lndFile(ctx, d.kc, d.ns, lndTLSCertPath)
+		cert, err := m.lndFile(ctx, d.kc, d.ns, d.uses, lndTLSCertPath)
 		if err != nil {
-			return lndNode, fmt.Errorf("read the running lnd: %w", err)
+			return lndNode, fmt.Errorf("read the running %s: %w", d.uses, err)
 		}
 		d.creds.LNDTLSCert = string(cert)
 	}
@@ -552,15 +644,15 @@ func partReleases(role Role, name string) (releases, secrets []string) {
 	case RoleShopNode:
 		return []string{clnAliceNode, clnBobNode}, nil
 	case RoleWalletNode:
-		return []string{lndNode}, nil
+		return []string{name}, nil
 	case RoleRelay:
 		return []string{name}, nil
 	case RoleZap:
 		return []string{zapNode}, []string{zapSecretName}
 	case RoleWallet:
-		return []string{name}, []string{name + "-secrets", name + connectionsSuffix}
+		return []string{name}, []string{name + secretsSuffix, name + connectionsSuffix}
 	case RoleApp:
-		return []string{AppPart}, []string{appSecretName}
+		return []string{name}, []string{name + secretsSuffix}
 	}
 	return nil, nil
 }
@@ -724,6 +816,7 @@ func membersByLab(deployments []k8sDeployment) map[string]members {
 		byLab[ns] = append(byLab[ns], found)
 	}
 	for _, ms := range byLab {
+		ms.linkUnlabelled()
 		ms.shareWalletRelays()
 		slices.SortFunc(ms, func(a, b member) int {
 			return cmp.Or(slices.Index(deployOrder, a.role)-slices.Index(deployOrder, b.role), strings.Compare(a.name, b.name))
@@ -734,10 +827,24 @@ func membersByLab(deployments []k8sDeployment) map[string]members {
 
 // shareWalletRelays notes that an app uses the relays of the wallet whose connection it holds.
 func (ms members) shareWalletRelays() {
-	wallet, ok := ms.filling(RoleWallet)
 	for i := range ms {
-		if ok && ms[i].role == RoleApp {
+		if wallet, ok := ms.named(ms[i].uses); ok && ms[i].role == RoleApp {
 			ms[i].relays = wallet.relays
+		}
+	}
+}
+
+// linkUnlabelled fills in what a part uses when an older a21 added it, which put no more than one of each in a lab, under its own name.
+func (ms members) linkUnlabelled() {
+	for i, m := range ms {
+		role, one := usedRole(m.part())
+		if !one || m.uses != "" {
+			continue
+		}
+		for _, spec := range partSpecs() {
+			if _, there := ms.named(spec.Name); spec.Role == role && (there || ms[i].uses == "") {
+				ms[i].uses = spec.Name
+			}
 		}
 	}
 }
@@ -790,7 +897,11 @@ func (d k8sDeployment) member() (member, bool) {
 		if releases, _ := partReleases(spec.Role, spec.Name); slices.Contains(releases, d.Metadata.Name) {
 			out.role, out.name, out.component = spec.Role, spec.Name, spec.Name
 		}
+		if slices.Contains(named, spec.Role) && labels[componentLabel] == spec.Name {
+			out.role, out.name, out.component = spec.Role, d.Metadata.Name, spec.Name
+		}
 	}
+	out.uses = labels[usesLabel]
 	if out.role == "" {
 		return member{}, false
 	}

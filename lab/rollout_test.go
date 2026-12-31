@@ -304,7 +304,7 @@ func TestManager_DeployFailure(t *testing.T) {
 				cancel()
 			}
 			runner := &probeRunnerStub{failOn: tc.failOn, pods: `{"items":[{"metadata":{"name":"btc-1"}}]}`}
-			err := NewManager(runner, Options{}).deployFailure(ctx, &deployment{kc: "/tmp/kc.yaml", ns: "a21-demo", bitcoind: tc.before}, tc.component, tc.cause)
+			err := NewManager(runner, Options{}).deployFailure(ctx, &deployment{kc: "/tmp/kc.yaml", ns: "a21-demo", uses: "lnd", bitcoind: tc.before}, tc.component, tc.cause)
 			require.EqualError(t, err, tc.expectedError.Error())
 			var output string
 			var deployErr *DeployError

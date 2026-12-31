@@ -3,7 +3,6 @@ package lab
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,19 +19,12 @@ const (
 	// AppPart is the part that plays an app which pays over Nostr Wallet Connect.
 	AppPart = "app"
 
-	appGrant       = "app"
-	appSecretName  = "app-secrets"
 	appSettingsKey = "app.json"
 	appImageRepo   = "area21/app"
 )
 
-func (m *Manager) prepareApp(ctx context.Context, kc, ns string, opts UpOptions, steps app.Steps) (UpOptions, error) {
-	present, err := m.labMembers(ctx, kc, ns)
-	if err != nil {
-		return UpOptions{}, err
-	}
-	wallet, _ := present.filling(RoleWallet)
-	connection, err := m.walletConnection(ctx, kc, ns, wallet.name)
+func (m *Manager) prepareApp(ctx context.Context, kc, ns string, name string, wallet member, opts UpOptions, steps app.Steps) (UpOptions, error) {
+	connection, err := m.walletConnection(ctx, kc, ns, name, wallet)
 	if err != nil {
 		return UpOptions{}, err
 	}
@@ -53,30 +45,37 @@ func (m *Manager) prepareApp(ctx context.Context, kc, ns string, opts UpOptions,
 	return opts, nil
 }
 
-func (m *Manager) walletConnection(ctx context.Context, kc, ns, wallet string) (string, error) {
-	name := wallet + connectionsSuffix
-	out, err := m.runner.Run(ctx, "kubectl", m.kubectlArgs(kc, "-n", ns, "get", "secret", name, "--ignore-not-found=true", "-o", "jsonpath={.data."+appGrant+"}")...)
+// walletConnection gives an app the connection that its wallet has for it, and has the wallet make one when there is none.
+func (m *Manager) walletConnection(ctx context.Context, kc, ns, name string, wallet member) (string, error) {
+	secret := wallet.name + connectionsSuffix
+	connection, err := m.secretValue(ctx, kc, ns, secret, name)
 	if err != nil {
-		return "", fmt.Errorf("read the connections of %s: %w", wallet, err)
+		return "", fmt.Errorf("read the connections of %s: %w", wallet.name, err)
 	}
-	connection, err := base64.StdEncoding.DecodeString(string(out))
-	if err != nil {
-		return "", fmt.Errorf("read the connections of %s: %w", wallet, err)
+	if connection != "" {
+		return connection, nil
 	}
-	if len(connection) == 0 {
-		return "", fmt.Errorf("%w: %s in %s has no connection for an app, because an older a21 added it; remove it and add it again", ErrInvalidParts, wallet, ns)
+	maker, ok := walletDeployers[WalletVariant(wallet.component)]
+	if !ok {
+		return "", fmt.Errorf("%w: %q", ErrUnknownWalletVariant, wallet.component)
 	}
-	return string(connection), nil
+	if connection, err = maker.grant(ctx, m, kc, ns, wallet.name, appConnection(name)); err != nil {
+		return "", fmt.Errorf("ask %s for a connection for %s: %w", wallet.name, name, err)
+	}
+	if err := m.addToSecret(ctx, kc, ns, secret, name, connection); err != nil {
+		return "", fmt.Errorf("keep the connection of %s: %w", name, err)
+	}
+	return connection, nil
 }
 
 func (m *Manager) deployApp(ctx context.Context, d *deployment) (string, error) {
-	settings := *d.opts.app
+	settings, name := *d.opts.app, d.adding.Name
 	batch, err := randomSecret()
 	if err != nil {
 		return AppPart, fmt.Errorf("%w: name the invoices: %w", ErrLabFault, err)
 	}
 	for i, sat := range settings.Steps.Prices() {
-		invoice, err := m.shopInvoice(ctx, d.kc, d.ns, fmt.Sprintf("a21-app-%s-%d", batch[:8], i+1), sat)
+		invoice, err := m.shopInvoice(ctx, d.kc, d.ns, fmt.Sprintf("a21-%s-%s-%d", name, batch[:8], i+1), sat)
 		if err != nil {
 			return "cln", err
 		}
@@ -86,17 +85,19 @@ func (m *Manager) deployApp(ctx context.Context, d *deployment) (string, error) 
 	if err != nil {
 		return AppPart, fmt.Errorf("encode the settings of %s: %w", AppPart, err)
 	}
-	if err := m.createSecret(ctx, d.kc, d.ns, appSecretName, map[string][]byte{appSettingsKey: raw}); err != nil {
+	if err := m.createSecret(ctx, d.kc, d.ns, name+secretsSuffix, map[string][]byte{appSettingsKey: raw}); err != nil {
 		return AppPart, err
 	}
 	image := d.opts.Manifest.Components[AppPart]
-	args := m.partArgs(d.kc, d.ns, AppPart, d.charts, AppPart,
+	args := m.partArgs(d.kc, d.ns, name, d.charts, AppPart,
+		"--set-string", "name="+name,
+		"--set-string", "wallet="+d.uses,
 		"--set-string", "image.repository="+image.Repository,
 		"--set-string", "image.tag="+image.Tag,
-		"--set-string", "secretName="+appSecretName,
+		"--set-string", "secretName="+name+secretsSuffix,
 	)
-	if err := m.installRelease(ctx, d.kc, d.ns, AppPart, args); err != nil {
-		return AppPart, fmt.Errorf("helm install %s: %w", AppPart, err)
+	if err := m.installRelease(ctx, d.kc, d.ns, name, args); err != nil {
+		return AppPart, fmt.Errorf("helm install %s: %w", name, err)
 	}
 	return AppPart, nil
 }

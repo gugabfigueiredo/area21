@@ -363,3 +363,19 @@ func TestDashboards(t *testing.T) {
 		assert.Contains(t, string(raw), `"expr": "{record=\"light\", test=\"$test\", run=\"$run\"}"`)
 	})
 }
+
+func TestLineOfLight(t *testing.T) {
+	at := time.Unix(1, 0)
+	for _, tc := range []struct {
+		name           string
+		input          lab.Light
+		expectedOutput journal.Line
+	}{
+		{name: "about the app under test - should be found by its level", input: lab.Light{Level: "harm", At: at, What: "x"}, expectedOutput: journal.Line{At: at, Labels: map[string]string{"record": "light", "level": "harm", "lab": "a21-x"}, Body: lightLine{Level: "harm", What: "x"}}},
+		{name: "about another app - should not be among the lights of its level", input: lab.Light{Level: "harm", At: at, What: "x", Aside: true}, expectedOutput: journal.Line{At: at, Labels: map[string]string{"record": "light", "level": "aside", "lab": "a21-x"}, Body: lightLine{Level: "harm", What: "(aside, not about the app under test) x"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.expectedOutput, lineOfLight(tc.input, map[string]string{"lab": "a21-x", "test": ""}))
+		})
+	}
+}

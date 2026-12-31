@@ -1,6 +1,7 @@
 package lab
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -83,7 +84,7 @@ func runCase(ctx context.Context, b bench, tc TestCase, opts TestOptions, notice
 		}()
 	}
 	add := func(ctx context.Context, part AddOptions) error {
-		notice("adding " + part.Part)
+		notice("adding " + cmp.Or(part.Name, part.Part))
 		part.Manifest, part.ChartsFS = opts.Manifest, opts.ChartsFS
 		_, err := b.Add(ctx, env.Namespace, part)
 		return err
@@ -122,7 +123,7 @@ func observe(ctx context.Context, b bench, tc TestCase, namespace string, start 
 	var watchErr error
 	go func() {
 		defer close(ended)
-		seen.summary, watchErr = b.Watch(watching, namespace, WatchOptions{Purchases: tc.buys, Report: report, Ready: func() { close(ready) }})
+		seen.summary, watchErr = b.Watch(watching, namespace, WatchOptions{Purchases: tc.buys, App: AppPart, Report: report, Ready: func() { close(ready) }})
 	}()
 	var startErr error
 	select {
@@ -248,7 +249,11 @@ func (tc TestCase) doubts(seen observation) []string {
 	var out []string
 	s := seen.summary
 	for _, p := range tc.planned {
-		if !slices.Contains(s.Acted[p.relay], p.step) {
+		switch {
+		case slices.Contains(s.Acted[p.relay], p.step):
+		case slices.Contains(s.Missed[p.relay], p.step):
+			out = append(out, fmt.Sprintf("step %d of %s (%s) acted on messages of others, or on one that does not tell whose it is, so the app may not have had the trouble it stands for", p.step, p.relay, p.do))
+		default:
 			out = append(out, fmt.Sprintf("step %d of %s (%s) never acted, so the trouble it stands for did not happen", p.step, p.relay, p.do))
 		}
 	}
@@ -274,6 +279,9 @@ func (tc TestCase) doubts(seen observation) []string {
 	}
 	if s.Open > 0 {
 		out = append(out, fmt.Sprintf("the end of %d requests or payments was not known yet; watch longer with for", s.Open))
+	}
+	if !s.Known {
+		out = append(out, "a21 never read the connection of the app, so it cannot tell its payments from those of others")
 	}
 	if s.Blinds > 0 {
 		out = append(out, "a21 could not see everything, so a light may be missing")

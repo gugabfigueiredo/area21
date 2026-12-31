@@ -227,7 +227,7 @@ func testAll(cases []lab.TestCase, w io.Writer, rec *recorder, test func(lab.Tes
 }
 
 func printResult(w io.Writer, tc lab.TestCase, r lab.TestResult) {
-	printWatchSummary(w, r.Summary)
+	printWatchSummary(w, r.Summary, lab.AppPart)
 	for _, purchase := range unpaid(r) {
 		fmt.Fprintln(w, purchase)
 	}

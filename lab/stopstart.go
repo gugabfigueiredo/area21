@@ -53,7 +53,10 @@ func (m *Manager) Start(ctx context.Context, namespace, name string) error {
 		if missing := missingRoles(present, needs); len(missing) > 0 {
 			return fmt.Errorf("%w: %s needs %s, which %s does not have", ErrInvalidParts, part.name, strings.Join(missing, " and "), ns)
 		}
-		if err := checkRunning(ns, present, "start "+part.name, needs); err != nil {
+		if err := checkUsed(ns, present, part); err != nil {
+			return err
+		}
+		if err := checkRunning(ns, present, "start "+part.name, sharedNeeds(Part{Role: part.role, Needs: needs})); err != nil {
 			return err
 		}
 		releases, _ := partReleases(part.role, part.name)
@@ -87,6 +90,27 @@ func checkStoppable(part member) error {
 		return fmt.Errorf("%w: %s was added by an older a21 without a volume, so stopping it would lose its data; remove it and add it again", ErrInvalidParts, part.name)
 	}
 	return nil
+}
+
+// checkUsed refuses to start a wallet or zap service whose own node is gone or stopped.
+func checkUsed(ns string, present members, part member) error {
+	if part.uses == "" || part.role == RoleApp {
+		return nil
+	}
+	used, ok := present.named(part.uses)
+	switch {
+	case !ok:
+		return fmt.Errorf("%w: %s needs %s, which %s does not have", ErrInvalidParts, part.name, part.uses, ns)
+	case used.stopped:
+		return fmt.Errorf("%w: cannot start %s while %s in %s is stopped; start it first", ErrPartStopped, part.name, used.name, ns)
+	}
+	return nil
+}
+
+// sharedNeeds leaves out the role of which a part uses one that it names itself.
+func sharedNeeds(p Part) []Role {
+	used, one := usedRole(p)
+	return slices.DeleteFunc(slices.Clone(p.Needs), func(r Role) bool { return one && r == used })
 }
 
 // WHY: relays are left out, because a wallet or a zap service without its relay is a state worth testing (NIP-47, NIP-57), and so are an app without its wallet and a Lightning node whose own bitcoind hears of no new blocks https://github.com/lightning/bolts/blob/master/05-onchain.md
@@ -125,8 +149,10 @@ func missingRoles(present members, needs []Role) []string {
 func checkRunning(ns string, present members, action string, needs []Role) error {
 	var stopped []string
 	for _, need := range needs {
-		if m, ok := present.filling(need); ok && m.stopped && need != RoleRelay {
-			stopped = append(stopped, m.name)
+		for _, m := range present.all(need) {
+			if m.stopped && need != RoleRelay {
+				stopped = append(stopped, m.name)
+			}
 		}
 	}
 	if len(stopped) > 0 {

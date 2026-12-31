@@ -19,7 +19,7 @@ type Part struct {
 
 func (p Part) component() string { return cmp.Or(p.Component, p.Name) }
 
-// Role is what a part does in a lab. At most one part fills each role, except that Add takes any number of relays.
+// Role is what a part does in a lab. A lab starts with at most one part for each, and Add takes more of those in named.
 type Role string
 
 const (
@@ -31,6 +31,9 @@ const (
 	RoleWallet     Role = "wallet"
 	RoleApp        Role = "app"
 )
+
+// named has the roles of which a lab can have many, each part with a name of its own.
+var named = []Role{RoleWalletNode, RoleRelay, RoleWallet, RoleApp}
 
 var deployOrder = []Role{RoleChain, RoleShopNode, RoleWalletNode, RoleRelay, RoleZap, RoleWallet, RoleApp}
 

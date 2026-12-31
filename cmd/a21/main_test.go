@@ -1346,6 +1346,8 @@ func TestRunAddRemove(t *testing.T) {
 	kc := filepath.Join(t.TempDir(), "area21.yaml")
 	stepsFile := filepath.Join(t.TempDir(), "steps.yaml")
 	require.NoError(t, os.WriteFile(stepsFile, []byte("steps: [{do: delay, from: relay}]"), 0o600))
+	appSteps := filepath.Join(t.TempDir(), "app.yaml")
+	require.NoError(t, os.WriteFile(appSteps, []byte("steps: [{pay: 21}]"), 0o600))
 	deployment := func(name, variant string) string {
 		return `{"metadata":{"name":"` + name + `","namespace":"a21-demo"},"spec":{"template":{"metadata":{"labels":{"app.kubernetes.io/managed-by":"area21","area21.dev/relay-variant":"` + variant + `"}}}}}`
 	}
@@ -1376,6 +1378,14 @@ func TestRunAddRemove(t *testing.T) {
 		{
 			name: "wallet on two relays, one unknown - should pass the list on", args: []string{"add", "--kubeconfig", kc, "demo", "alby-hub", "--relay", "strfry,nope"}, running: []string{deployment("lnd", ""), deployment("strfry", "strfry")},
 			expectedError: `a21-demo has no relay called "nope" (it has: strfry)`,
+		},
+		{
+			name: "wallet on an unknown node - should pass the name on", args: []string{"add", "--kubeconfig", kc, "demo", "alby-hub", "--node", "nope"}, running: []string{deployment("lnd", ""), deployment("strfry", "strfry")},
+			expectedError: `invalid parts: a21-demo has no wallet-node called "nope" (it has: lnd)`,
+		},
+		{
+			name: "app on an unknown wallet - should pass the name on", args: []string{"add", "--kubeconfig", kc, "demo", "app", "--steps", appSteps, "--wallet", "nope"}, running: []string{deployment("cln-alice", ""), deployment("lnd", ""), deployment("alby-hub", "")},
+			expectedError: `invalid parts: a21-demo has no wallet called "nope" (it has: alby-hub)`, expectedStderr: "a21: preparing app; a first build can take a minute\n",
 		},
 		{
 			name: "hostile relay in front of an unknown one - should pass the name on", args: []string{"add", "--kubeconfig", kc, "demo", "hostile-relay", "--in-front-of", "nope"}, running: []string{deployment("strfry", "strfry")},

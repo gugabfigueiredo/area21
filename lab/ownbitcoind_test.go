@@ -66,7 +66,7 @@ func TestManager_WaitTransaction(t *testing.T) {
 		m := NewManager(runner, Options{})
 		_, err := m.bootstrapCLN(context.Background(), "kc", "a21-demo")
 		require.NoError(t, err)
-		require.NoError(t, m.openLNDChannel(context.Background(), "kc", "a21-demo", "03cln", "02lnd"))
+		require.NoError(t, m.openLNDChannel(context.Background(), "kc", "a21-demo", "lnd", "03cln", "02lnd"))
 		for _, txid := range []string{"f1", "f2"} {
 			i := slices.Index(runner.calls, "bitcoin-cli -datadir=/home/bitcoin/.bitcoin -regtest getrawtransaction "+txid)
 			require.Positive(t, i)
