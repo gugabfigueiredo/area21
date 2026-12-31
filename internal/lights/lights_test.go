@@ -593,6 +593,35 @@ func TestBoard_Parts(t *testing.T) {
 	}
 }
 
+func TestBoard_Restarted_Looks(t *testing.T) {
+	pod := func(id string, restarts int, since time.Time) []Part {
+		return []Part{{Name: "strfry", State: "running", Running: true, Pod: id, Restarts: restarts, Since: since}}
+	}
+	for _, tc := range []struct {
+		name           string
+		looks          [][]Part
+		expectedOutput []string
+	}{
+		{name: "there from the beginning - should not count", looks: [][]Part{pod("1", 0, at(-5)), pod("1", 0, at(-5))}},
+		{name: "deployment before its pod - should not count", looks: [][]Part{{{Name: "strfry", State: "not ready"}}, pod("1", 0, at(1))}},
+		{name: "pod that is slow to start - should not count", looks: [][]Part{{{Name: "strfry", State: "not ready", Pod: "1"}}, pod("1", 0, at(1))}},
+		{name: "ended while it started - should count", looks: [][]Part{{{Name: "strfry", State: "not ready", Pod: "1"}}, pod("1", 1, at(1))}, expectedOutput: []string{"strfry"}},
+		{name: "started again before the first look - should count", looks: [][]Part{pod("1", 1, at(1))}, expectedOutput: []string{"strfry"}},
+		{name: "started again before the watch - should not count", looks: [][]Part{pod("1", 1, at(-5)), pod("1", 1, at(-5))}},
+		{name: "started again before the watch had a pod - should count while it waits", looks: [][]Part{{{Name: "strfry", State: "not ready"}}, {{Name: "strfry", State: "not ready", Pod: "1", Restarts: 1}}, pod("1", 1, at(2))}, expectedOutput: []string{"strfry"}},
+		{name: "keeps ending at the first look - should count", looks: [][]Part{{{Name: "strfry", State: "not ready", Pod: "1", Restarts: 1}}}, expectedOutput: []string{"strfry"}},
+		{name: "stopped and started - should count once", looks: [][]Part{pod("1", 0, at(-5)), {{Name: "strfry", State: "stopped"}}, pod("2", 0, at(2))}, expectedOutput: []string{"strfry"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := newBoard(0)
+			for i, parts := range tc.looks {
+				b.Parts(at(float64(i+1)), parts)
+			}
+			assert.Equal(t, tc.expectedOutput, b.Restarted())
+		})
+	}
+}
+
 func TestBoard_Counts(t *testing.T) {
 	b := newBoard(0)
 	b.See(asks(1, "rrrrrrrr1", "lnbc1"))

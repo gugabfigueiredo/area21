@@ -724,7 +724,13 @@ func (b *Board) Parts(at time.Time, parts []Part) {
 	for _, part := range parts {
 		now[part.Name] = part
 		before, known := b.parts[part.Name]
-		if known && (part.Pod != before.Pod || part.Restarts > before.Restarts) {
+		again := part.Pod != before.Pod || part.Restarts > before.Restarts
+		if before.Pod == "" {
+			// WHY: Kubernetes gives start times in whole seconds https://pkg.go.dev/k8s.io/apimachinery/pkg/apis/meta/v1#Time
+			long := !known && !part.Since.IsZero() && part.Since.Before(b.start.Truncate(time.Second))
+			again = part.Restarts > 0 && !long
+		}
+		if again {
 			b.died[part.Name] = at
 			if !slices.Contains(b.restarted, part.Name) {
 				b.restarted = append(b.restarted, part.Name)
