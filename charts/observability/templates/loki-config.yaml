@@ -36,6 +36,10 @@ data:
             period: 24h
     limits_config:
       retention_period: {{ .Values.loki.retention }}
+      retention_stream:
+        - selector: '{record=~".+"}'
+          priority: 1
+          period: {{ .Values.loki.resultRetention }}
       discover_service_name: []
       max_line_size_truncate: true
       ingestion_rate_mb: 16

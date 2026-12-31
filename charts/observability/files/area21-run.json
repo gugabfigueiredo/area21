@@ -1,0 +1,1202 @@
+{
+  "uid": "area21-run",
+  "title": "area21 — One test run",
+  "description": "What one run of a test case showed: expected beside actual, the warning lights, and the state and logs of its parts.",
+  "tags": [
+    "area21",
+    "tests"
+  ],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "30s",
+  "editable": true,
+  "time": {
+    "from": "now-7d",
+    "to": "now"
+  },
+  "links": [
+    {
+      "title": "Pick another run",
+      "url": "/d/area21-run?from=now-30d&to=now",
+      "type": "link",
+      "icon": "dashboard",
+      "keepTime": false,
+      "includeVars": true
+    },
+    {
+      "title": "All tests",
+      "url": "/d/area21-tests",
+      "type": "link",
+      "icon": "dashboard",
+      "keepTime": false,
+      "includeVars": false
+    },
+    {
+      "title": "Lab",
+      "url": "/d/area21-lab",
+      "type": "link",
+      "icon": "dashboard",
+      "keepTime": false,
+      "includeVars": false
+    },
+    {
+      "title": "Roadmap & Scorecard",
+      "url": "/d/area21-roadmap",
+      "type": "link",
+      "icon": "dashboard",
+      "keepTime": false,
+      "includeVars": false
+    }
+  ],
+  "templating": {
+    "list": [
+      {
+        "name": "test",
+        "label": "Test",
+        "type": "query",
+        "datasource": {
+          "type": "loki",
+          "uid": "loki"
+        },
+        "query": {
+          "type": 1,
+          "label": "test",
+          "stream": "{record=\"result\"}",
+          "refId": "test"
+        },
+        "refresh": 2,
+        "sort": 1,
+        "multi": false,
+        "includeAll": false,
+        "hide": 0
+      },
+      {
+        "name": "run",
+        "label": "Run (UTC), newest first",
+        "type": "query",
+        "datasource": {
+          "type": "loki",
+          "uid": "loki"
+        },
+        "query": {
+          "type": 1,
+          "label": "run",
+          "stream": "{record=\"result\", test=\"$test\"}",
+          "refId": "run"
+        },
+        "refresh": 2,
+        "sort": 2,
+        "multi": false,
+        "includeAll": false,
+        "hide": 0
+      },
+      {
+        "name": "lab",
+        "label": "Lab",
+        "type": "query",
+        "datasource": {
+          "type": "loki",
+          "uid": "loki"
+        },
+        "query": {
+          "type": 1,
+          "label": "lab",
+          "stream": "{record=\"result\", test=\"$test\", run=\"$run\"}",
+          "refId": "lab"
+        },
+        "refresh": 2,
+        "sort": 1,
+        "multi": false,
+        "includeAll": false,
+        "hide": 2
+      },
+      {
+        "name": "part",
+        "label": "Logs of",
+        "type": "query",
+        "datasource": {
+          "type": "loki",
+          "uid": "loki"
+        },
+        "query": {
+          "type": 1,
+          "label": "part",
+          "stream": "{namespace=\"$lab\"}",
+          "refId": "part"
+        },
+        "refresh": 2,
+        "sort": 1,
+        "multi": true,
+        "includeAll": true,
+        "allValue": ".+",
+        "current": {
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        }
+      },
+      {
+        "name": "search",
+        "label": "Search logs",
+        "type": "textbox",
+        "query": "",
+        "current": {
+          "text": "",
+          "value": ""
+        }
+      }
+    ]
+  },
+  "annotations": {
+    "list": [
+      {
+        "name": "Harm",
+        "enable": true,
+        "iconColor": "red",
+        "datasource": {
+          "type": "loki",
+          "uid": "loki"
+        },
+        "target": {
+          "refId": "Anno"
+        },
+        "expr": "{record=\"light\", level=\"harm\", test=\"$test\", run=\"$run\"} | json | line_format `{{.what}}`",
+        "titleFormat": "HARM",
+        "textFormat": "",
+        "tagKeys": "level"
+      },
+      {
+        "name": "Danger",
+        "enable": true,
+        "iconColor": "orange",
+        "datasource": {
+          "type": "loki",
+          "uid": "loki"
+        },
+        "target": {
+          "refId": "Anno"
+        },
+        "expr": "{record=\"light\", level=\"danger\", test=\"$test\", run=\"$run\"} | json | line_format `{{.what}}`",
+        "titleFormat": "DANGER",
+        "textFormat": "",
+        "tagKeys": "level"
+      },
+      {
+        "name": "Watch",
+        "enable": true,
+        "iconColor": "yellow",
+        "datasource": {
+          "type": "loki",
+          "uid": "loki"
+        },
+        "target": {
+          "refId": "Anno"
+        },
+        "expr": "{record=\"light\", level=\"watch\", test=\"$test\", run=\"$run\"} | json | line_format `{{.what}}`",
+        "titleFormat": "WATCH",
+        "textFormat": "",
+        "tagKeys": "level"
+      },
+      {
+        "name": "Blind",
+        "enable": true,
+        "iconColor": "#6e7077",
+        "datasource": {
+          "type": "loki",
+          "uid": "loki"
+        },
+        "target": {
+          "refId": "Anno"
+        },
+        "expr": "{record=\"light\", level=\"blind\", test=\"$test\", run=\"$run\"} | json | line_format `{{.what}}`",
+        "titleFormat": "BLIND",
+        "textFormat": "",
+        "tagKeys": "level"
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "table",
+      "title": "This run",
+      "description": "Click the run to show exactly its time. To see another one, press Pick another run, choose it at the top and click it here.",
+      "gridPos": {
+        "h": 4,
+        "w": 24,
+        "x": 0,
+        "y": 0
+      },
+      "datasource": {
+        "type": "loki",
+        "uid": "loki"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki"
+          },
+          "queryType": "range",
+          "maxLines": 1,
+          "expr": "{record=\"result\", test=\"$test\", run=\"$run\"}"
+        }
+      ],
+      "transformations": [
+        {
+          "id": "extractFields",
+          "options": {
+            "source": "Line",
+            "format": "json",
+            "replace": true,
+            "keepTime": true
+          }
+        },
+        {
+          "id": "organize",
+          "options": {
+            "indexByName": {
+              "verdict": 0,
+              "test": 1,
+              "run": 2,
+              "changed": 3,
+              "seconds": 4,
+              "parts": 5,
+              "file": 6,
+              "lab": 7
+            },
+            "excludeByName": {
+              "batch": true,
+              "began": true,
+              "row": true,
+              "picked": true,
+              "started": true,
+              "Time": true,
+              "tsNs": true,
+              "id": true,
+              "why": true
+            },
+            "renameByName": {
+              "run": "Run (UTC)",
+              "verdict": "Verdict",
+              "test": "Test",
+              "changed": "Changed",
+              "seconds": "Took",
+              "parts": "Parts",
+              "file": "File",
+              "lab": "Lab"
+            }
+          }
+        }
+      ],
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false,
+          "reducer": [
+            "sum"
+          ],
+          "countRows": false,
+          "fields": ""
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "No result: the run goes on, or it is outside of the time above. Open it from All tests",
+          "custom": {
+            "align": "left",
+            "cellOptions": {
+              "type": "auto"
+            },
+            "inspect": false,
+            "filterable": false
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Test"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 400
+              },
+              {
+                "id": "custom.inspect",
+                "value": true
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "File"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 190
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Parts"
+            },
+            "properties": [
+              {
+                "id": "custom.inspect",
+                "value": true
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Verdict"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "passed": {
+                        "text": "PASSED",
+                        "color": "green",
+                        "index": 0
+                      },
+                      "failed": {
+                        "text": "FAILED",
+                        "color": "red",
+                        "index": 1
+                      },
+                      "inconclusive": {
+                        "text": "INCONCLUSIVE",
+                        "color": "orange",
+                        "index": 2
+                      },
+                      "not finished": {
+                        "text": "NOT FINISHED",
+                        "color": "#6e7077",
+                        "index": 3
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-background",
+                  "mode": "basic"
+                }
+              },
+              {
+                "id": "custom.width",
+                "value": 130
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Run (UTC)"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 265
+              },
+              {
+                "id": "links",
+                "value": [
+                  {
+                    "title": "Show exactly its time",
+                    "url": "/d/area21-run?var-test=${test:percentencode}&var-run=${run:percentencode}&from=${__data.fields.from:raw}&to=${__data.fields.to:raw}"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Took"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "s"
+              },
+              {
+                "id": "custom.width",
+                "value": 80
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Changed"
+            },
+            "properties": [
+              {
+                "id": "noValue",
+                "value": "–"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Lab"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 120
+              },
+              {
+                "id": "noValue",
+                "value": "–"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "from"
+            },
+            "properties": [
+              {
+                "id": "custom.hidden",
+                "value": true
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "to"
+            },
+            "properties": [
+              {
+                "id": "custom.hidden",
+                "value": true
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 2,
+      "type": "table",
+      "title": "Expected and actual",
+      "description": "A worst light milder than expected holds too. An inconclusive run may miss a number for a reason given beside this.",
+      "gridPos": {
+        "h": 6,
+        "w": 10,
+        "x": 0,
+        "y": 4
+      },
+      "datasource": {
+        "type": "loki",
+        "uid": "loki"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki"
+          },
+          "queryType": "range",
+          "maxLines": 5000,
+          "expr": "{record=\"check\", test=\"$test\", run=\"$run\"}"
+        }
+      ],
+      "transformations": [
+        {
+          "id": "extractFields",
+          "options": {
+            "source": "Line",
+            "format": "json",
+            "replace": true,
+            "keepTime": true
+          }
+        },
+        {
+          "id": "sortBy",
+          "options": {
+            "fields": {},
+            "sort": [
+              {
+                "field": "Time",
+                "desc": false
+              }
+            ]
+          }
+        },
+        {
+          "id": "organize",
+          "options": {
+            "indexByName": {
+              "what": 0,
+              "expected": 1,
+              "actual": 2,
+              "holds": 3
+            },
+            "excludeByName": {
+              "Time": true,
+              "tsNs": true,
+              "id": true
+            },
+            "renameByName": {
+              "what": "What",
+              "expected": "Expected",
+              "actual": "Actual",
+              "holds": "Holds"
+            }
+          }
+        }
+      ],
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false,
+          "reducer": [
+            "sum"
+          ],
+          "countRows": false,
+          "fields": ""
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "Nothing to compare",
+          "custom": {
+            "align": "left",
+            "cellOptions": {
+              "type": "auto"
+            },
+            "inspect": false,
+            "filterable": false
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Holds"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "yes": {
+                        "text": "YES",
+                        "color": "green",
+                        "index": 0
+                      },
+                      "no": {
+                        "text": "NO",
+                        "color": "red",
+                        "index": 1
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-background",
+                  "mode": "basic"
+                }
+              },
+              {
+                "id": "custom.width",
+                "value": 80
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Expected"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 120
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Actual"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 90
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 3,
+      "type": "table",
+      "title": "Why",
+      "description": "What was wrong, why the run may not show what happened, and purchases that were not paid.",
+      "gridPos": {
+        "h": 6,
+        "w": 14,
+        "x": 10,
+        "y": 4
+      },
+      "datasource": {
+        "type": "loki",
+        "uid": "loki"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki"
+          },
+          "queryType": "range",
+          "maxLines": 5000,
+          "expr": "{record=\"note\", test=\"$test\", run=\"$run\"}"
+        }
+      ],
+      "transformations": [
+        {
+          "id": "extractFields",
+          "options": {
+            "source": "Line",
+            "format": "json",
+            "replace": true,
+            "keepTime": true
+          }
+        },
+        {
+          "id": "sortBy",
+          "options": {
+            "fields": {},
+            "sort": [
+              {
+                "field": "Time",
+                "desc": false
+              }
+            ]
+          }
+        },
+        {
+          "id": "organize",
+          "options": {
+            "indexByName": {
+              "kind": 0,
+              "text": 1
+            },
+            "excludeByName": {
+              "Time": true,
+              "tsNs": true,
+              "id": true
+            },
+            "renameByName": {
+              "kind": "Kind",
+              "text": "Text"
+            }
+          }
+        }
+      ],
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false,
+          "reducer": [
+            "sum"
+          ],
+          "countRows": false,
+          "fields": ""
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "Nothing noted",
+          "custom": {
+            "align": "left",
+            "cellOptions": {
+              "type": "auto"
+            },
+            "inspect": false,
+            "filterable": false
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Kind"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "wrong": {
+                        "text": "WRONG",
+                        "color": "red",
+                        "index": 0
+                      },
+                      "doubt": {
+                        "text": "DOUBT",
+                        "color": "orange",
+                        "index": 1
+                      },
+                      "a21 stopped": {
+                        "text": "A21 STOPPED",
+                        "color": "#6e7077",
+                        "index": 2
+                      },
+                      "lights lost": {
+                        "text": "LIGHTS LOST",
+                        "color": "red",
+                        "index": 3
+                      },
+                      "purchase": {
+                        "text": "PURCHASE",
+                        "color": "text",
+                        "index": 4
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              },
+              {
+                "id": "custom.width",
+                "value": 130
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Text"
+            },
+            "properties": [
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "auto",
+                  "wrapText": true
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 5,
+      "type": "table",
+      "title": "Warning lights",
+      "description": "Oldest first, as in the terminal.",
+      "gridPos": {
+        "h": 7,
+        "w": 24,
+        "x": 0,
+        "y": 10
+      },
+      "datasource": {
+        "type": "loki",
+        "uid": "loki"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki"
+          },
+          "queryType": "range",
+          "maxLines": 5000,
+          "expr": "{record=\"light\", test=\"$test\", run=\"$run\"}"
+        }
+      ],
+      "transformations": [
+        {
+          "id": "extractFields",
+          "options": {
+            "source": "Line",
+            "format": "json",
+            "replace": true,
+            "keepTime": true
+          }
+        },
+        {
+          "id": "sortBy",
+          "options": {
+            "fields": {},
+            "sort": [
+              {
+                "field": "Time",
+                "desc": false
+              }
+            ]
+          }
+        },
+        {
+          "id": "organize",
+          "options": {
+            "indexByName": {
+              "Time": 0,
+              "level": 1,
+              "what": 2,
+              "who": 3,
+              "shows": 4,
+              "next": 5
+            },
+            "excludeByName": {
+              "tsNs": true,
+              "id": true
+            },
+            "renameByName": {
+              "level": "Light",
+              "what": "What",
+              "who": "Who",
+              "shows": "Shows",
+              "next": "What may come next"
+            }
+          }
+        }
+      ],
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false,
+          "reducer": [
+            "sum"
+          ],
+          "countRows": false,
+          "fields": ""
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "No light is kept for this",
+          "custom": {
+            "align": "left",
+            "cellOptions": {
+              "type": "auto"
+            },
+            "inspect": false,
+            "filterable": false
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Time"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "time:HH:mm:ss"
+              },
+              {
+                "id": "custom.width",
+                "value": 90
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Light"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "harm": {
+                        "text": "HARM",
+                        "color": "red",
+                        "index": 0
+                      },
+                      "danger": {
+                        "text": "DANGER",
+                        "color": "orange",
+                        "index": 1
+                      },
+                      "watch": {
+                        "text": "WATCH",
+                        "color": "yellow",
+                        "index": 2
+                      },
+                      "blind": {
+                        "text": "BLIND",
+                        "color": "#6e7077",
+                        "index": 3
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-background",
+                  "mode": "basic"
+                }
+              },
+              {
+                "id": "custom.width",
+                "value": 90
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "What"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 250
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "auto",
+                  "wrapText": true
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Who"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 290
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "auto",
+                  "wrapText": true
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Shows"
+            },
+            "properties": [
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "auto",
+                  "wrapText": true
+                }
+              },
+              {
+                "id": "custom.inspect",
+                "value": true
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "What may come next"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 320
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "auto",
+                  "wrapText": true
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 4,
+      "type": "state-timeline",
+      "title": "The parts and the lights over time: green up, orange just started, red down, blue stopped",
+      "description": "A line across marks a warning light: red harm, orange danger, yellow watch, grey blind. Point at its foot to read it. The state of the parts is kept for 7 days.",
+      "gridPos": {
+        "h": 9,
+        "w": 24,
+        "x": 0,
+        "y": 17
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "((clamp_max(sum by (part) (kube_deployment_status_replicas_ready{namespace=\"$lab\"}), 1) + 2 * (sum by (part) (kube_deployment_spec_replicas{namespace=\"$lab\"}) == bool 0)) + 2 * ((clamp_max(sum by (part) (kube_deployment_status_replicas_ready{namespace=\"$lab\"}), 1) + 2 * (sum by (part) (kube_deployment_spec_replicas{namespace=\"$lab\"}) == bool 0)) == bool 1) * ((time() - max by (part) (kube_pod_container_state_started{namespace=\"$lab\"})) < bool scalar(clamp_min(vector($__interval_ms / 1000), 15)))) or (clamp_max(sum by (part) (kube_deployment_status_replicas_ready{namespace=\"$lab\"}), 1) + 2 * (sum by (part) (kube_deployment_spec_replicas{namespace=\"$lab\"}) == bool 0))",
+          "legendFormat": "{{part}}"
+        }
+      ],
+      "options": {
+        "mergeValues": true,
+        "showValue": "never",
+        "rowHeight": 0.8,
+        "legend": {
+          "showLegend": false,
+          "displayMode": "list",
+          "placement": "bottom"
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "DOWN",
+                  "color": "red",
+                  "index": 0
+                },
+                "1": {
+                  "text": "UP",
+                  "color": "green",
+                  "index": 1
+                },
+                "2": {
+                  "text": "STOPPED",
+                  "color": "blue",
+                  "index": 2
+                },
+                "3": {
+                  "text": "JUST STARTED",
+                  "color": "orange",
+                  "index": 3
+                }
+              }
+            }
+          ],
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "green",
+                "value": 1
+              },
+              {
+                "color": "blue",
+                "value": 2
+              },
+              {
+                "color": "orange",
+                "value": 3
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "interval": "5s"
+    },
+    {
+      "id": 6,
+      "title": "What the parts wrote",
+      "type": "logs",
+      "description": "What the parts chosen above wrote, newest first, also from starts that ended at once. Shows the newest 1,000 lines that fit: choose a part, search or pick a shorter time to see others. Search finds plain text in upper or lower case, but not a backtick. A line over 256 KB is cut off. Open a line to see its pod and which start of the part it came from, counted from 0. Lines stay readable for 7 days, also after the lab is gone.",
+      "gridPos": {
+        "h": 16,
+        "w": 24,
+        "x": 0,
+        "y": 33
+      },
+      "datasource": {
+        "type": "loki",
+        "uid": "loki"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki"
+          },
+          "queryType": "range",
+          "maxLines": 1000,
+          "expr": "{namespace=\"$lab\", part=~\"${part:regex}\"} |~ `(?i)${search:regex}` | line_format `{{.part}} | {{__line__}}`"
+        }
+      ],
+      "options": {
+        "showTime": true,
+        "showLabels": false,
+        "showCommonLabels": false,
+        "wrapLogMessage": true,
+        "prettifyLogMessage": false,
+        "enableLogDetails": true,
+        "dedupStrategy": "none",
+        "sortOrder": "Descending"
+      }
+    }
+  ]
+}

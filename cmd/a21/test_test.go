@@ -11,7 +11,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/gugabfigueiredo/area21/internal/journal"
 	"github.com/gugabfigueiredo/area21/internal/lights"
 	"github.com/gugabfigueiredo/area21/lab"
 	"github.com/stretchr/testify/assert"
@@ -46,31 +48,36 @@ func TestTestAll(t *testing.T) {
 		expectedOutput string
 		expectedError  string
 		expectedCode   int
+		expectedKept   []string
 	}{
-		{name: "one failed - should run them all and fail", results: []lab.TestResult{good, failed}, errs: []error{nil, nil}, expectedOutput: first + unmet + "FAILED: two? - should hold (changed: relay: a -> b; for: 1s? -> 2s)\n\n1 passed, 1 failed, 0 inconclusive, 0 not finished\n", expectedError: "not every case passed", expectedCode: 3},
-		{name: "one inconclusive - should not pass", results: []lab.TestResult{good, inconclusive}, errs: []error{nil, nil}, expectedOutput: first + unmet + "INCONCLUSIVE: two? - should hold (changed: relay: a -> b; for: 1s? -> 2s)\n\n1 passed, 0 failed, 1 inconclusive, 0 not finished\n", expectedError: "not every case showed what it is about", expectedCode: 4},
-		{name: "second cannot run - should tell that from a failure", results: []lab.TestResult{good, {}}, errs: []error{nil, boom}, expectedOutput: first + second + "\n1 passed, 0 failed, 0 inconclusive, 1 not finished\n", expectedError: "boom", expectedCode: 1},
-		{name: "first leaves its lab behind - should give its verdict and stop", results: []lab.TestResult{good}, errs: []error{boom}, expectedOutput: first + "1 passed, 0 failed, 0 inconclusive, 1 not finished\n", expectedError: "boom", expectedCode: 1},
+		{name: "one failed - should run them all and fail", results: []lab.TestResult{good, failed}, errs: []error{nil, nil}, expectedOutput: first + unmet + "FAILED: two? - should hold (changed: relay: a -> b; for: 1s? -> 2s)\n\n1 passed, 1 failed, 0 inconclusive, 0 not finished\n", expectedError: "not every case passed", expectedCode: 3, expectedKept: []string{"passed", "failed"}},
+		{name: "one inconclusive - should not pass", results: []lab.TestResult{good, inconclusive}, errs: []error{nil, nil}, expectedOutput: first + unmet + "INCONCLUSIVE: two? - should hold (changed: relay: a -> b; for: 1s? -> 2s)\n\n1 passed, 0 failed, 1 inconclusive, 0 not finished\n", expectedError: "not every case showed what it is about", expectedCode: 4, expectedKept: []string{"passed", "inconclusive"}},
+		{name: "second cannot run - should tell that from a failure", results: []lab.TestResult{good, {}}, errs: []error{nil, boom}, expectedOutput: first + second + "\n1 passed, 0 failed, 0 inconclusive, 1 not finished\n", expectedError: "boom", expectedCode: 1, expectedKept: []string{"passed", "not finished"}},
+		{name: "first leaves its lab behind - should give its verdict and stop", results: []lab.TestResult{good}, errs: []error{boom}, expectedOutput: first + "1 passed, 0 failed, 0 inconclusive, 1 not finished\n", expectedError: "boom", expectedCode: 1, expectedKept: []string{"passed", "not finished"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var output bytes.Buffer
 			ran := 0
-			err := testAll(cases, &output, func(got lab.TestCase) (lab.TestResult, error) {
+			loki := newFakeLoki(t)
+			rec := &recorder{keeper: startKeeper(context.Background(), journal.Loki{BaseURL: loki.URL}), stderr: io.Discard, now: time.Now}
+			defer rec.keeper.close()
+			err := testAll(cases, &output, rec, func(got lab.TestCase) (lab.TestResult, error) {
 				assert.Equal(t, cases[ran], got)
 				ran++
 				return tc.results[ran-1], tc.errs[ran-1]
 			})
 			require.EqualError(t, err, tc.expectedError)
 			assert.Equal(t, tc.expectedCode, exitCode(err))
+			assert.Equal(t, tc.expectedKept, loki.verdicts(t))
 			assert.Equal(t, tc.expectedOutput, output.String())
 		})
 	}
 	t.Run("all passed - should succeed", func(t *testing.T) {
-		require.NoError(t, testAll(cases[:1], io.Discard, func(lab.TestCase) (lab.TestResult, error) { return good, nil }))
+		require.NoError(t, testAll(cases[:1], io.Discard, &recorder{now: time.Now}, func(lab.TestCase) (lab.TestResult, error) { return good, nil }))
 	})
 	t.Run("one failed and one inconclusive - should fail", func(t *testing.T) {
 		results := []lab.TestResult{failed, inconclusive}
-		require.EqualError(t, testAll(cases, io.Discard, func(lab.TestCase) (lab.TestResult, error) {
+		require.EqualError(t, testAll(cases, io.Discard, &recorder{now: time.Now}, func(lab.TestCase) (lab.TestResult, error) {
 			next := results[0]
 			results = results[1:]
 			return next, nil
@@ -293,4 +300,24 @@ func TestSurvivePipes(t *testing.T) {
 	child.Stdout, child.Stderr = writer, &said
 	_ = child.Run()
 	assert.Contains(t, said.String(), "write /dev/stdout: broken pipe")
+}
+
+func TestRunTest_Keeps(t *testing.T) {
+	kc := filepath.Join(t.TempDir(), "kc.yaml")
+	require.NoError(t, os.WriteFile(kc, []byte("current-context: k3d-elsewhere\n"), 0o600))
+	for _, tc := range []struct {
+		name           string
+		args           []string
+		expectedOutput []string
+	}{
+		{name: "a21 cannot start a lab - should keep every case as not finished", expectedOutput: []string{notFinished, notFinished, notFinished, notFinished}},
+		{name: "switched off - should keep nothing", args: []string{"--no-metrics"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			loki := newFakeLoki(t)
+			args := append([]string{"test", "../../testcases/payments.yaml", "--kubeconfig", kc, "--loki", loki.URL}, tc.args...)
+			require.Error(t, run(context.Background(), args, io.Discard, io.Discard, deps{labRun: &endedRunnerStub{}}))
+			assert.Equal(t, tc.expectedOutput, loki.verdicts(t))
+		})
+	}
 }

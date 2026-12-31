@@ -6,16 +6,10 @@ metadata:
     app.kubernetes.io/name: grafana
     app.kubernetes.io/managed-by: area21
 data:
-  area21-roadmap.json: |
-{{ .Files.Get "files/area21-roadmap.json" | indent 4 }}
-  area21-lab.json: |
-{{ .Files.Get "files/area21-lab.json" | indent 4 }}
-  area21-bitcoind.json: |
-{{ .Files.Get "files/area21-bitcoind.json" | indent 4 }}
-  area21-lightning.json: |
-{{ .Files.Get "files/area21-lightning.json" | indent 4 }}
-  area21-nostr.json: |
-{{ .Files.Get "files/area21-nostr.json" | indent 4 }}
+{{- range $path, $_ := .Files.Glob "files/*.json" }}
+  {{ base $path }}: |
+{{ $.Files.Get $path | indent 4 }}
+{{- end }}
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -33,7 +27,7 @@ spec:
     metadata:
       annotations:
         checksum/provisioning: {{ include (print $.Template.BasePath "/grafana-provisioning.yaml") . | sha256sum }}
-        checksum/dashboards: {{ printf "%s%s%s%s%s" (.Files.Get "files/area21-roadmap.json") (.Files.Get "files/area21-lab.json") (.Files.Get "files/area21-bitcoind.json") (.Files.Get "files/area21-lightning.json") (.Files.Get "files/area21-nostr.json") | sha256sum }}
+        checksum/dashboards: {{ (.Files.Glob "files/*.json").AsConfig | sha256sum }}
       labels:
         app.kubernetes.io/name: grafana
         app.kubernetes.io/managed-by: area21

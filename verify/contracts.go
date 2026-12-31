@@ -32,6 +32,8 @@ var errNoTip = errors.New("not proven: bitcoind gave no chain tip in this run")
 var expectedDashboards = []string{
 	"area21-roadmap",
 	"area21-lab",
+	"area21-tests",
+	"area21-run",
 	"area21-bitcoind",
 	"area21-lightning",
 	"area21-nostr",

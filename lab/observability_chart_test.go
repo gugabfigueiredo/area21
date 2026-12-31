@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/gugabfigueiredo/area21/internal/lights"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -72,7 +73,33 @@ func TestObservabilityChart(t *testing.T) {
 		_, output, _ := strings.Cut(rule, " spec: ")
 		assert.Equal(t, "podSelector: {} policyTypes: [Ingress] ingress: - from: - podSelector: {} "+
 			"- from: - namespaceSelector: matchLabels: kubernetes.io/metadata.name: kube-system podSelector: matchLabels: app.kubernetes.io/name: traefik "+
-			"ports: - port: 3000 protocol: TCP - port: 9090 protocol: TCP - port: 9091 protocol: TCP", output)
+			"ports: - port: 3000 protocol: TCP - port: 3100 protocol: TCP - port: 9090 protocol: TCP - port: 9091 protocol: TCP", output)
+	})
+	t.Run("loki - should take lines from this machine and not let it read", func(t *testing.T) {
+		output := strings.Join(strings.Fields(render(t, "--show-only", "templates/loki.yaml")), " ")
+		_, rules, _ := strings.Cut(output, "kind: Ingress")
+		assert.Contains(t, rules, `spec: rules: - host: "loki.localhost" http: paths: - path: /loki/api/v1/push pathType: Exact backend: service: name: loki port: number: 3100`)
+		assert.Equal(t, 1, strings.Count(rules, "path:"))
+	})
+	t.Run("history - should be limited, results by a longer time than logs", func(t *testing.T) {
+		output := strings.Join(strings.Fields(render(t, "--show-only", "templates/loki-config.yaml", "--show-only", "templates/prometheus.yaml")), " ")
+		assert.Contains(t, output, `retention_period: 7d retention_stream: - selector: '{record=~".+"}' priority: 1 period: 30d`)
+		assert.Contains(t, output, `"--storage.tsdb.retention.time=7d" - "--storage.tsdb.retention.size=1600MB"`)
+	})
+	t.Run("test dashboards - should name every verdict and every light", func(t *testing.T) {
+		for file, names := range map[string][]string{
+			"area21-tests": {string(Passed), string(Failed), string(Inconclusive), "not finished"},
+			"area21-run":   {string(Passed), string(Failed), string(Inconclusive), "not finished", string(lights.Watch), string(lights.Danger), string(lights.Harm), string(lights.Blind)},
+			"area21-lab":   {string(lights.Watch), string(lights.Danger), string(lights.Harm), string(lights.Blind)},
+		} {
+			raw, err := os.ReadFile("../charts/observability/files/" + file + ".json")
+			require.NoError(t, err)
+			output := strings.Join(strings.Fields(string(raw)), "")
+			for _, name := range names {
+				name = strings.ReplaceAll(name, " ", "")
+				assert.Contains(t, output, `"`+name+`":{"text":"`+strings.ToUpper(name)+`"`, file)
+			}
+		}
 	})
 	t.Run("log reader - should answer on the port the network rule check asks", func(t *testing.T) {
 		assert.Contains(t, render(t, "--show-only", "templates/alloy.yaml"), "--server.http.listen-addr=0.0.0.0:"+logReaderPort+"\n")

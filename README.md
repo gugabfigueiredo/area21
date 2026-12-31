@@ -220,6 +220,15 @@ A name has the form `<scenario> - should <expectation>`. `paid` counts the purch
 
 With several cases, one that failed decides the exit code, then one that is inconclusive. 1 means that `a21` could not run a case, and it stops there; 2 that the command is wrong, also when a change does not fit. A part that is not ready for a moment, for example because this machine is overloaded, lights `WATCH` and so fails a case with `worst-light: none`; the light names the part. `--keep` leaves the lab running, for one case. The app can spend 10,000 sat in all; beyond that its wallet refuses.
 
+### Results in Grafana
+
+After `a21 obs up`, every run is also kept for Grafana. `a21` prints the address of the run when it ends.
+
+- **All tests**, `http://grafana.localhost:21080/d/area21-tests`: every test with its latest verdict, the failed ones first; the last 20 times you ran `a21 test`, with the verdict of each test; and every run. A test that you change with `--use` or `--set` gets a row of its own. A new test shows up after its first run.
+- **One test run**, `/d/area21-run`: what was expected beside what was seen, why it did not pass, the warning lights in the timeline of the parts, and what the parts wrote. For another one, go through All tests, or press `Pick another run`, choose it at the top and click it.
+
+Results and lights stay for 30 days, the state and logs of the parts for 7. What you give to `--use` and `--set` is kept as well, so put no real secrets there. Grafana only shows: `a21` gives the verdict, and works the same without it. If something could not be kept, `a21` says so for that run; `--no-metrics` keeps nothing. The lights of `a21 watch` go to the page of its lab, `/d/area21-lab`.
+
 ### Changing a Case
 
 Pick a case and change it from the command line. The file stays as it is.

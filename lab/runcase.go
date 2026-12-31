@@ -35,6 +35,8 @@ type TestOptions struct {
 	Manifest versions.Manifest
 	ChartsFS fs.FS
 	Report   func(Light)
+	// Began is told the namespace of the lab once its first parts run.
+	Began func(namespace string)
 }
 
 // TestResult is what a run showed. Wrong lists what was not as expected, Doubts why the run may not show what happened.
@@ -68,6 +70,9 @@ func runCase(ctx context.Context, b bench, tc TestCase, opts TestOptions, notice
 		return TestResult{}, err
 	}
 	result.Namespace = env.Namespace
+	if opts.Began != nil {
+		opts.Began(env.Namespace)
+	}
 	if !opts.Keep {
 		defer func() {
 			clean, cancel := context.WithTimeout(context.WithoutCancel(ctx), downLimit)
@@ -154,7 +159,7 @@ func (tc TestCase) judge(result *TestResult, seen observation) {
 	}
 	compare("purchases that were paid", actual.Paid, expected.Paid)
 	compare("purchases that the app believes are paid", actual.BelievedPaid, expected.BelievedPaid)
-	if slices.Index(severity, actual.WorstLight) > slices.Index(severity, expected.WorstLight) {
+	if actual.WorseThan(expected) {
 		tooMuch = append(tooMuch, fmt.Sprintf("the worst light is %s, and %s expected", actual.WorstLight, expected.WorstLight))
 	}
 	if wrong, allowed := len(seen.mistakes()), max(expected.Paid-expected.BelievedPaid, expected.BelievedPaid-expected.Paid); wrong > allowed {

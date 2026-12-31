@@ -209,7 +209,7 @@ func TestCheckObservability(t *testing.T) {
 	assert.Equal(t, "M2", results[0].Milestone)
 	assert.Equal(t, "activeTargets=4 up=pushgateway,lab-state,lab-usage,lab-logs", results[0].Detail)
 	assert.Equal(t, "M2", results[1].Milestone)
-	assert.Equal(t, "dashboards=5 (area21-roadmap,area21-lab,area21-bitcoind,area21-lightning,area21-nostr) contract_series=36", results[1].Detail)
+	assert.Equal(t, "dashboards=7 (area21-roadmap,area21-lab,area21-tests,area21-run,area21-bitcoind,area21-lightning,area21-nostr) contract_series=36", results[1].Detail)
 }
 
 func TestPublishResults_LeavesNoStaleGreen(t *testing.T) {

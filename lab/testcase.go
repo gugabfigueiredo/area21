@@ -58,6 +58,11 @@ func (o Outcome) String() string {
 	return fmt.Sprintf("paid: %d, believed-paid: %d, worst-light: %s", o.Paid, o.BelievedPaid, o.WorstLight)
 }
 
+// WorseThan reports whether a worse light came on than the other outcome has.
+func (o Outcome) WorseThan(other Outcome) bool {
+	return slices.Index(severity, o.WorstLight) > slices.Index(severity, other.WorstLight)
+}
+
 type plannedStep struct {
 	relay string
 	step  int

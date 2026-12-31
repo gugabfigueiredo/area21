@@ -55,6 +55,14 @@
       "icon": "cloud",
       "keepTime": true,
       "includeVars": true
+    },
+    {
+      "title": "All tests",
+      "url": "/d/area21-tests",
+      "type": "link",
+      "icon": "dashboard",
+      "keepTime": false,
+      "includeVars": false
     }
   ],
   "templating": {
@@ -516,6 +524,249 @@
       "interval": "5s"
     },
     {
+      "id": 7,
+      "type": "table",
+      "title": "Warning lights",
+      "description": "Lights that a21 watch and a21 test saw in this lab. Without one of them running, none come on. Kept for 30 days.",
+      "gridPos": {
+        "h": 7,
+        "w": 24,
+        "x": 0,
+        "y": 20
+      },
+      "datasource": {
+        "type": "loki",
+        "uid": "loki"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki"
+          },
+          "queryType": "range",
+          "maxLines": 5000,
+          "expr": "{record=\"light\", lab=\"$lab\"}"
+        }
+      ],
+      "transformations": [
+        {
+          "id": "extractFields",
+          "options": {
+            "source": "Line",
+            "format": "json",
+            "replace": true,
+            "keepTime": true
+          }
+        },
+        {
+          "id": "sortBy",
+          "options": {
+            "fields": {},
+            "sort": [
+              {
+                "field": "Time",
+                "desc": false
+              }
+            ]
+          }
+        },
+        {
+          "id": "organize",
+          "options": {
+            "indexByName": {
+              "Time": 0,
+              "level": 1,
+              "what": 2,
+              "who": 3,
+              "shows": 4,
+              "next": 5
+            },
+            "excludeByName": {
+              "tsNs": true,
+              "id": true
+            },
+            "renameByName": {
+              "level": "Light",
+              "what": "What",
+              "who": "Who",
+              "shows": "Shows",
+              "next": "What may come next"
+            }
+          }
+        }
+      ],
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false,
+          "reducer": [
+            "sum"
+          ],
+          "countRows": false,
+          "fields": ""
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "No light is kept for this",
+          "custom": {
+            "align": "left",
+            "cellOptions": {
+              "type": "auto"
+            },
+            "inspect": false,
+            "filterable": false
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Time"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "time:HH:mm:ss"
+              },
+              {
+                "id": "custom.width",
+                "value": 90
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Light"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "harm": {
+                        "text": "HARM",
+                        "color": "red",
+                        "index": 0
+                      },
+                      "danger": {
+                        "text": "DANGER",
+                        "color": "orange",
+                        "index": 1
+                      },
+                      "watch": {
+                        "text": "WATCH",
+                        "color": "yellow",
+                        "index": 2
+                      },
+                      "blind": {
+                        "text": "BLIND",
+                        "color": "#6e7077",
+                        "index": 3
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-background",
+                  "mode": "basic"
+                }
+              },
+              {
+                "id": "custom.width",
+                "value": 90
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "What"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 250
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "auto",
+                  "wrapText": true
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Who"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 290
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "auto",
+                  "wrapText": true
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Shows"
+            },
+            "properties": [
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "auto",
+                  "wrapText": true
+                }
+              },
+              {
+                "id": "custom.inspect",
+                "value": true
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "What may come next"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 320
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "auto",
+                  "wrapText": true
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
       "id": 6,
       "type": "table",
       "title": "Open to anyone in the lab",
@@ -524,7 +775,7 @@
         "h": 12,
         "w": 24,
         "x": 0,
-        "y": 20
+        "y": 27
       },
       "datasource": {
         "type": "prometheus",
@@ -722,7 +973,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 32
+        "y": 39
       },
       "datasource": {
         "type": "prometheus",
@@ -752,7 +1003,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 32
+        "y": 39
       },
       "datasource": {
         "type": "prometheus",
@@ -783,7 +1034,7 @@
         "h": 16,
         "w": 24,
         "x": 0,
-        "y": 40
+        "y": 47
       },
       "datasource": {
         "type": "loki",
@@ -812,5 +1063,73 @@
         "sortOrder": "Descending"
       }
     }
-  ]
+  ],
+  "annotations": {
+    "list": [
+      {
+        "name": "Harm",
+        "enable": true,
+        "iconColor": "red",
+        "datasource": {
+          "type": "loki",
+          "uid": "loki"
+        },
+        "target": {
+          "refId": "Anno"
+        },
+        "expr": "{record=\"light\", level=\"harm\", lab=\"$lab\"} | json | line_format `{{.what}}`",
+        "titleFormat": "HARM",
+        "textFormat": "",
+        "tagKeys": "level"
+      },
+      {
+        "name": "Danger",
+        "enable": true,
+        "iconColor": "orange",
+        "datasource": {
+          "type": "loki",
+          "uid": "loki"
+        },
+        "target": {
+          "refId": "Anno"
+        },
+        "expr": "{record=\"light\", level=\"danger\", lab=\"$lab\"} | json | line_format `{{.what}}`",
+        "titleFormat": "DANGER",
+        "textFormat": "",
+        "tagKeys": "level"
+      },
+      {
+        "name": "Watch",
+        "enable": true,
+        "iconColor": "yellow",
+        "datasource": {
+          "type": "loki",
+          "uid": "loki"
+        },
+        "target": {
+          "refId": "Anno"
+        },
+        "expr": "{record=\"light\", level=\"watch\", lab=\"$lab\"} | json | line_format `{{.what}}`",
+        "titleFormat": "WATCH",
+        "textFormat": "",
+        "tagKeys": "level"
+      },
+      {
+        "name": "Blind",
+        "enable": true,
+        "iconColor": "#6e7077",
+        "datasource": {
+          "type": "loki",
+          "uid": "loki"
+        },
+        "target": {
+          "refId": "Anno"
+        },
+        "expr": "{record=\"light\", level=\"blind\", lab=\"$lab\"} | json | line_format `{{.what}}`",
+        "titleFormat": "BLIND",
+        "textFormat": "",
+        "tagKeys": "level"
+      }
+    ]
+  }
 }

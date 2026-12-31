@@ -20,6 +20,8 @@ func runWatch(ctx context.Context, args []string, stdout, stderr io.Writer, d de
 	kubeCtx := fs.String("context", "", "kubernetes context")
 	purchases := fs.Int("purchases", 0, "how many purchases are made while watching; more paid invoices than that is harm")
 	limit := fs.Duration("for", 0, "stop after this time, such as 2m; without it, Ctrl-C stops")
+	lokiURL := fs.String("loki", "", "explicit Loki URL that keeps the lights for Grafana (defaults to local k3d ingress)")
+	noMetrics := fs.Bool("no-metrics", false, "do not keep the lights for Grafana")
 	names, err := parseMixed(fs, args)
 	if err != nil {
 		return err
@@ -40,7 +42,26 @@ func runWatch(ctx context.Context, args []string, stdout, stderr io.Writer, d de
 		defer cancel()
 	}
 	mgr := lab.NewManager(d.labRun, lab.Options{Kubeconfig: kc, Context: *kubeCtx, Notice: notice(stderr)})
-	summary, err := mgr.Watch(ctx, labNamespace(names[0]), lab.WatchOptions{Purchases: *purchases, Report: func(l lab.Light) { printLight(stdout, l) }})
+	ns, lit := labNamespace(names[0]), false
+	var kept *keeper
+	if !*noMetrics {
+		kept = startKeeper(ctx, lokiFor(kc, *lokiURL, d.httpClient))
+		defer kept.close()
+	}
+	summary, err := mgr.Watch(ctx, ns, lab.WatchOptions{Purchases: *purchases, Report: func(l lab.Light) {
+		printLight(stdout, l)
+		if kept != nil {
+			lit = true
+			kept.later(lineOfLight(l, map[string]string{"lab": ns}))
+		}
+	}})
+	if lit {
+		limited, cancel := context.WithTimeout(context.WithoutCancel(ctx), keepLimit)
+		defer cancel()
+		if lost := kept.now(limited); lost != nil {
+			fmt.Fprintf(stderr, "a21: Grafana does not show every light (start or update the monitoring with `a21 obs up`, or pass --no-metrics): %s\n", plain(lost.Error()))
+		}
+	}
 	if err == nil || errors.Is(err, lab.ErrWatchEnded) {
 		printWatchSummary(stdout, summary)
 	}

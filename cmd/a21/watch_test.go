@@ -106,3 +106,38 @@ func TestRunWatch(t *testing.T) {
 		})
 	}
 }
+
+func TestRunWatch_Keeps(t *testing.T) {
+	kc := filepath.Join(t.TempDir(), "kc.yaml")
+	require.NoError(t, os.WriteFile(kc, []byte("current-context: k3d-elsewhere\n"), 0o600))
+	call := "kubectl --kubeconfig " + kc
+	watch := func(args ...string) (string, error) {
+		runner := &labRunnerStub{outputs: map[string][]byte{
+			call + " get namespace a21-demo -o json --ignore-not-found=true": []byte(`{"metadata":{"name":"a21-demo","labels":{"app.kubernetes.io/managed-by":"area21"}},"status":{"phase":"Active"}}`),
+			call + " -n a21-demo get deployments -o json":                    []byte(`nonsense`),
+		}}
+		var stderr bytes.Buffer
+		err := run(context.Background(), append([]string{"watch", "demo", "--for", "700ms", "--kubeconfig", kc}, args...), io.Discard, &stderr, deps{labRun: runner})
+		return stderr.String(), err
+	}
+	t.Run("light comes on - should keep it with its lab", func(t *testing.T) {
+		loki := newFakeLoki(t)
+		_, err := watch("--loki", loki.URL)
+		require.NoError(t, err)
+		require.NotEmpty(t, loki.kept)
+		assert.Equal(t, map[string]string{"record": "light", "level": "blind", "lab": "a21-demo"}, loki.kept[0].Labels)
+	})
+	t.Run("loki is away - should say so and end as before", func(t *testing.T) {
+		loki := newFakeLoki(t, 503, 503, 503, 503, 503, 503)
+		stderr, err := watch("--loki", loki.URL)
+		require.NoError(t, err)
+		assert.Contains(t, stderr, "a21: Grafana does not show every light (start or update the monitoring with `a21 obs up`, or pass --no-metrics): write to loki: 503 Service Unavailable: \n")
+	})
+	t.Run("switched off - should keep and say nothing", func(t *testing.T) {
+		loki := newFakeLoki(t)
+		stderr, err := watch("--loki", loki.URL, "--no-metrics")
+		require.NoError(t, err)
+		assert.Empty(t, loki.kept)
+		assert.NotContains(t, stderr, "Grafana")
+	})
+}

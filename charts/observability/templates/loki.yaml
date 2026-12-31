@@ -81,3 +81,25 @@ spec:
     - name: http
       port: 3100
       targetPort: http
+{{- if .Values.loki.ingress.enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: loki
+  labels:
+    app.kubernetes.io/name: loki
+    app.kubernetes.io/managed-by: area21
+spec:
+  rules:
+    - host: {{ .Values.loki.ingress.host | quote }}
+      http:
+        paths:
+          - path: /loki/api/v1/push
+            pathType: Exact
+            backend:
+              service:
+                name: loki
+                port:
+                  number: 3100
+{{- end }}

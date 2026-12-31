@@ -5,6 +5,7 @@ prometheus:
     digest: ""
     pullPolicy: IfNotPresent
   retention: "7d"
+  retentionSize: "1600MB"
   ingress:
     enabled: true
     host: "prometheus.localhost"
@@ -23,6 +24,10 @@ loki:
     digest: ""
     pullPolicy: IfNotPresent
   retention: "7d"
+  resultRetention: "30d"
+  ingress:
+    enabled: true
+    host: "loki.localhost"
 
 alloy:
   image:

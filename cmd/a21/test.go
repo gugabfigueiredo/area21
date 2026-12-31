@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"syscall"
+	"time"
 	"unicode"
 
 	"github.com/gugabfigueiredo/area21"
@@ -33,6 +34,8 @@ func runTest(ctx context.Context, args []string, stdout, stderr io.Writer, d dep
 	file := fs.String("file", "", "path to versions.yaml (defaults to embedded manifest)")
 	overrides := overrideMap{}
 	fs.Var(&overrides, "override", "override a component tag (component=tag), repeatable")
+	lokiURL := fs.String("loki", "", "explicit Loki URL that keeps the results for Grafana (defaults to local k3d ingress)")
+	noMetrics := fs.Bool("no-metrics", false, "do not keep the results for Grafana")
 	var asked []func() (lab.Change, error)
 	collect := func(read func(string) (lab.Change, error)) func(string) error {
 		return func(raw string) error {
@@ -96,8 +99,14 @@ func runTest(ctx context.Context, args []string, stdout, stderr io.Writer, d dep
 	defer survivePipes()()
 	stdout, stderr = &endingWriter{Writer: stdout, end: stop}, &endingWriter{Writer: stderr, end: stop}
 	mgr := lab.NewManager(d.labRun, lab.Options{Kubeconfig: kc, Context: *kubeCtx, NewID: d.newID, Notice: notice(stderr)})
-	opts := lab.TestOptions{RunID: *runID, Keep: *keep, Manifest: m, ChartsFS: area21.ChartsFS(), Report: func(l lab.Light) { printLight(stdout, l) }}
-	return testAll(chosen, stdout, func(tc lab.TestCase) (lab.TestResult, error) {
+	rec := &recorder{stderr: stderr, file: names[0], manifest: m, now: time.Now}
+	if !*noMetrics {
+		loki := lokiFor(kc, *lokiURL, d.httpClient)
+		rec.keeper, rec.links = startKeeper(ctx, loki), loki.HostHeader != ""
+		defer rec.keeper.close()
+	}
+	opts := rec.watching(lab.TestOptions{RunID: *runID, Keep: *keep, Manifest: m, ChartsFS: area21.ChartsFS(), Report: func(l lab.Light) { printLight(stdout, l) }})
+	return testAll(chosen, stdout, rec, func(tc lab.TestCase) (lab.TestResult, error) {
 		result, err := mgr.Test(ctx, tc, opts)
 		if *keep && result.Namespace != "" {
 			fmt.Fprintf(stderr, "a21: %s keeps running; a21 down %s deletes it\n", result.Namespace, result.Namespace)
@@ -179,7 +188,7 @@ func ansiQuoted(arg string) string {
 }
 
 // testAll runs one case after another and stops at the first that a21 cannot run, because the next ones would not fare better.
-func testAll(cases []lab.TestCase, w io.Writer, test func(lab.TestCase) (lab.TestResult, error)) error {
+func testAll(cases []lab.TestCase, w io.Writer, rec *recorder, test func(lab.TestCase) (lab.TestResult, error)) error {
 	verdicts := map[lab.Verdict]int{}
 	var broken error
 	for i, tc := range cases {
@@ -190,12 +199,15 @@ func testAll(cases []lab.TestCase, w io.Writer, test func(lab.TestCase) (lab.Tes
 		if len(tc.Changed) > 0 {
 			fmt.Fprintf(w, "changed   %s\n", plain(strings.Join(tc.Changed, "; ")))
 		}
+		rec.begin(tc)
 		result, err := test(tc)
 		if result.Verdict != "" {
 			verdicts[result.Verdict]++
 			printResult(w, tc, result)
 		}
+		rec.end(tc, result, err)
 		if err != nil {
+			rec.skipped(cases[i+1:])
 			broken = err
 			break
 		}
@@ -216,10 +228,8 @@ func testAll(cases []lab.TestCase, w io.Writer, test func(lab.TestCase) (lab.Tes
 
 func printResult(w io.Writer, tc lab.TestCase, r lab.TestResult) {
 	printWatchSummary(w, r.Summary)
-	for _, p := range r.Progress.Purchases {
-		if !r.Summary.Paid[p.Invoice] && p.Because != "" {
-			fmt.Fprintf(w, "purchase %d was not paid; the app believes %q, because: %s\n", p.Number, p.Belief, plain(p.Because))
-		}
+	for _, purchase := range unpaid(r) {
+		fmt.Fprintln(w, purchase)
 	}
 	fmt.Fprintf(w, "expected  %s\nactual    %s\n", tc.Expected, r.Actual)
 	for _, wrong := range r.Wrong {
@@ -233,6 +243,16 @@ func printResult(w io.Writer, tc lab.TestCase, r lab.TestResult) {
 		verdict += " (changed: " + strings.Join(tc.Changed, "; ") + ")"
 	}
 	fmt.Fprintln(w, plain(verdict))
+}
+
+func unpaid(r lab.TestResult) []string {
+	var out []string
+	for _, p := range r.Progress.Purchases {
+		if !r.Summary.Paid[p.Invoice] && p.Because != "" {
+			out = append(out, fmt.Sprintf("purchase %d was not paid; the app believes %q, because: %s", p.Number, p.Belief, plain(p.Because)))
+		}
+	}
+	return out
 }
 
 // endingWriter ends the run when nobody reads its output any more, so that the lab is still deleted.
