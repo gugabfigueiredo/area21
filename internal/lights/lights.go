@@ -85,7 +85,7 @@ func (b *Board) Count(level Level) int {
 func (b *Board) light(l Light, about subject) {
 	l.Aside = b.isAside(about)
 	b.fresh = append(b.fresh, l)
-	b.shown = append(b.shown, shown{level: l.Level, about: about})
+	b.shown = append(b.shown, shown{level: l.Level, about: about, marked: l.Aside})
 }
 
 func (b *Board) once(key string, l Light, about subject) {
@@ -661,7 +661,7 @@ func (b *Board) isHeld(p *purchase, by time.Time) bool {
 	return slices.ContainsFunc(b.held, func(e *event) bool { return e.author == p.client && e.at.Before(by) && b.mayPay(e, p.hash) })
 }
 
-// judgeCount waits until the app that the board is about is known, because until then the purchases of others look like its own.
+// judgeCount waits until the app that the board is about is known, because until then those of a key that a21 does not know may be its own.
 func (b *Board) judgeCount(p *purchase, paid int, now time.Time) {
 	if b.purchases == 0 || paid <= b.purchases || b.app != "" && !b.Knows() {
 		return

@@ -58,6 +58,7 @@ func TestPrintWatchSummary(t *testing.T) {
 		{name: "lights came on - should count them", input: lab.WatchSummary{Requests: 7, Watch: 3, Danger: 2, Harm: 1}, expectedOutput: "requests to a wallet: 7; lights: 1 harm, 2 danger, 3 watch\n"},
 		{name: "nobody asked for anything - should not pass for a good result", expectedOutput: "requests to a wallet: 0; lights: 0 harm, 0 danger, 0 watch\nno app asked a wallet for anything, so this says nothing about payments\n"},
 		{name: "the app asked for nothing - should name it", app: "app-2", expectedOutput: "requests to a wallet: 0; lights: 0 harm, 0 danger, 0 watch\nthe app \"app-2\" asked no wallet for anything, so this says nothing about payments\n"},
+		{name: "lights came before the app was known - should say which are not counted", app: "app", input: lab.WatchSummary{Requests: 1, Unmarked: 2}, expectedOutput: "requests to a wallet: 1; lights: 0 harm, 0 danger, 0 watch\nnot counted: 2 lights above came before a21 knew the app, and turned out to be about others\n"},
 		{name: "something was hidden - should say so", input: lab.WatchSummary{Requests: 1, Blinds: 2}, expectedOutput: "requests to a wallet: 1; lights: 0 harm, 0 danger, 0 watch\na21 could not see everything: 2 times, listed above as BLIND\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

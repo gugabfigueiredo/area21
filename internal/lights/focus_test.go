@@ -17,7 +17,7 @@ func TestBoard_FocusOverTime(t *testing.T) {
 		b.See(answer)
 		return Invoice{Bolt11: "lnbc" + n, Hash: "hhhhhhh" + n, Msat: 21000, Paid: true}
 	}
-	type counted struct{ Watch, Harm, Blind, Requests int }
+	type counted struct{ Watch, Harm, Blind, Requests, Unmarked int }
 	for _, tc := range []struct {
 		name           string
 		story          func(b *Board)
@@ -37,12 +37,30 @@ func TestBoard_FocusOverTime(t *testing.T) {
 			expectedOutput: counted{Harm: 1, Requests: 2}, expectedAside: []bool{false},
 		},
 		{
-			name: "key of the app is never known - should not take what others buy for its purchases",
+			name: "key of the app is never known - should not take what a stranger buys for its purchases",
 			story: func(b *Board) {
-				b.Connect(neighbour, other)
-				b.Node(shopKnows(4, buys(b, neighbour, "1", 1), buys(b, neighbour, "2", 2)))
+				b.Node(shopKnows(4, buys(b, stranger, "1", 1), buys(b, stranger, "2", 2)))
 			},
 			expectedOutput: counted{Requests: 2},
+		},
+		{
+			name: "neighbour is in trouble before the key of the app is known - should be aside from the start",
+			story: func(b *Board) {
+				b.Connect(neighbour, other)
+				b.Pass(passes(1, front, true, Message{ID: "rrrrrrrr9", Kind: KindRequest, Author: neighbour}, Dropped))
+			},
+			expectedAside: []bool{true, true},
+		},
+		{
+			name: "stranger and an unused part are in trouble before the app is there - should take the lights back, and count them",
+			story: func(b *Board) {
+				b.Pass(passes(1, front, true, Message{ID: "rrrrrrrr9", Kind: KindRequest, Author: stranger}, Dropped))
+				b.Blind("the messages on hub-2", "hub-2", "gone", at(1))
+				b.Look(at(2))
+				b.Connect(app, mine)
+				b.Unused(map[string]bool{"hub-2": true})
+			},
+			expectedOutput: counted{Unmarked: 2}, expectedAside: []bool{true},
 		},
 		{
 			name: "app moves to another wallet - should keep what it did at the first",
@@ -115,7 +133,7 @@ func TestBoard_FocusOverTime(t *testing.T) {
 			for _, l := range b.Look(at(9)) {
 				aside = append(aside, l.Aside)
 			}
-			assert.Equal(t, tc.expectedOutput, counted{Watch: b.Count(Watch), Harm: b.Count(Harm), Blind: b.Count(Blind), Requests: b.Requests()})
+			assert.Equal(t, tc.expectedOutput, counted{Watch: b.Count(Watch), Harm: b.Count(Harm), Blind: b.Count(Blind), Requests: b.Requests(), Unmarked: b.Unmarked()})
 			assert.Equal(t, tc.expectedAside, aside)
 		})
 	}

@@ -392,6 +392,29 @@ func TestManager_Watch_WalletOfTheAppIsRemoved(t *testing.T) {
 	assert.True(t, w.summary.Known)
 }
 
+func TestManager_Watch_TroubleBeforeTheAppIsThere(t *testing.T) {
+	t.Parallel()
+	w := newWatchWorld(t)
+	w.about = "app"
+	without := w.runner.replies["get deployments"]
+	w.startReady(t)
+	w.log <- fmt.Sprintf(`{"time":%q,"msg":"message","from":"client","type":"EVENT","id":"1111111111","kind":23194,"author":"ffffffffffff","did":"dropped"}`, stamp())
+	w.lights(t, 1)
+	w.runner.set("get deployments", strings.Replace(without, `{"items":[`, `{"items":[`+manyJSON("app", "app", "alby-hub")+",", 1))
+	w.log <- fmt.Sprintf(`{"time":%q,"msg":"message","from":"client","type":"EVENT","id":"2222222222","kind":23194,"author":%q,"did":"dropped"}`, stamp(), w.client.Client.Hex())
+	w.lights(t, 2)
+	time.Sleep(2 * watchEvery)
+	w.stop()
+	require.NoError(t, w.end(t))
+	unmarked := 0
+	for _, l := range w.found {
+		if !l.Aside && strings.Contains(l.What, "11111111") {
+			unmarked++
+		}
+	}
+	assert.Equal(t, []int{1, unmarked}, []int{unmarked, w.summary.Unmarked})
+}
+
 func TestManager_Watch_StepMetSomebody(t *testing.T) {
 	for _, tc := range []struct {
 		name           string

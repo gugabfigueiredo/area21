@@ -55,6 +55,8 @@ type WatchSummary struct {
 	Until                       time.Time
 	// Known tells whether a21 has ever had the connection of the app that the watch is about, so that it can tell others from it.
 	Known bool
+	// Unmarked counts the lights that were reported as if they were about the app, and turned out to be about others.
+	Unmarked int
 }
 
 // sealedMessage waits for the connection that opens it, because an app may ask before a21 has read that.
@@ -125,7 +127,7 @@ func (w *watcher) run(ctx context.Context) (WatchSummary, error) {
 	return WatchSummary{
 		Open: w.board.Open(), Acted: acted, Missed: missed, Seen: w.board.Seen(), Waiting: w.board.Waiting(), Restarted: w.board.Restarted(), Paid: w.board.Paid(), Until: w.board.SeenUntil(),
 		Requests: w.board.Requests(), Watch: w.board.Count(lights.Watch), Danger: w.board.Count(lights.Danger),
-		Harm: w.board.Count(lights.Harm), Blinds: w.board.Count(lights.Blind), Known: w.board.Knows(),
+		Harm: w.board.Count(lights.Harm), Blinds: w.board.Count(lights.Blind), Known: w.board.Knows(), Unmarked: w.board.Unmarked(),
 	}, ended
 }
 

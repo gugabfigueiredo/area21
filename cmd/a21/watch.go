@@ -69,7 +69,7 @@ func runWatch(ctx context.Context, args []string, stdout, stderr io.Writer, d de
 	if err == nil || errors.Is(err, lab.ErrWatchEnded) {
 		printWatchSummary(stdout, summary, *app)
 		if *app != "" && !summary.Known {
-			fmt.Fprintf(stdout, "a21 never read a connection of an app called %q, so nothing above could be told apart as that of others, and paid invoices were not counted\n", plain(*app))
+			fmt.Fprintf(stdout, "a21 never read a connection of an app called %q, so what is not marked as aside may still be about others, and paid invoices were not counted\n", plain(*app))
 		}
 	}
 	return err
@@ -117,6 +117,9 @@ func printWatchSummary(w io.Writer, s lab.WatchSummary, app string) {
 			who = fmt.Sprintf("the app %q asked no wallet for anything", plain(app))
 		}
 		fmt.Fprintln(w, who+", so this says nothing about payments")
+	}
+	if s.Unmarked > 0 {
+		fmt.Fprintf(w, "not counted: %d lights above came before a21 knew the app, and turned out to be about others\n", s.Unmarked)
 	}
 	if s.Blinds > 0 {
 		fmt.Fprintf(w, "a21 could not see everything: %d times, listed above as BLIND\n", s.Blinds)

@@ -10,8 +10,9 @@ type subject struct {
 }
 
 type shown struct {
-	level Level
-	about subject
+	level  Level
+	about  subject
+	marked bool
 }
 
 // act is a step of a hostile relay that did more than pass a message on, and whose message it met, when that shows.
@@ -50,7 +51,7 @@ func (b *Board) Connect(key string, client Client) {
 	}
 }
 
-// Knows tells whether a21 has ever had the key of the app that the board is about. Until then nothing can be told to be about others.
+// Knows tells whether a21 has ever had the key of the app that the board is about. Until then an unknown key may be the app's.
 func (b *Board) Knows() bool { return len(b.own) > 0 }
 
 // isAside is true only when it is sure, because a light that is wrongly taken for that of another app hides a failure.
@@ -60,9 +61,21 @@ func (b *Board) isAside(about subject) bool {
 	case b.app == "":
 		return false
 	case about.client != "":
-		return b.Knows() && !b.own[about.client]
+		_, others := b.others[about.client]
+		return !b.own[about.client] && (others || b.Knows())
 	}
 	return b.unused[about.part] || b.unused[about.node]
+}
+
+// Unmarked counts the lights that came on as if they were about the app, and turned out to be about others.
+func (b *Board) Unmarked() int {
+	total := 0
+	for _, l := range b.shown {
+		if !l.marked && b.isAside(l.about) {
+			total++
+		}
+	}
+	return total
 }
 
 // Acted tells which steps of each hostile relay did more than pass a message on. Missed has those that did so only to messages of

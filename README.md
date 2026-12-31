@@ -180,7 +180,7 @@ a21 watch demo --purchases 3            # you will buy three times: a fourth pai
 a21 watch demo --app app-2              # judge one app among several
 ```
 
-With `--app`, lights about others are still printed, but marked `(aside, not about the app under test)`, and neither the counts at the end nor `--purchases` include them. A light is aside only when `a21` is sure: it is about the message of another app, or about a part that this app has never used. What was the app's once stays its own, also after `rm`. `--purchases` counts from the moment `a21` knows the connection of the app, and then includes what it bought before. Without `--app` everything counts, for all apps together.
+With `--app`, lights about others are still printed, but marked `(aside, not about the app under test)`, and neither the counts at the end nor `--purchases` include them. A light is aside only when `a21` is sure: it is about the message of another app, or about a part that this app has never used. Before `a21` knows the connection of the app, that is only sure for the messages of apps it knows; what else comes on by then is printed without the mark, and the end tells how many of those turned out to be about others. What was the app's once stays its own, also after `rm`. `--purchases` counts from the moment `a21` knows the connection of the app, and then includes what it bought before. Without `--app` everything counts, for all apps together.
 
 ```
 04:56:25  DANGER  the wallet told the app "NOT_FOUND ..." while a request that may pay it is still on its way
@@ -229,7 +229,7 @@ cases:
     expected: {paid: 1, believed-paid: 1, worst-light: danger}
 ```
 
-`add` also takes neighbours, with `name`, `node` and `wallet` as in [Neighbours](#neighbours); an app there needs a name and its `steps`. A case judges only the app under `app:`. A neighbour that shares a hostile relay with the app can use up a step with `times`; then the case is inconclusive, so give the neighbour another relay or the step more turns. On a relay that the app does not use, a step may meet anybody: such a case asks whether the app notices the trouble of others. When the lab has several wallets, `wallet:` beside `app:` names the one it uses; `testcases/payments.yaml` ends with such a case. In Grafana the lights about neighbours are in the list of a run, and not in the counts by colour.
+`add` also takes neighbours, with `name`, `node` and `wallet` as in [Neighbours](#neighbours); an app there needs a name and its `steps`. A case judges only the app under `app:`. A neighbour that shares a hostile relay with the app can use up a step with `times`; then the case is inconclusive, so give the neighbour another relay or the step more turns. On a relay that the app does not use, a step may meet anybody: such a case asks whether the app notices the trouble of others. When the lab has several wallets, `wallet:` beside `app:` names the one it uses; `testcases/payments.yaml` ends with such a case. In Grafana the lights about neighbours are in the list of a run, and not in the counts by colour, except the few that came on before `a21` could tell; a run says how many those were.
 
 A name has the form `<scenario> - should <expectation>`. `paid` counts the purchases whose money reached the shop, `believed-paid` those that the app takes for paid, and `worst-light` is the worst [light](#warning-lights) that may come on: `none`, `watch` or `danger`. Above, `danger` is right even for a good app: the shop is paid while the app does not know yet, which would mislead a poor one.
 
