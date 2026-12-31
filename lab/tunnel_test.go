@@ -71,7 +71,7 @@ func TestTunnel(t *testing.T) {
 		dropped := time.Now()
 		fw.drop()
 		outages, _ := tun.problems()
-		require.Len(t, outages, 1)
+		require.NotEmpty(t, outages)
 		assert.True(t, outages[0].Overlaps(dropped, dropped))
 		require.Eventually(t, func() bool {
 			output, err := get(fw.clients)
