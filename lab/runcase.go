@@ -56,6 +56,8 @@ type bench interface {
 	Add(ctx context.Context, namespace string, opts AddOptions) (Env, error)
 	Watch(ctx context.Context, namespace string, opts WatchOptions) (WatchSummary, error)
 	Progress(ctx context.Context, namespace string) (Progress, error)
+	Stop(ctx context.Context, namespace, name string) (Stopped, error)
+	Start(ctx context.Context, namespace, name string) error
 	Down(ctx context.Context, namespace string, opts DownOptions) error
 }
 
@@ -111,6 +113,7 @@ func runCase(ctx context.Context, b bench, tc TestCase, opts TestOptions, notice
 type observation struct {
 	summary  WatchSummary
 	progress Progress
+	outages  []outageSeen
 	unread   error
 }
 
@@ -131,12 +134,24 @@ func observe(ctx context.Context, b bench, tc TestCase, namespace string, start 
 	case <-ready:
 		if startErr = start(watching); startErr == nil {
 			notice(fmt.Sprintf("the app is running; watching for %s", tc.For))
+			over := time.After(tc.For)
+			outages, cut := context.WithCancel(watching)
+			broken, done := make(chan struct{}), make(chan struct{})
+			go func() {
+				defer close(done)
+				if seen.outages, startErr = runOutages(outages, b, namespace, tc.During, notice); startErr != nil {
+					close(broken)
+				}
+			}()
 			select {
 			case <-ended:
 			case <-ctx.Done():
-			case <-time.After(tc.For):
+			case <-broken:
+			case <-over:
 				seen.progress, seen.unread = b.Progress(ctx, namespace)
 			}
+			cut()
+			<-done
 		}
 	}
 	stop()
@@ -257,6 +272,7 @@ func (tc TestCase) doubts(seen observation) []string {
 			out = append(out, fmt.Sprintf("step %d of %s (%s) never acted, so the trouble it stands for did not happen", p.step, p.relay, p.do))
 		}
 	}
+	out = append(out, tc.outageDoubts(seen)...)
 	switch {
 	case seen.unread != nil:
 		out = append(out, fmt.Sprintf("a21 cannot tell how far the app got: %v", seen.unread))

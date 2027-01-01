@@ -635,3 +635,19 @@ func TestBoard_Counts(t *testing.T) {
 	assert.Equal(t, 2, b.Count(Watch))
 	assert.Equal(t, 0, b.Count(Danger))
 }
+
+func TestPayment_Hangs(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		payment        Payment
+		expectedOutput bool
+	}{
+		{name: "under way since before - should hang", payment: Payment{State: UnderWay, Started: at(4)}, expectedOutput: true},
+		{name: "ended later - should hang", payment: Payment{State: Succeeded, Started: at(4), Ended: at(6)}, expectedOutput: true},
+		{name: "ended by then - should not hang", payment: Payment{State: Succeeded, Started: at(4), Ended: at(5)}},
+		{name: "began later - should not hang", payment: Payment{State: UnderWay, Started: at(6)}},
+		{name: "node leaves out fractions and may mean later - should not count", payment: Payment{State: UnderWay, Started: at(5), Rounded: time.Second}},
+	} {
+		t.Run(tc.name, func(t *testing.T) { assert.Equal(t, tc.expectedOutput, tc.payment.Hangs(at(5))) })
+	}
+}

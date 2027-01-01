@@ -1,0 +1,46 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Values.name | quote }}
+  labels:
+    app.kubernetes.io/name: {{ .Values.name | quote }}
+    app.kubernetes.io/managed-by: area21
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ .Values.name | quote }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: {{ .Values.name | quote }}
+        app.kubernetes.io/managed-by: area21
+    spec:
+      enableServiceLinks: false
+      {{- if .Values.dns.server }}
+      dnsPolicy: None
+      dnsConfig:
+        nameservers: [{{ .Values.dns.server | quote }}]
+        searches: [{{ .Values.dns.domain | quote }}]
+      {{- end }}
+      containers:
+        - name: waiting-shop
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: Never
+          env:
+            - name: A21_SHOP_LND_URL
+              value: "https://{{ .Values.node }}.{{ .Values.dns.domain }}:{{ .Values.lndPort }}"
+            - name: A21_SHOP_HOLD
+              value: {{ .Values.hold | quote }}
+            - name: A21_SHOP_SECRETS
+              value: /secrets
+          volumeMounts:
+            - name: secrets
+              mountPath: /secrets
+              readOnly: true
+      volumes:
+        - name: secrets
+          secret:
+            secretName: {{ .Values.secretName }}

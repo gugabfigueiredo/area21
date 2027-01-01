@@ -31,6 +31,9 @@ type actorSteps struct {
 
 func readSteps(part Part, opts AddOptions) (actorSteps, error) {
 	var steps actorSteps
+	if err := checkHold(part, opts.Hold); err != nil {
+		return steps, err
+	}
 	if part.component() != HostileRelay && opts.InFrontOf != "" {
 		return steps, fmt.Errorf("%w: --in-front-of is for %s, not for %s", ErrInvalidRelayOption, HostileRelay, part.Name)
 	}
@@ -51,7 +54,7 @@ func readSteps(part Part, opts AddOptions) (actorSteps, error) {
 		}
 	default:
 		if len(opts.Steps) > 0 {
-			return steps, fmt.Errorf("%w: only %s follow steps, not %s", ErrInvalidSteps, strings.Join(ActorNames(), " and "), part.Name)
+			return steps, fmt.Errorf("%w: only %s follow steps, not %s", ErrInvalidSteps, HostileRelay+" and "+AppPart, part.Name)
 		}
 	}
 	return steps, nil

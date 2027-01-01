@@ -23,6 +23,7 @@ a21 add demo strfry
 a21 add demo strfry --name strfry-2       # another relay, at ws://strfry-2.example.com:7777
 a21 add demo alby-hub --relay strfry,strfry-2   # a wallet is told its relays (needs a node)
 a21 add demo hostile-relay --in-front-of strfry --steps steps.yaml   # a relay that works against its users
+a21 add demo waiting-shop --hold 20s   # a shop that takes the money later; needs shop-node=lnd
 a21 rm demo strfry              # remove one part and its data; the rest keeps running
 a21 stop demo lnd               # switch one part off; its address and data stay
 a21 start demo lnd              # and on again; returns when it is ready
@@ -83,7 +84,7 @@ They answer as `lnd-shop` and `cln-wallet`, and those are their names for `stop`
 - The zap service works with LND only.
 - `a21 verify` checks the nodes in their default jobs and refuses the others; `a21 test` takes every mix.
 - `up`, and `env.Endpoints` and `env.Credentials` of the Go package, tell about the nodes in their default jobs only. Reach the others with `kubectl`.
-- When Alby Hub stops while a payment hangs, it marks the payment as failed and says so after its restart too, while the Core Lightning node goes on paying. The same on LND is not tried yet.
+- When Alby Hub 1.24.11 restarts while a payment hangs, it can say `failed` from then on, while the node goes on paying: after 6 of 10 restarts on LND, and after all 10 on Core Lightning. After the others it said `pending`, as it should. It corrected itself each time when it was running as the shop took the money. When it restarted about then, it mostly still said `failed` or `pending` 5 s later; whether it learns of the payment after that is not known. `testcases/outages.yaml` shows it.
 
 Core Lightning gives the times of a payment in whole seconds and does not list every failed try, so `a21 watch` knows less than with LND in these cases:
 

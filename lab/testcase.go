@@ -36,6 +36,7 @@ type TestCase struct {
 	Parts    Parts
 	Add      []AddOptions
 	App      AddOptions
+	During   []PlannedOutage
 	For      time.Duration
 	Expected Outcome
 
@@ -45,6 +46,7 @@ type TestCase struct {
 	planned []plannedStep
 	present members
 	buys    int
+	pause   time.Duration
 }
 
 // Outcome is how a case ends: purchases that the shop was paid for, purchases that the app believes it paid for, and the worst light.
@@ -80,6 +82,7 @@ type caseFile struct {
 	Add      []casePart   `yaml:"add"`
 	App      yaml.Node    `yaml:"app"`
 	Wallet   string       `yaml:"wallet"`
+	During   []outageFile `yaml:"during"`
 	Expected expectedFile `yaml:"expected"`
 }
 
@@ -96,6 +99,7 @@ type casePart struct {
 	Node      string    `yaml:"node"`
 	Wallet    string    `yaml:"wallet"`
 	InFrontOf string    `yaml:"in-front-of"`
+	Hold      wait.Time `yaml:"hold"`
 	Steps     yaml.Node `yaml:"steps"`
 }
 
@@ -160,7 +164,8 @@ func (f caseFile) testCase(parts Parts, limit time.Duration) (TestCase, error) {
 		return TestCase{}, errors.New(`name has the form "<scenario> - should <expectation>"`)
 	}
 	for _, part := range parts {
-		tc.present = append(tc.present, member{name: part.Name, component: part.component(), role: part.Role})
+		used, _ := usedRole(part)
+		tc.present = append(tc.present, member{name: part.Name, component: part.component(), role: part.Role, uses: parts.Filling(used)})
 	}
 	for _, part := range f.Add {
 		part, err := part.resolve(parts.Filling(RoleRelay))
@@ -173,6 +178,9 @@ func (f caseFile) testCase(parts Parts, limit time.Duration) (TestCase, error) {
 	}
 	if err := tc.planApp(casePart{Part: AppPart, Wallet: f.Wallet, Steps: f.App}); err != nil {
 		return TestCase{}, fmt.Errorf("app: %w", err)
+	}
+	if err := tc.planOutages(f.During); err != nil {
+		return TestCase{}, fmt.Errorf("during %w", err)
 	}
 	var err error
 	if tc.Expected, err = f.Expected.outcome(tc.buys); err != nil {
@@ -196,7 +204,7 @@ func (e expectedFile) outcome(buys int) (Outcome, error) {
 }
 
 func (p casePart) options() (AddOptions, Part, actorSteps, error) {
-	opts := AddOptions{Part: p.Part, Name: p.Name, Relays: p.Relays, Node: p.Node, Wallet: p.Wallet, InFrontOf: p.InFrontOf}
+	opts := AddOptions{Part: p.Part, Name: p.Name, Relays: p.Relays, Node: p.Node, Wallet: p.Wallet, InFrontOf: p.InFrontOf, Hold: time.Duration(p.Hold)}
 	if !p.Steps.IsZero() {
 		var plain any
 		if err := p.Steps.Decode(&plain); err != nil {
@@ -247,14 +255,10 @@ func (tc *TestCase) planApp(p casePart) error {
 	if err := tc.join(part, opts); err != nil {
 		return err
 	}
-	var pauses time.Duration
-	for _, step := range steps.app {
-		pauses += time.Duration(step.Wait) * time.Duration(max(step.Times, 1))
-	}
-	if pauses >= tc.For {
+	if pauses := steps.app.Pauses(); pauses >= tc.For {
 		return fmt.Errorf("its steps wait %s before they are through, and for ends after %s", pauses, tc.For)
 	}
-	tc.App, tc.buys = opts, len(steps.app.Prices())
+	tc.App, tc.buys, tc.pause = opts, len(steps.app.Prices()), time.Duration(steps.app[0].Wait)
 	return nil
 }
 

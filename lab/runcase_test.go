@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -30,6 +31,7 @@ func TestManager_Progress(t *testing.T) {
 		expectedError  string
 	}{
 		{name: "asked for twice and over - should count it once, with the last belief", log: sent + strings.Replace(sent, "r1", "r9", 1) + believes + over + "not json\n", expectedOutput: Progress{Purchases: []Purchase{{Number: 1, Invoice: "h1", Belief: app.Paid, Because: "preimage", Over: at}}, Sent: []string{"r1", "r9"}, Refused: none}},
+		{name: "asked for again later - should keep the time of the first", log: `{"time":"2026-12-30T12:00:00Z","msg":"sent","purchase":1,"method":"pay_invoice","request":"r1","invoice":"h1"}` + "\n" + `{"time":"2026-12-30T12:00:09Z","msg":"sent","purchase":1,"method":"pay_invoice","request":"r2","invoice":"h1"}` + "\n", expectedOutput: Progress{Purchases: []Purchase{{Number: 1, Invoice: "h1", Asked: at}}, Sent: []string{"r1", "r2"}, Refused: none}},
 		{name: "asked for again after a belief, and stopped there - should keep the belief", log: sent + believes + sent, expectedOutput: Progress{Purchases: []Purchase{{Number: 1, Invoice: "h1", Belief: app.Paid, Because: "preimage"}}, Sent: []string{"r1"}, Refused: none}},
 		{name: "asked for and not over - should say so", log: sent, expectedOutput: Progress{Purchases: []Purchase{{Number: 1, Invoice: "h1"}}, Sent: []string{"r1"}, Refused: none}},
 		{name: "given up without asking - should leave it out", log: believes + over + `{"msg":"all steps done"}`, expectedOutput: Progress{Refused: none}},
@@ -150,7 +152,11 @@ type fakeBench struct {
 	summary                 WatchSummary
 	lights                  []Light
 	upErr, addErr, watchErr error
-	downErr                 error
+	downErr, stopErr        error
+	startErr                error
+	forgets                 bool
+	slowStart               bool
+	stopTakes               time.Duration
 	failing                 string
 	endsAtOnce              bool
 	watching                bool
@@ -196,6 +202,21 @@ func (f *fakeBench) Progress(context.Context, string) (Progress, error) {
 	return f.progress, f.unread
 }
 
+func (f *fakeBench) Stop(_ context.Context, ns, name string) (Stopped, error) {
+	f.calls = append(f.calls, "stop "+name+" in "+ns)
+	time.Sleep(f.stopTakes)
+	return Stopped{Forgets: f.forgets}, f.stopErr
+}
+
+func (f *fakeBench) Start(ctx context.Context, ns, name string) error {
+	f.calls = append(f.calls, "start "+name+" in "+ns)
+	if f.slowStart {
+		<-ctx.Done()
+		return errors.New("interrupted")
+	}
+	return f.startErr
+}
+
 func (f *fakeBench) Down(ctx context.Context, ns string, opts DownOptions) error {
 	f.calls = append(f.calls, "down "+ns)
 	f.downCtx = ctx.Err()
@@ -224,6 +245,7 @@ func TestRunCase(t *testing.T) {
 		name             string
 		bench            *fakeBench
 		keep             bool
+		during           []PlannedOutage
 		stopped          bool
 		expectedCalls    []string
 		expectedResult   TestResult
@@ -270,6 +292,9 @@ func TestRunCase(t *testing.T) {
 		{name: "part does not start - should take the lab down", bench: &fakeBench{addErr: boom, failing: "alby-hub"}, expectedCalls: []string{all[0], all[1], all[2], all[4]}, expectedResult: TestResult{Namespace: "a21-t"}, expectedError: "boom"},
 		{name: "app does not start - should end the watch and take the lab down", bench: &fakeBench{addErr: boom, failing: "app"}, expectedCalls: all, expectedResult: TestResult{Namespace: "a21-t"}, expectedError: "boom"},
 		{name: "lab goes away before the watch sees it - should not start the app", bench: &fakeBench{endsAtOnce: true, watchErr: ErrWatchEnded}, expectedCalls: []string{all[0], all[1], all[2], all[4]}, expectedResult: TestResult{Namespace: "a21-t"}, expectedError: "the watch ends here"},
+		{name: "part stopped during the case - should start it again before the end", bench: &fakeBench{progress: twoDone, summary: good}, during: []PlannedOutage{{Part: "alby-hub", At: time.Millisecond, For: time.Millisecond}}, expectedCalls: slices.Concat(all[:4], []string{"stop alby-hub in a21-t", "start alby-hub in a21-t"}, all[4:]), expectedResult: TestResult{Namespace: "a21-t", Verdict: Inconclusive, Actual: Outcome{2, 2, NoLight}, Summary: good, Progress: twoDone, Doubts: []string{"the app was not in the middle of a purchase while alby-hub was away, so the outage may not have mattered to it"}}},
+		{name: "part does not come back in time - should doubt the run", bench: &fakeBench{progress: twoDone, summary: good, slowStart: true}, during: []PlannedOutage{{Part: "alby-hub", For: time.Millisecond}}, expectedCalls: slices.Concat(all[:4], []string{"stop alby-hub in a21-t", "start alby-hub in a21-t"}, all[4:]), expectedResult: TestResult{Namespace: "a21-t", Verdict: Inconclusive, Actual: Outcome{2, 2, NoLight}, Summary: good, Progress: twoDone, Doubts: []string{"alby-hub did not run again before the end; watch longer with for"}}},
+		{name: "part cannot be stopped - should end the case and take the lab down", bench: &fakeBench{progress: twoDone, summary: good, stopErr: boom}, during: []PlannedOutage{{Part: "alby-hub", For: time.Millisecond}}, expectedCalls: slices.Concat(all[:4], []string{"stop alby-hub in a21-t"}, all[4:]), expectedResult: TestResult{Namespace: "a21-t", Summary: good}, expectedError: "boom"},
 		{name: "lab cannot be taken down - should say so beside the verdict", bench: &fakeBench{progress: twoDone, summary: good, downErr: boom}, expectedCalls: all, expectedResult: TestResult{Namespace: "a21-t", Verdict: Passed, Actual: Outcome{2, 2, NoLight}, Summary: good, Progress: twoDone}, expectedError: "take down a21-t: boom"},
 		{name: "stopped by the user - should still take the lab down", bench: &fakeBench{progress: twoDone, summary: good}, stopped: true, expectedCalls: all, expectedResult: TestResult{Namespace: "a21-t", Summary: good}, expectedError: "context canceled"},
 	} {
@@ -277,6 +302,7 @@ func TestRunCase(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			q := one
+			q.During = tc.during
 			if tc.stopped {
 				q.For = time.Minute
 				time.AfterFunc(20*time.Millisecond, cancel)

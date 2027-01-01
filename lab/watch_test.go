@@ -198,6 +198,9 @@ func TestManager_Watch_StoredNewestFirst(t *testing.T) {
 	w.relay.store(again, no, refused)
 	assert.Equal(t, []string{"blind a21 cannot see the messages on strfry", "watch pay_invoice " + again.ID.Hex()[:8] + " has no answer after 5s"}, w.lights(t, 2))
 	assert.Equal(t, "asked at "+again.CreatedAt.Time().Local().Format("15:04:05"), w.found[1].Evidence[0])
+	w.stop()
+	require.NoError(t, w.end(t))
+	assert.Equal(t, []lights.Payment{{Bolt11: "lnbc1", Hash: paidHash, Msat: 501000, State: lights.UnderWay, Started: again.CreatedAt.Time()}}, w.summary.Payments)
 }
 
 func TestManager_Watch_HostileRelayStopped(t *testing.T) {

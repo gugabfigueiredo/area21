@@ -44,13 +44,14 @@ type WatchOptions struct {
 
 // WatchSummary is what a watch saw. Open requests and payments had no known end when it ended, Acted has the steps of each
 // hostile relay that did something, Missed those that the app may not have met because others were there, Seen the ids of requests, Waiting the hashes of invoices that a wallet may still be
-// asked to pay, Paid of those known as paid at Until, and Restarted the parts that were started again.
+// asked to pay, Paid of those known as paid at Until, Payments what the nodes sent, and Restarted the parts that were started again.
 type WatchSummary struct {
 	Requests                    int
 	Watch, Danger, Harm, Blinds int
 	Open                        int
 	Acted, Missed               map[string][]int
 	Seen, Waiting, Paid         map[string]bool
+	Payments                    []lights.Payment
 	Restarted                   []string
 	Until                       time.Time
 	// Known tells whether a21 has ever had the connection of the app that the watch is about, so that it can tell others from it.
@@ -125,7 +126,7 @@ func (w *watcher) run(ctx context.Context) (WatchSummary, error) {
 	defer w.mu.Unlock()
 	acted, missed := w.board.Acted()
 	return WatchSummary{
-		Open: w.board.Open(), Acted: acted, Missed: missed, Seen: w.board.Seen(), Waiting: w.board.Waiting(), Restarted: w.board.Restarted(), Paid: w.board.Paid(), Until: w.board.SeenUntil(),
+		Open: w.board.Open(), Acted: acted, Missed: missed, Seen: w.board.Seen(), Waiting: w.board.Waiting(), Restarted: w.board.Restarted(), Paid: w.board.Paid(), Payments: w.board.Payments(), Until: w.board.SeenUntil(),
 		Requests: w.board.Requests(), Watch: w.board.Count(lights.Watch), Danger: w.board.Count(lights.Danger),
 		Harm: w.board.Count(lights.Harm), Blinds: w.board.Count(lights.Blind), Known: w.board.Knows(), Unmarked: w.board.Unmarked(),
 	}, ended

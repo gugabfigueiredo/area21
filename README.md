@@ -80,6 +80,7 @@ a21 up --profile core --run-id demo      # start a lab that stays
 a21 status demo                          # how each part is doing
 a21 down a21-demo                        # delete it
 a21 test testcases/payments.yaml         # test cases for payments, each in a lab of its own
+a21 test testcases/outages.yaml          # a wallet that restarts while a payment hangs
 ```
 
 When you are done with area21, this deletes the cluster, every lab and all results:
@@ -91,7 +92,7 @@ a21 cluster destroy --force
 ## Documentation
 
 - [Working with a lab](docs/labs.md): the commands for a lab, the network, several wallets and apps, Grafana
-- [Testing payments](docs/testing.md): the hostile relay, the simulated app, warning lights, test cases
+- [Testing payments](docs/testing.md): the hostile relay, the shop that waits, the simulated app, warning lights, test cases
 - [Testing your own relay](docs/own-relay.md)
 - [Architecture](docs/architecture.md): how it is built, and the rules it keeps
 - [Known issues](docs/known-issues.md) and [measurements](docs/measurements.md)

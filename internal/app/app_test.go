@@ -159,6 +159,33 @@ func TestApp_AsksOncePerWait(t *testing.T) {
 	assert.GreaterOrEqual(t, time.Since(start), 3*time.Duration(short))
 }
 
+func TestApp_Pace(t *testing.T) {
+	const pace = time.Second
+	paid := func(n int) answer { return answer{result: map[string]any{"preimage": preimage(n)}} }
+	for _, tc := range []struct {
+		name         string
+		steps        Steps
+		wallet       []answer
+		expectedGaps []time.Duration
+	}{
+		{name: "wallet answers at once, or never - should begin at the same pace", steps: Steps{{Pay: 21, Times: 3, Every: wait.Time(pace), Within: short}}, wallet: []answer{paid(0), {silent: true}, paid(2)}, expectedGaps: []time.Duration{pace, pace}},
+		{name: "next step - should not wait for the pace of its own", steps: Steps{{Pay: 21, Within: short}, {Pay: 21, Times: 2, Every: wait.Time(pace), Within: short}}, wallet: []answer{paid(0), paid(1), paid(2)}, expectedGaps: []time.Duration{0, pace}},
+		{name: "purchase takes longer than the pace - should go on at once", steps: Steps{{Pay: 21, Times: 2, Every: wait.Time(short) / 2, Within: short}}, wallet: []answer{{silent: true}, paid(1)}, expectedGaps: []time.Duration{time.Duration(short)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			relay := newRelay(t, tc.wallet...)
+			var asked []time.Time
+			relay.onRequest = func(string) { asked = append(asked, time.Now()) }
+			runApp(t, relay.settings(tc.steps), filepath.Join(t.TempDir(), "book"), "all steps done")
+			require.Len(t, asked, len(tc.expectedGaps)+1)
+			for i, gap := range tc.expectedGaps {
+				assert.InDelta(t, gap, asked[i+1].Sub(asked[i]), float64(300*time.Millisecond))
+			}
+		})
+	}
+}
+
 func TestApp_SavesBeforeItSends(t *testing.T) {
 	t.Parallel()
 	relay, book := newRelay(t, answer{silent: true}, answer{silent: true}), filepath.Join(t.TempDir(), "book")

@@ -1351,7 +1351,7 @@ func TestRunAddRemove(t *testing.T) {
 	deployment := func(name, variant string) string {
 		return `{"metadata":{"name":"` + name + `","namespace":"a21-demo"},"spec":{"template":{"metadata":{"labels":{"app.kubernetes.io/managed-by":"area21","area21.dev/relay-variant":"` + variant + `"}}}}}`
 	}
-	usagePart := "usage: add takes <lab> <part>; parts: " + strings.Join(lab.PartNames(), ", ") + ", hostile-relay, app, or your own as in up --relay"
+	usagePart := "usage: add takes <lab> <part>; parts: " + strings.Join(lab.PartNames(), ", ") + ", hostile-relay, waiting-shop, app, or your own as in up --relay"
 
 	tt := []struct {
 		name           string
@@ -1394,6 +1394,10 @@ func TestRunAddRemove(t *testing.T) {
 		{
 			name: "hostile relay with a wrong steps file - should read the file", args: []string{"add", "--kubeconfig", kc, "demo", "hostile-relay", "--steps", stepsFile}, running: []string{deployment("strfry", "strfry")},
 			expectedError: "invalid steps: step 1: delay needs wait, such as 5s", expectedStderr: "a21: preparing hostile-relay; a first build can take a minute\n",
+		},
+		{
+			name: "waiting shop for a shop on cln - should pass the time on and say what it needs", args: []string{"add", "--kubeconfig", kc, "demo", "waiting-shop", "--hold", "20s"}, running: []string{deployment("cln-alice", "")},
+			expectedError: "invalid parts: waiting-shop works with lnd only, and the shop's node in a21-demo is cln; use shop-node=lnd", expectedStderr: "a21: preparing waiting-shop; a first build can take a minute\n",
 		},
 		{name: "steps file that is not there - should say so", args: []string{"add", "--kubeconfig", kc, "demo", "hostile-relay", "--steps", kc + ".none"}, expectedError: "read steps: open " + kc + ".none: no such file or directory"},
 		{name: "stop a hostile relay - should not speak of data", args: []string{"stop", "--kubeconfig", kc, "demo", "front"}, running: []string{deployment("front", "hostile-relay")}, expectedOutput: "stopped front in a21-demo\n"},

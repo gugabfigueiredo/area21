@@ -1,0 +1,5 @@
+apiVersion: v2
+name: waiting-shop
+description: A shop for area21 that accepts a payment and takes the money later
+type: application
+version: 0.1.0

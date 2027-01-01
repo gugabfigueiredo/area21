@@ -588,6 +588,7 @@ func runAdd(ctx context.Context, args []string, stdout, stderr io.Writer, d deps
 	requireAuth := fs.Bool("require-auth", false, "require NIP-42 login on khatru")
 	inFrontOf := fs.String("in-front-of", "", "relay that "+lab.HostileRelay+" hides, by name (default: the only relay)")
 	stepsFile := fs.String("steps", "", "file with what an actor does: "+lab.AppPart+" needs one, and without one "+lab.HostileRelay+" passes on everything")
+	hold := fs.Duration("hold", 0, "how long "+lab.WaitingShop+" holds a payment before it takes the money, such as 20s")
 	keepOnFailure := fs.Bool("keep-on-failure", false, "keep the part if it does not start")
 	file := fs.String("file", "", "path to versions.yaml (defaults to embedded manifest)")
 	overrides := overrideMap{}
@@ -623,7 +624,7 @@ func runAdd(ctx context.Context, args []string, stdout, stderr io.Writer, d deps
 		fmt.Fprintf(stderr, "a21: preparing %s; a first build can take a minute\n", name)
 	}
 	env, err := mgr.Add(ctx, labNamespace(rest[0]), lab.AddOptions{
-		Part: rest[1], Name: *name, Relays: splitList(*relays), Node: *node, Wallet: *wallet, InFrontOf: *inFrontOf, Steps: steps, RequireAuth: *requireAuth, KeepOnFailure: *keepOnFailure, Manifest: m, ChartsFS: area21.ChartsFS(),
+		Part: rest[1], Name: *name, Relays: splitList(*relays), Node: *node, Wallet: *wallet, InFrontOf: *inFrontOf, Steps: steps, Hold: *hold, RequireAuth: *requireAuth, KeepOnFailure: *keepOnFailure, Manifest: m, ChartsFS: area21.ChartsFS(),
 	})
 	if err != nil {
 		return err

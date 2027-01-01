@@ -9,7 +9,6 @@ import (
 	"slices"
 
 	"github.com/gugabfigueiredo/area21/internal/app"
-	"github.com/gugabfigueiredo/area21/versions"
 	"time"
 )
 
@@ -34,11 +33,7 @@ func (m *Manager) prepareApp(ctx context.Context, kc, ns string, name string, wa
 	if err != nil {
 		return UpOptions{}, fmt.Errorf("prepare %s: %w", AppPart, err)
 	}
-	opts.Manifest.Components = maps.Clone(opts.Manifest.Components)
-	if opts.Manifest.Components == nil {
-		opts.Manifest.Components = map[string]versions.Component{}
-	}
-	opts.Manifest.Components[AppPart] = image
+	opts = withImage(opts, AppPart, image)
 	opts.app = &app.Settings{Connection: connection, Steps: steps}
 	return opts, nil
 }
@@ -72,12 +67,12 @@ func (m *Manager) deployApp(ctx context.Context, d *deployment) (string, error) 
 	if err != nil {
 		return AppPart, fmt.Errorf("%w: name the invoices: %w", ErrLabFault, err)
 	}
-	shop, software, ok := m.shop(d.kc, d.ns, d.present)
+	bill, software, ok := m.seller(d.kc, d.ns, d.present)
 	if !ok {
 		return AppPart, fmt.Errorf("%w: no shop for %s", ErrInvalidParts, name)
 	}
 	for i, sat := range settings.Steps.Prices() {
-		invoice, err := shop.invoice(ctx, fmt.Sprintf("a21-%s-%s-%d", name, batch[:8], i+1), sat)
+		invoice, err := bill(ctx, fmt.Sprintf("a21-%s-%s-%d", name, batch[:8], i+1), sat)
 		if err != nil {
 			return software, err
 		}
@@ -105,12 +100,13 @@ func (m *Manager) deployApp(ctx context.Context, d *deployment) (string, error) 
 }
 
 // Purchase is one purchase that the app sent a request to pay for. Belief is the last thing it held true about the payment,
-// and Over is when it was done with it, or zero.
+// Asked is when its first request went out, and Over when it was done with it, or zero.
 type Purchase struct {
 	Number  int
 	Invoice string
 	Belief  app.Belief
 	Because string
+	Asked   time.Time
 	Over    time.Time
 }
 
@@ -166,7 +162,7 @@ func readProgress(raw []byte) Progress {
 				out.Sent = append(out.Sent, line.Request)
 			}
 			if line.Method == "pay_invoice" && p == nil {
-				asked[line.Purchase] = &Purchase{Number: line.Purchase, Invoice: line.Invoice}
+				asked[line.Purchase] = &Purchase{Number: line.Purchase, Invoice: line.Invoice, Asked: line.Time}
 			}
 		case line.Msg == "received" && line.Accepted != nil && !*line.Accepted:
 			out.Refused[line.Request] = line.Says

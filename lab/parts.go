@@ -35,13 +35,14 @@ const (
 	RoleRelay      Role = "relay"
 	RoleZap        Role = "zap"
 	RoleWallet     Role = "wallet"
+	RoleShop       Role = "shop"
 	RoleApp        Role = "app"
 )
 
 // named has the roles of which a lab can have many, each part with a name of its own.
 var named = []Role{RoleWalletNode, RoleRelay, RoleWallet, RoleApp}
 
-var deployOrder = []Role{RoleChain, RoleShopNode, RoleWalletNode, RoleRelay, RoleZap, RoleWallet, RoleApp}
+var deployOrder = []Role{RoleChain, RoleShopNode, RoleWalletNode, RoleRelay, RoleZap, RoleWallet, RoleShop, RoleApp}
 
 // ErrInvalidParts reports a list of parts that cannot form a lab.
 var ErrInvalidParts = errors.New("invalid parts")
@@ -68,6 +69,7 @@ func partSpecs() []Part {
 func actorSpecs() []Part {
 	return []Part{
 		{Name: HostileRelay, Role: RoleRelay},
+		{Name: WaitingShop, Role: RoleShop, Needs: []Role{RoleShopNode}},
 		{Name: AppPart, Role: RoleApp, Needs: []Role{RoleShopNode, RoleWallet}},
 	}
 }
@@ -101,6 +103,8 @@ func formParts(found []Part) (Parts, error) {
 		switch part.Name {
 		case HostileRelay:
 			return nil, fmt.Errorf("%w: %s stands in front of a relay that runs; add it to the running lab", ErrInvalidParts, HostileRelay)
+		case WaitingShop:
+			return nil, fmt.Errorf("%w: %s sells for a node that runs; add it to the running lab", ErrInvalidParts, WaitingShop)
 		case AppPart:
 			return nil, fmt.Errorf("%w: %s uses a wallet that runs; add it to the running lab", ErrInvalidParts, AppPart)
 		}

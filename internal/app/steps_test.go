@@ -22,8 +22,12 @@ func TestSteps_Validate(t *testing.T) {
 		{name: "amount too large - should refuse", input: Steps{{Pay: 100_000_001}}, expectedError: "step 1: pay 100000001 is not from 1 to 100000000 sat"},
 		{name: "negative times - should refuse", input: Steps{{Pay: 1, Times: -1}}, expectedError: "step 1: times and tries cannot be negative"},
 		{name: "negative tries - should refuse", input: Steps{{Pay: 1, NoAnswer: Ask, Tries: -1}}, expectedError: "step 1: times and tries cannot be negative"},
-		{name: "negative wait - should refuse", input: Steps{{Pay: 1, Wait: -1}}, expectedError: "step 1: wait and within cannot be negative"},
-		{name: "negative within - should refuse", input: Steps{{Pay: 1, Within: -1}}, expectedError: "step 1: wait and within cannot be negative"},
+		{name: "negative wait - should refuse", input: Steps{{Pay: 1, Wait: -1}}, expectedError: "step 1: wait, every and within cannot be negative"},
+		{name: "negative within - should refuse", input: Steps{{Pay: 1, Within: -1}}, expectedError: "step 1: wait, every and within cannot be negative"},
+		{name: "purchases at a pace - should accept them", input: Steps{{Pay: 1, Times: 2, Every: 1}}},
+		{name: "negative pace - should refuse", input: Steps{{Pay: 1, Times: 2, Every: -1}}, expectedError: "step 1: wait, every and within cannot be negative"},
+		{name: "pace of one purchase - should refuse", input: Steps{{Pay: 1, Every: 1}}, expectedError: "step 1: every is the time from one purchase to the next; set times to 2 or more"},
+		{name: "pace and a wait - should refuse", input: Steps{{Pay: 1, Times: 2, Every: 1, Wait: 1}}, expectedError: "step 1: wait and every both say when the next purchase begins; set one of them"},
 		{name: "buying again - should refuse, because no app of the lab makes that mistake", input: Steps{{Pay: 1, NoAnswer: "new-invoice"}}, expectedError: `step 1: no-answer "new-invoice" is not known (valid: give-up, ask, same-invoice)`},
 		{name: "unknown reaction - should list the valid ones", input: Steps{{Pay: 1, NoAnswer: "panic"}}, expectedError: `step 1: no-answer "panic" is not known (valid: give-up, ask, same-invoice)`},
 		{name: "tries without a reaction - should refuse", input: Steps{{Pay: 1, Tries: 2}}, expectedError: "step 1: tries says how often to ask, or to pay again; set no-answer too"},
@@ -52,4 +56,9 @@ func TestSteps_Purchases(t *testing.T) {
 	}, input.purchases())
 	assert.Equal(t, []int{5, 7, 7}, input.Prices())
 	assert.Equal(t, 30*time.Second, time.Duration(defaultWithin))
+}
+
+func TestSteps_Pauses(t *testing.T) {
+	steps := Steps{{Pay: 1, Wait: 2}, {Pay: 1, Times: 3, Wait: 5}, {Pay: 1, Times: 4, Every: 100}}
+	assert.Equal(t, time.Duration(317), steps.Pauses())
 }

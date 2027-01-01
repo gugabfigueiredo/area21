@@ -1,0 +1,30 @@
+# A shop that takes its time, as an escrow does, needs LND: shop-node stays lnd. The node behind the wallet can be lnd or cln.
+# The shop takes the money 15s after it arrived, and a wallet has to know of it 30s after the app asked it to pay.
+# A purchase begins every 45s, however the one before it ended, so each restart comes about 5s after a request to pay.
+# There are six, because a wallet that loses a payment when it stops does not do so every time.
+parts: {chain: bitcoind, shop-node: lnd, wallet-node: lnd, relay: strfry}
+for: 275s
+
+cases:
+  - name: shop takes the money late - should learn that it was paid
+    add:
+      - part: alby-hub
+      - {part: waiting-shop, hold: 15s}
+    app:
+      - {pay: 21, times: 6, every: 45s, within: 10s, no-answer: ask, tries: 3}
+    expected: {paid: 6, believed-paid: 6, worst-light: danger}
+
+  - name: wallet restarts while a payment hangs - should learn that it was paid
+    add:
+      - part: alby-hub
+      - {part: waiting-shop, hold: 15s}
+    app:
+      - {pay: 21, times: 6, every: 45s, within: 10s, no-answer: ask, tries: 3}
+    during:
+      - {at: 5s, stop: wallet, for: 1s}
+      - {at: 50s, stop: wallet, for: 1s}
+      - {at: 95s, stop: wallet, for: 1s}
+      - {at: 140s, stop: wallet, for: 1s}
+      - {at: 185s, stop: wallet, for: 1s}
+      - {at: 230s, stop: wallet, for: 1s}
+    expected: {paid: 6, believed-paid: 6, worst-light: danger}

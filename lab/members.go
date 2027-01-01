@@ -45,6 +45,7 @@ var (
 // Name gives a node, relay, wallet or app an address of its own. Relays names the relays a wallet uses; the only relay when empty.
 // Node is the Lightning node behind a wallet or zap service, and Wallet the wallet of an app; the only one when empty.
 // InFrontOf is the relay that HostileRelay hides, the only one when empty. Steps is a steps file in YAML for HostileRelay or AppPart.
+// Hold is how long WaitingShop waits before it takes the money of a payment.
 type AddOptions struct {
 	Part          string
 	Name          string
@@ -53,6 +54,7 @@ type AddOptions struct {
 	Wallet        string
 	InFrontOf     string
 	Steps         []byte
+	Hold          time.Duration
 	RequireAuth   bool
 	KeepOnFailure bool
 	Manifest      versions.Manifest
@@ -286,6 +288,11 @@ func (m *Manager) Add(ctx context.Context, namespace string, opts AddOptions) (E
 			return Env{}, err
 		}
 	}
+	if part.Role == RoleShop {
+		if up, err = m.prepareWaitingShop(ctx, kc, up, opts.Hold); err != nil {
+			return Env{}, err
+		}
+	}
 	if up.Parts.local() != nil {
 		up.link = &localLink{relay: part.Name, owner: up.Parts.local().owner}
 	}
@@ -410,6 +417,9 @@ func checkAddition(ns string, present members, part Part, persistent bool) error
 		return fmt.Errorf("%w: %s needs %s, which %s does not have; add it first", ErrInvalidParts, part.Name, strings.Join(missing, " and "), ns)
 	}
 	if err := checkRunning(ns, present, "add "+part.Name, slices.Concat(sharedNeeds(part), channelPeers(part.Role))); err != nil {
+		return err
+	}
+	if err := checkSeller(ns, present, part); err != nil {
 		return err
 	}
 	if replaceable(part.Role) {
@@ -658,7 +668,7 @@ func partReleases(role Role, name string) (releases, secrets []string) {
 		return []string{zapNode}, []string{zapSecretName}
 	case RoleWallet:
 		return []string{name}, []string{name + secretsSuffix, name + connectionsSuffix}
-	case RoleApp:
+	case RoleShop, RoleApp:
 		return []string{name}, []string{name + secretsSuffix}
 	}
 	return nil, nil

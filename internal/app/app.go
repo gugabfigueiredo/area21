@@ -124,7 +124,12 @@ func (a *App) Run(ctx context.Context) error {
 	}
 	defer links.Wait()
 	defer cancel()
-	for _, p := range a.purchases {
+	var began time.Time
+	for i, p := range a.purchases {
+		if i > 0 && a.purchases[i-1].step == p.step {
+			pause(ctx, time.Until(began.Add(time.Duration(p.Every))))
+		}
+		began = time.Now()
 		if err := a.buy(ctx, p); err != nil {
 			return err
 		}

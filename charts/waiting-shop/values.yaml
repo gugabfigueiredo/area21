@@ -1,0 +1,13 @@
+image:
+  repository: area21/waiting-shop
+  tag: ""
+
+name: waiting-shop
+node: lnd-shop
+lndPort: 8080
+hold: 20s
+secretName: waiting-shop-secrets
+
+dns:
+  server: ""
+  domain: example.com

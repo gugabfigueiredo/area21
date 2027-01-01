@@ -3,6 +3,7 @@
 package lights
 
 import (
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -389,6 +390,20 @@ func (b *Board) Paid() map[string]bool {
 		out[hash] = true
 	}
 	return out
+}
+
+// Payments has what the nodes say about every payment that they sent.
+func (b *Board) Payments() []Payment {
+	var out []Payment
+	for _, node := range slices.Sorted(maps.Keys(b.reports)) {
+		out = append(out, b.reports[node].Payments...)
+	}
+	return out
+}
+
+// Hangs tells whether the payment was surely under way at t.
+func (p Payment) Hangs(t time.Time) bool {
+	return !p.begunAfter(t) && (p.State == UnderWay || p.Ended.After(t))
 }
 
 // Pass takes in a line of the log of a hostile relay.

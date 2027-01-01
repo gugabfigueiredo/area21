@@ -40,6 +40,7 @@ steps:
   - pay: 21                  # sat, for one invoice of the shop
     times: 3                 # purchases like this one, one after another; default 1
     wait: 5s                 # before each of them; default 0s
+    # every: 1m              # instead of wait: from the start of one purchase to the start of the next, at least
     within: 10s              # how long each try may take, reaching a relay included; default 30s
     no-answer: same-invoice  # what it does then; default give-up
     tries: 2                 # how often it does that; default 1
@@ -59,6 +60,18 @@ kubectl --kubeconfig ~/.config/area21/kubeconfig.yaml -n a21-demo exec -c lnd de
 ```
 
 It has a connection of its own to the wallet, which may spend 10,000 sat in total, and uses the relays named in it. It remembers what it did over `stop` and `start`: a request that was waiting for its answer counts as not answered, and nothing done is done again. To run other steps, remove it and add it again. All its invoices, 50 at most, are made when it is added.
+
+## A Shop That Takes The Money Later
+
+`waiting-shop` sells for the shop's node. It accepts a payment, holds it for a while and only then takes the money, as an escrow does. Until it does, the payment hangs, and a wallet can say neither yes nor no:
+
+```bash
+a21 up --parts bitcoind,shop-node=lnd,lnd,strfry,alby-hub --run-id demo
+a21 add demo waiting-shop --hold 20s   # from 1s to 1h
+a21 add demo app --steps buy.yaml
+```
+
+Apps that are added after it get their invoices from it; an app that was there before keeps those it has. It needs LND as the shop's node, because Core Lightning has no such invoices of its own. The time counts from when LND accepted the last part of a payment. It holds the invoice key of LND, which cannot pay, and it leaves alone the invoices it did not make. It goes on after `stop` and `start`. While it is stopped nobody takes the money. Removed, it takes its secrets along, also when you add it again: what hangs then hangs until LND returns it, which takes more blocks than a lab makes by itself, and an app that still has invoices of it has to be added again too. Its log says when it holds a payment and when it took the money.
 
 ## Warning Lights
 
@@ -125,13 +138,24 @@ cases:
 
 `add` also takes neighbours, with `name`, `node` and `wallet` as in [Neighbours](labs.md#neighbours); an app there needs a name and its `steps`. A case judges only the app under `app:`. A neighbour that shares a hostile relay with the app can use up a step with `times`; then the case is inconclusive, so give the neighbour another relay or the step more turns. On a relay that the app does not use, a step may meet anybody: such a case asks whether the app notices the trouble of others. When the lab has several wallets, `wallet:` beside `app:` names the one it uses; `testcases/payments.yaml` ends with such a case. In Grafana the lights about neighbours are in the list of a run, and not in the counts by colour, except the few that came on before `a21` could tell; a run says how many those were.
 
+`during` stops a part while the case runs and starts it again, one or more times:
+
+```yaml
+    during:
+      - {at: 5s, stop: wallet, for: 3s}  # at: after the app was started; for: until a21 starts it again
+```
+
+`stop` takes the name of a part, or its job when one part alone does it, so that the case still holds with another part there. Relays and Lightning nodes cannot be stopped in a case yet, because `a21` learns from them what happened, and neither can the app under test. A part needs some seconds to stop and to get ready, so it is away longer than `for`. With `waiting-shop` in the lab, a restart counts only when a payment of the app was under way until the part was gone, by what the nodes say; otherwise the case is inconclusive. Without it, `a21` can only tell whether the app was in the middle of a purchase.
+
+Outages run by the clock and not by what the app does, so give the app a pace with `every` when there are several: without it, a purchase that ends early moves all later ones. `testcases/outages.yaml` uses this: the app buys six times, and during each payment the wallet restarts while `waiting-shop` holds the money. Six times, because such a fault can depend on a race inside the wallet, and one good run would prove little. The shop takes the money 15 s after it arrived, and a wallet has to know of it 30 s after the app asked. The app begins a purchase every 45 s, so each restart falls into its payment whatever the wallet said about the one before. The case before it is the same without the restarts, so the two together tell whether they make the difference. `--use wallet-node=cln` runs both with the wallet on Core Lightning.
+
 A name has the form `<scenario> - should <expectation>`. `paid` counts the purchases whose money reached the shop, `believed-paid` those that the app takes for paid, and `worst-light` is the worst [light](#warning-lights) that may come on: `none`, `watch` or `danger`. Above, `danger` is right even for a good app: the shop is paid while the app does not know yet, which would mislead a poor one.
 
 | A case ends as | When | Exit code |
 |---|---|---|
 | `PASSED` | all is as expected | 0 |
 | `FAILED` | a light was worse, a count differs, or the app was wrong about a purchase it should have been right about | 3 |
-| `INCONCLUSIVE` | the run may not show what happened: a step of the hostile relay never acted, or only on others than the app, the app did not get through its purchases, a payment may still go through, the app was started again, or a21 could not see everything | 4 |
+| `INCONCLUSIVE` | the run may not show what happened: a step of the hostile relay never acted, or only on others than the app, the app did not get through its purchases, a payment may still go through, the app was started again, a part that was stopped did not run again, or was away while no payment of the app could be hurt by it, or a21 could not see everything | 4 |
 
 With several cases, one that failed decides the exit code, then one that is inconclusive. 1 means that `a21` could not run a case, and it stops there; 2 that the command is wrong, also when a change does not fit. A part that is not ready for a moment, for example because this machine is overloaded, lights `WATCH` and so fails a case with `worst-light: none`; the light names the part. `--keep` leaves the lab running, for one case. The app can spend 10,000 sat in all; beyond that its wallet refuses.
 

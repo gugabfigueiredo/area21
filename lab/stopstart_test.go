@@ -50,6 +50,7 @@ func TestManager_Stop(t *testing.T) {
 		{name: "relay a wallet of an older lab uses - should name the wallet", running: []string{strfry, walletJSON("ws://strfry:7777")}, part: "strfry", expectedOutput: Stopped{Part: "strfry", UsedBy: []string{"alby-hub"}}, expectedCalls: []string{scaleCall("0", "strfry"), podsGoneCall("strfry")}},
 		{name: "one user already stopped - should name the other alone", running: []string{bitcoind, stoppedJSON(alice), bob, lnd}, part: "bitcoind", expectedOutput: Stopped{Part: "bitcoind", UsedBy: []string{"lnd"}}, expectedCalls: []string{scaleCall("0", "bitcoind"), podsGoneCall("bitcoind")}},
 		{name: "already stopped - should finish what is left", running: []string{stoppedJSON(strfry)}, part: "strfry", expectedOutput: Stopped{Part: "strfry"}, expectedCalls: []string{scaleCall("0", "strfry"), podsGoneCall("strfry")}},
+		{name: "waiting shop - should not speak of data", running: []string{deploymentJSON("a21-demo", "waiting-shop", "", "x:1")}, part: "waiting-shop", expectedOutput: Stopped{Part: "waiting-shop"}, expectedCalls: []string{scaleCall("0", "waiting-shop"), podsGoneCall("waiting-shop")}},
 		{name: "part without a volume - should say it forgets", running: []string{khatru}, part: "khatru", expectedOutput: Stopped{Part: "khatru", Forgets: true}, expectedCalls: []string{scaleCall("0", "khatru"), podsGoneCall("khatru")}},
 		{name: "part of an older a21 - should refuse instead of losing its data", running: []string{old}, part: "strfry", expectedError: "invalid parts: strfry was added by an older a21 without a volume, so stopping it would lose its data; remove it and add it again"},
 		{name: "program on this machine - should leave it to its owner", running: []string{local}, part: "local-relay", expectedError: "part is held by the a21 command that connects it: local-relay runs on this machine, so stop and start your own program; the lab keeps its address"},
@@ -112,11 +113,22 @@ func TestManager_Start(t *testing.T) {
 		})
 	}
 
-	t.Run("never gets ready - should report it", func(t *testing.T) {
-		runner := labScript([]string{strfry}, map[string][]scriptedReply{readyCall("strfry"): {{err: refused}}})
-		err := NewManager(runner, Options{Kubeconfig: membersKC}).Start(context.Background(), "a21-demo", "strfry")
-		require.EqualError(t, err, "start strfry: refused")
-	})
+	for _, tc := range []struct {
+		name          string
+		replies       map[string][]scriptedReply
+		expectedError string
+		expectedBlame bool
+	}{
+		{name: "never gets ready - should be the trouble of the part", replies: map[string][]scriptedReply{readyCall("strfry"): {{err: errors.New("error: timed out waiting for the condition on deployments/strfry")}}}, expectedError: "start strfry: error: timed out waiting for the condition on deployments/strfry", expectedBlame: true},
+		{name: "cluster does not answer while it waits - should not blame the part", replies: map[string][]scriptedReply{readyCall("strfry"): {{err: refused}}}, expectedError: "start strfry: refused"},
+		{name: "cluster refuses to scale - should not blame the part", replies: map[string][]scriptedReply{scaleCall("1", "strfry"): {{err: refused}}}, expectedError: "start strfry: refused"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := NewManager(labScript([]string{strfry}, tc.replies), Options{Kubeconfig: membersKC}).Start(context.Background(), "a21-demo", "strfry")
+			require.EqualError(t, err, tc.expectedError)
+			assert.Equal(t, tc.expectedBlame, errors.As(err, new(partFailure)))
+		})
+	}
 }
 
 func TestManager_StopStart_Interrupted(t *testing.T) {

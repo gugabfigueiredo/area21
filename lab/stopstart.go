@@ -35,7 +35,7 @@ func (m *Manager) Stop(ctx context.Context, namespace, name string) (Stopped, er
 		if err := m.waitPodsGone(ctx, kc, ns, releases); err != nil {
 			return changeFailure(ctx, "stop", part.name, err)
 		}
-		out = Stopped{Part: part.name, Forgets: !part.keepsData && part.component != HostileRelay}
+		out = Stopped{Part: part.name, Forgets: !part.keepsData && part.component != HostileRelay && part.component != WaitingShop}
 		for _, user := range present.usersOf(part) {
 			if m, ok := present.named(user); ok && !m.stopped {
 				out.UsedBy = append(out.UsedBy, user)
@@ -66,6 +66,10 @@ func (m *Manager) Start(ctx context.Context, namespace, name string) error {
 		for _, release := range releases {
 			if err := m.watched(ctx, kc, ns, release, func(ctx context.Context) error {
 				_, err := m.runner.Run(ctx, "kubectl", m.kubectlArgs(kc, "-n", ns, "wait", "--for=jsonpath={.status.readyReplicas}=1", "deployment/"+release, "--timeout="+startTimeout)...)
+				// WHY: kubectl wait has no exit code of its own for a condition that did not come true in time https://kubernetes.io/docs/reference/kubectl/generated/kubectl_wait/
+				if err != nil && strings.Contains(err.Error(), "timed out waiting for the condition") {
+					return partFailure{err}
+				}
 				return err
 			}); err != nil {
 				return changeFailure(ctx, "start", part.name, err)

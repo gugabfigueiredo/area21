@@ -71,6 +71,7 @@ type UpOptions struct {
 
 	link *localLink
 	app  *app.Settings
+	hold time.Duration
 }
 
 // DownOptions configures teardown guards for a namespace deletion.

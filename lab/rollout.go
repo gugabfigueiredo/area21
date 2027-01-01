@@ -30,6 +30,11 @@ var (
 	}
 )
 
+// partFailure is an error that was seen at the part itself, and not on the way to it.
+type partFailure struct{ error }
+
+func (f partFailure) Unwrap() error { return f.error }
+
 type podFailure struct {
 	pod       string
 	container string
@@ -105,7 +110,7 @@ func (m *Manager) watchRollout(ctx context.Context, done <-chan struct{}, kc, ns
 			continue
 		}
 		if failure.reason == crashLoop {
-			return fmt.Errorf("%s keeps crashing: %s", failure.program(release), m.crashReason(ctx, kc, ns, failure))
+			return partFailure{fmt.Errorf("%s keeps crashing: %s", failure.program(release), m.crashReason(ctx, kc, ns, failure))}
 		}
 		if failingSince.IsZero() {
 			failingSince = time.Now()

@@ -110,6 +110,8 @@ func (m *Manager) deployPart(ctx context.Context, d *deployment, part Part) (str
 	case RoleWallet:
 		t := walletTarget{kc: d.kc, ns: d.ns, name: part.Name, node: d.uses, software: d.usedSoftware(), charts: d.charts, manifest: d.opts.Manifest, relays: relayURLs(d.relays)}
 		return string(d.opts.Wallet), m.deployWallet(ctx, d.opts.Wallet, t, &d.creds)
+	case RoleShop:
+		return m.deployWaitingShop(ctx, d)
 	case RoleApp:
 		return m.deployApp(ctx, d)
 	}
