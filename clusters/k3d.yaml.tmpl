@@ -6,6 +6,8 @@ servers: 1
 agents: 1
 image: {{ .Image }}
 subnet: auto
+kubeAPI:
+  hostIP: 127.0.0.1
 ports:
   - port: 127.0.0.1:21080:80
     nodeFilters:

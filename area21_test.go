@@ -21,6 +21,7 @@ func TestRenderK3dConfig(t *testing.T) {
 	assert.Contains(t, text, "name: dev2")
 	assert.Contains(t, text, "image: rancher/k3s:v1.32.2-k3s1")
 	assert.Contains(t, text, "\nsubnet: auto\n")
+	assert.Contains(t, text, "\nkubeAPI:\n  hostIP: 127.0.0.1\n")
 	assert.Contains(t, text, "updateDefaultKubeconfig: false")
 	assert.Contains(t, text, "switchCurrentContext: false")
 

@@ -20,7 +20,7 @@ Small defects and limits that were found, judged not to block, and left. Read th
 
 - `internal/hostile`: a visit stays open while the relay behind is frozen and its buffers are full, also when the client is gone, until that relay reads again or ends. A step that can never act only because of several earlier steps together is accepted.
 - NIP-47 lets a request carry an `expiration`, after which the wallet ignores it. The simulated app sends none, so a request that a relay holds back can still be paid hours later (Alby Hub ignores those older than 6 hours).
-- `lab/members.go` knows parts by the name of their deployment (found by reading, not by running). A relay of your own that is called `app` and was added by an older a21 is read as the simulated app, and a part file with that name is refused; give it another `--name`. `rm` of a relay does not name the app as its user once the wallet is gone, because the app's relays are read from the wallet.
+- `lab/members.go` knows parts by the name of their deployment. A relay of your own that is called `app` and was added by an older a21 is read as the simulated app, and a part file with that name is refused; give it another `--name`. `rm` of a relay does not name the app as its user once the wallet is gone, because the app's relays are read from the wallet.
 
 ## Starting, adding and blaming parts
 
