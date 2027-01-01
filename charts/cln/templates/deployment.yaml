@@ -18,6 +18,7 @@ spec:
       labels:
         app.kubernetes.io/name: {{ .Values.nodeName }}
         app.kubernetes.io/component: cln
+        area21.dev/role: {{ .Values.role | quote }}
         app.kubernetes.io/managed-by: area21
       annotations:
         kubectl.kubernetes.io/default-container: lightningd
@@ -95,6 +96,10 @@ spec:
             - --clnrest-port={{ .Values.ports.rest }}
             - --clnrest-protocol={{ .Values.clnrest.protocol }}
             - --grpc-port={{ .Values.ports.grpc }}
+            {{- if eq .Values.role "wallet-node" }}
+            # WHY: gRPC answers only its own machine by default, and a wallet is another one https://docs.corelightning.org/docs/grpc
+            - --grpc-host=0.0.0.0
+            {{- end }}
             {{- if .Values.developerFlags }}
             - --developer
             - --allow-deprecated-apis=true
@@ -104,6 +109,10 @@ spec:
           ports:
             - name: p2p
               containerPort: {{ .Values.ports.p2p }}
+            {{- if eq .Values.role "wallet-node" }}
+            - name: grpc
+              containerPort: {{ .Values.ports.grpc }}
+            {{- end }}
           volumeMounts:
             - name: data
               mountPath: /root/.lightning

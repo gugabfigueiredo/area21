@@ -15,12 +15,13 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestManager_BootstrapLND(t *testing.T) {
+func TestManager_DeployWalletNode_LND(t *testing.T) {
 	synced := map[string]string{
 		"lncli --network=regtest newaddress p2wkh":                           `{"address":"bcrt1qlnd"}`,
 		"lncli --network=regtest getinfo":                                    `{"identity_pubkey":"02lnd","synced_to_chain":true,"block_height":119}`,
 		"lncli --network=regtest walletbalance":                              `{"confirmed_balance":"1000000000"}`,
 		"lncli --network=regtest listchannels":                               `{"channels":[{"active":true,"remote_pubkey":"03alice"}]}`,
+		"lightning-cli --network=regtest listfunds":                          `{"outputs":[{"status":"confirmed"}]}`,
 		"lightning-cli --network=regtest listpeerchannels":                   `{"channels":[{"state":"CHANNELD_NORMAL","peer_id":"02lnd"}]}`,
 		"bitcoin-cli -datadir=/home/bitcoin/.bitcoin -regtest getblockcount": "119\n",
 		"bitcoin-cli -datadir=/home/bitcoin/.bitcoin -regtest getnewaddress": "bcrt1qminer\n",
@@ -84,9 +85,12 @@ func TestManager_BootstrapLND(t *testing.T) {
 	for _, tc := range tt {
 		t.Run(tc.name, func(t *testing.T) {
 			runner := &execRunnerStub{replies: synced, overrides: tc.replies, failOn: tc.failOn}
-			output := Credentials{CLNAlicePubKey: tc.alice}
-			err := NewManager(runner, Options{}).bootstrapLND(context.Background(), "/tmp/kc.yaml", "a21-demo", "lnd", &output)
-			output.CLNAlicePubKey = ""
+			d := &deployment{kc: "/tmp/kc.yaml", ns: "a21-demo", shopPub: tc.alice, opts: UpOptions{Manifest: versions.Manifest{Components: map[string]versions.Component{"lnd": {}, "bitcoind": {}}}}}
+			if tc.alice != "" {
+				d.present = members{{name: clnNode, component: clnNode, role: RoleShopNode}}
+			}
+			err := NewManager(runner, Options{}).deployWalletNode(context.Background(), d, Part{Name: lndNode, Role: RoleWalletNode})
+			output := d.creds
 			if tc.expectedError != nil {
 				require.EqualError(t, err, tc.expectedError.Error())
 			} else {
@@ -229,8 +233,8 @@ func TestManager_LNDFailure(t *testing.T) {
 
 	for _, tc := range tt {
 		t.Run(tc.name, func(t *testing.T) {
-			runner := &execRunnerStub{failOn: tc.failOn, replies: map[string]string{bitcoind: "119", "lightning-cli --network=regtest getinfo": `{"id":"03cln"}`}}
-			err := NewManager(runner, Options{}).deployFailure(context.Background(), &deployment{kc: "/tmp/kc.yaml", ns: "a21-demo", adding: Part{Name: "lnd", Role: RoleWalletNode}}, "lnd", tc.cause)
+			runner := &execRunnerStub{failOn: tc.failOn, replies: map[string]string{bitcoind: "119", "lightning-cli --network=regtest getinfo": `{"id":"03cln"}`, "lncli --network=regtest getinfo": `{"identity_pubkey":"02lnd"}`}}
+			err := NewManager(runner, Options{}).deployFailure(context.Background(), &deployment{kc: "/tmp/kc.yaml", ns: "a21-demo", present: members{{name: clnNode, component: clnNode, role: RoleShopNode}}, adding: Part{Name: "lnd", Role: RoleWalletNode}}, "lnd", tc.cause)
 			require.EqualError(t, err, tc.expectedError.Error())
 			var output *DeployError
 			require.ErrorAs(t, err, &output)
@@ -263,6 +267,7 @@ type execRunnerStub struct {
 	mu        sync.Mutex
 	calls     []string
 	releases  []string
+	roles     []string
 	peers     []string
 	stdin     []byte
 	inputs    [][]byte
@@ -299,6 +304,11 @@ func (r *execRunnerStub) Run(_ context.Context, name string, args ...string) ([]
 		r.releases = append(r.releases, args[2])
 		if last := args[len(args)-1]; strings.HasPrefix(last, "bitcoind.peers=") {
 			r.peers = append(r.peers, args[2]+" "+last)
+		}
+		for _, arg := range args {
+			if role, ok := strings.CutPrefix(arg, "role="); ok {
+				r.roles = append(r.roles, args[2]+" "+role)
+			}
 		}
 		if r.failOn == "helm "+args[2] {
 			return nil, errors.New("refused")

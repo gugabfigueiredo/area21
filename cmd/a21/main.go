@@ -523,12 +523,12 @@ func printParts(stdout io.Writer, env lab.Env) {
 		fmt.Fprintf(stdout, "bitcoind_rpc_login=kubectl --kubeconfig %s -n %s exec deploy/bitcoind -- cat /home/bitcoin/.bitcoin/regtest/.cookie\n", env.Kubeconfig, env.Namespace)
 		fmt.Fprintf(stdout, "port_forward_bitcoind=kubectl --kubeconfig %s -n %s port-forward deployment/bitcoind :18443 :28332 :28333\n", env.Kubeconfig, env.Namespace)
 	}
-	if env.Parts.Has(lab.RoleShopNode) {
+	if env.Parts.Software(lab.RoleShopNode) == "cln" {
 		fmt.Fprintf(stdout, "cln_alice_pubkey=%s cln_alice_rune=%s\n", env.Credentials.CLNAlicePubKey, env.Credentials.CLNAliceRune)
 		fmt.Fprintf(stdout, "cln_bob_pubkey=%s cln_bob_rune=%s\n", env.Credentials.CLNBobPubKey, env.Credentials.CLNBobRune)
 		fmt.Fprintf(stdout, "port_forward_cln=kubectl --kubeconfig %s -n %s port-forward deployment/cln-alice :7171\n", env.Kubeconfig, env.Namespace)
 	}
-	if node := env.Parts.Filling(lab.RoleWalletNode); node != "" {
+	if node := env.Parts.Filling(lab.RoleWalletNode); env.Parts.Software(lab.RoleWalletNode) == "lnd" {
 		fmt.Fprintf(stdout, "lnd_pubkey=%s\n", env.Credentials.LNDPubKey)
 		fmt.Fprintf(stdout, "lnd_macaroon_hex=kubectl --kubeconfig %s -n %s exec deploy/%s -c lnd -- cat /root/.lnd/data/chain/bitcoin/regtest/admin.macaroon | od -An -v -tx1 | tr -d ' \\n'\n", env.Kubeconfig, env.Namespace, node)
 		fmt.Fprintf(stdout, "lnd_tls_cert=kubectl --kubeconfig %s -n %s exec deploy/%s -c lnd -- cat /root/.lnd/tls.cert\n", env.Kubeconfig, env.Namespace, node)

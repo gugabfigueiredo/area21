@@ -23,6 +23,8 @@ const (
 
 	patience = 5 * time.Second
 	settling = time.Second
+	// lag is how much later than the node a21 may see the request that started a payment
+	lag = 250 * time.Millisecond
 )
 
 var unjudged = []string{"multi_pay_invoice", "pay_keysend", "multi_pay_keysend"}
@@ -426,15 +428,19 @@ func (b *Board) endedAt(hash string) time.Time {
 	return b.invoices[hash].fact.PaidAt
 }
 
-// judgeLate goes by the time at the node, because a21 may have looked later.
+// judgeLate goes by the time at the node, because a21 may have looked later. A rounded time counts as late when it may have been.
 func (b *Board) judgeLate(p *purchase, now time.Time) {
 	ended := b.endedAt(p.hash)
-	waited := ended.Sub(p.last().at)
+	rounded, upTo := b.payments[p.hash].fact.Rounded, ""
+	waited := ended.Add(rounded).Sub(p.last().at)
 	if ended.IsZero() || waited < patience {
 		return
 	}
+	if rounded > 0 {
+		upTo = "up to "
+	}
 	b.endanger(p, "late", ended, Light{
-		Level: Danger, At: now, What: fmt.Sprintf("the invoice was paid %s after the app asked, when many no longer wait", waited.Round(time.Second)), Who: b.whoBuys(p),
+		Level: Danger, At: now, What: fmt.Sprintf("the invoice was paid %s%s after the app asked, when many no longer wait", upTo, waited.Round(time.Second)), Who: b.whoBuys(p),
 		Evidence: append([]string{p.last().name() + " was asked at " + hour(p.last().at), b.proofOf(p.hash)}, p.last().troubles("the request")...),
 		Next:     "an app that gave up by then has told its user that it failed, or has paid with a new invoice",
 	})
@@ -467,9 +473,15 @@ func (b *Board) isWrong(p *purchase, no told) bool {
 
 // begunLater tells that a no was right when it was said: one of these requests came after it, and so did the payment.
 func (b *Board) begunLater(hash string, no told, requests []*event) bool {
-	asked := slices.ContainsFunc(requests, func(e *event) bool { return e != no.request && !e.at.Before(no.at) })
 	payment, sent := b.payments[hash]
-	return asked && (!sent || payment.fact.Started.After(no.at))
+	if sent && !payment.fact.begunAfter(no.at) {
+		return false
+	}
+	doubtful := sent && !payment.fact.Started.After(no.at)
+	latest := payment.fact.Started.Add(payment.fact.Rounded + lag)
+	return slices.ContainsFunc(requests, func(e *event) bool {
+		return e != no.request && !e.at.Before(no.at) && (!doubtful || !e.at.After(latest))
+	})
 }
 
 // judgeOnItsWay lights when the wallet said no about an invoice while a relay still holds back a request that may pay it.
@@ -632,14 +644,16 @@ func (b *Board) isSettled(p *purchase, by, now time.Time) bool {
 }
 
 // hasFailed tells whether the payment that failed is the one of the newest request, and the wallet is done with the earlier ones.
-// The node's clock and a21's may differ a little, so a payment may seem to start just before its request.
+// When rounded times leave open which request it was, the node has to have failed as often as it was asked.
 func (b *Board) hasFailed(p *purchase) bool {
 	payment, earlier := b.payments[p.hash], p.pays[:len(p.pays)-1]
 	if payment.fact.State != Failed || payment.fact.Started.Before(p.last().at.Add(-settling)) || !b.allAnswered(earlier) {
 		return false
 	}
 	return !slices.ContainsFunc(earlier, func(e *event) bool {
-		return slices.ContainsFunc(b.answersTo(e), func(answer *event) bool { return !payment.fact.Started.After(answer.at) })
+		return slices.ContainsFunc(b.answersTo(e), func(answer *event) bool {
+			return !payment.fact.begunAfter(answer.at) || !payment.fact.Started.After(answer.at) && payment.fact.Tries < len(p.pays)
+		})
 	})
 }
 

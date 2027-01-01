@@ -510,6 +510,7 @@ func TestManager_StartPortForwards(t *testing.T) {
 		expectedOutput Endpoints
 	}{
 		{name: "bitcoind and a relay - should reach both", parts: mustParts("bitcoind", "khatru"), expectedOutput: withRelay},
+		{name: "nodes that traded places - should not look for the default ones", parts: mustParts("bitcoind", "shop-node=lnd", "wallet-node=cln", "khatru"), expectedOutput: withRelay},
 		{name: "every role filled - should reach them all", parts: mustParts("bitcoind", "cln", "lnd", "khatru", "zap", "alby-hub"), expectedOutput: everything},
 	}
 	for _, tc := range tt {

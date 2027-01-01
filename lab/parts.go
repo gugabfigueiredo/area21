@@ -4,11 +4,12 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 )
 
 // Part is one thing a lab can deploy. Its name is also its component in versions.yaml and on the scorecard.
-// Component is set when Name is one the user gave with AddOptions.Name.
+// Component is set when Name is another one, as the user gave it with AddOptions.Name or as area21 does for a node in the other place.
 type Part struct {
 	Name      string
 	Component string
@@ -18,6 +19,11 @@ type Part struct {
 }
 
 func (p Part) component() string { return cmp.Or(p.Component, p.Name) }
+
+// standsIn tells whether pods with this role label are parts like p. A part without the label is in the place its software has by default.
+func (p Part) standsIn(role Role) bool {
+	return role == p.Role || role == "" && p.Component == ""
+}
 
 // Role is what a part does in a lab. A lab starts with at most one part for each, and Add takes more of those in named.
 type Role string
@@ -43,8 +49,10 @@ var ErrInvalidParts = errors.New("invalid parts")
 func partSpecs() []Part {
 	specs := []Part{
 		{Name: "bitcoind", Role: RoleChain},
-		{Name: "cln", Role: RoleShopNode, Needs: []Role{RoleChain}},
+		{Name: clnNode, Role: RoleShopNode, Needs: []Role{RoleChain}},
 		{Name: lndNode, Role: RoleWalletNode, Needs: []Role{RoleChain}},
+		{Name: lndShopNode, Component: lndNode, Role: RoleShopNode, Needs: []Role{RoleChain}},
+		{Name: clnWalletNode, Component: clnNode, Role: RoleWalletNode, Needs: []Role{RoleChain}},
 	}
 	for _, relay := range relayVariants {
 		specs = append(specs, Part{Name: string(relay), Role: RoleRelay})
@@ -70,7 +78,8 @@ func knownSpecs() []Part { return append(partSpecs(), actorSpecs()...) }
 type Parts []Part
 
 // NewParts checks that names can form a lab and puts them in the order they are deployed.
-// A name is a part area21 ships, image:<image>, build:<folder> or the path of a part file.
+// A name is a part area21 ships, image:<image>, build:<folder> or the path of a part file. A slot in front of it,
+// as in shop-node=lnd, gives the part that place.
 func NewParts(names ...string) (Parts, error) {
 	var found []Part
 	for _, name := range names {
@@ -117,18 +126,24 @@ func formParts(found []Part) (Parts, error) {
 		parts = append(parts, part)
 		for _, need := range part.Needs {
 			if _, ok := filled[need]; !ok {
-				missing = append(missing, fmt.Sprintf("%s needs %s", part.Name, describeRole(need)))
+				missing = append(missing, fmt.Sprintf("%s needs %s", part.Name, part.describeNeed(need)))
 			}
 		}
 	}
 	if len(missing) > 0 {
 		return nil, fmt.Errorf("%w: %s", ErrInvalidParts, strings.Join(missing, "; "))
 	}
+	if zap, ok := filled[RoleZap]; ok && filled[RoleWalletNode].component() != lndNode {
+		return nil, fmt.Errorf("%w: %s works with lnd only, not with %s", ErrInvalidParts, zap.Name, filled[RoleWalletNode].Name)
+	}
 	return parts, nil
 }
 
 func findPart(raw string) (Part, error) {
 	raw = strings.TrimSpace(raw)
+	if slot, name, ok := strings.Cut(raw, "="); ok && slices.Contains(deployOrder, Role(slot)) {
+		return slotPart{name: name}.fill(Role(slot))
+	}
 	if isOutsideReference(raw) {
 		outside, err := parseOutsidePart(raw)
 		if err != nil {
@@ -167,9 +182,15 @@ func ActorNames() []string {
 	return Parts(actorSpecs()).Components()
 }
 
-// PartNames lists every part area21 ships.
+// PartNames lists every part area21 ships, each once, in the place it takes when none is named.
 func PartNames() []string {
-	return Parts(partSpecs()).Components()
+	var out []string
+	for _, spec := range partSpecs() {
+		if spec.Component == "" {
+			out = append(out, spec.Name)
+		}
+	}
+	return out
 }
 
 // Filling returns the name of the part that fills role, or "" when none does.
@@ -177,6 +198,16 @@ func (p Parts) Filling(role Role) string {
 	for _, part := range p {
 		if part.Role == role {
 			return part.Name
+		}
+	}
+	return ""
+}
+
+// Software returns the component of the part that fills role, or "" when none does.
+func (p Parts) Software(role Role) string {
+	for _, part := range p {
+		if part.Role == role {
+			return part.component()
 		}
 	}
 	return ""
@@ -224,15 +255,30 @@ func (p Parts) String() string {
 	return strings.Join(names, ",")
 }
 
+// describeNeed names what can fill a role for this part. The zap service holds a macaroon, which only lnd has.
+func (p Part) describeNeed(role Role) string {
+	if p.Role == RoleZap && role == RoleWalletNode {
+		return lndNode
+	}
+	return describeRole(role)
+}
+
 func describeRole(role Role) string {
 	var fits []string
 	for _, spec := range partSpecs() {
-		if spec.Role == role {
+		switch {
+		case spec.Role != role:
+		case spec.Component != "":
+			fits = append(fits, string(role)+"="+spec.Component)
+		default:
 			fits = append(fits, spec.Name)
 		}
 	}
 	if len(fits) == 1 {
 		return fits[0]
+	}
+	if role == RoleShopNode || role == RoleWalletNode {
+		return strings.Join(fits, " or ")
 	}
 	return fmt.Sprintf("a %s (%s)", role, strings.Join(fits, ", "))
 }

@@ -72,6 +72,11 @@ func (p slotPart) fill(slot Role) (Part, error) {
 		return Part{}, err
 	}
 	if part.Role != slot {
+		for _, spec := range partSpecs() {
+			if spec.Role == slot && spec.component() == part.component() {
+				return spec, nil
+			}
+		}
 		return Part{}, fmt.Errorf("%w: %s fills the %s slot, not %s", ErrInvalidParts, part.Name, part.Role, slot)
 	}
 	return part, nil

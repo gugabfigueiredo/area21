@@ -45,6 +45,7 @@ type walletTarget struct {
 	ns       string
 	name     string
 	node     string
+	software string
 	charts   labCharts
 	manifest versions.Manifest
 	lndCert  string

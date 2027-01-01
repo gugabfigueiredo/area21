@@ -45,13 +45,20 @@ spec:
             - name: RELAY
               value: {{ .Values.relay | quote }}
             - name: LN_BACKEND_TYPE
-              value: LND
+              value: {{ .Values.backend | quote }}
+            {{- if eq .Values.backend "CLN" }}
+            - name: CLN_ADDRESS
+              value: "{{ .Values.node }}.{{ .Values.dns.domain }}:{{ .Values.clnPort }}"
+            - name: CLN_LIGHTNING_DIR
+              value: /node
+            {{- else }}
             - name: LND_ADDRESS
               value: "{{ .Values.node }}.{{ .Values.dns.domain }}:{{ .Values.lndPort }}"
             - name: LND_CERT_FILE
-              value: /lnd/tls.cert
+              value: /node/tls.cert
             - name: LND_MACAROON_FILE
-              value: /lnd/lnd.macaroon
+              value: /node/lnd.macaroon
+            {{- end }}
             - name: AUTO_UNLOCK_PASSWORD
               valueFrom:
                 secretKeyRef:
@@ -64,8 +71,8 @@ spec:
           volumeMounts:
             - name: data
               mountPath: /data
-            - name: lnd
-              mountPath: /lnd
+            - name: node
+              mountPath: /node
               readOnly: true
           startupProbe:
             httpGet:
@@ -89,11 +96,11 @@ spec:
         - name: data
           persistentVolumeClaim:
             claimName: {{ .Values.name }}-data
-        - name: lnd
+        - name: node
           secret:
             secretName: {{ .Values.secretName }}
             items:
-              - key: tls.cert
-                path: tls.cert
-              - key: lnd.macaroon
-                path: lnd.macaroon
+              {{- range (ternary (list "ca.pem" "client.pem" "client-key.pem") (list "tls.cert" "lnd.macaroon") (eq .Values.backend "CLN")) }}
+              - key: {{ . }}
+                path: {{ . }}
+              {{- end }}

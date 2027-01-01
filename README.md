@@ -11,6 +11,7 @@ A throwaway test network for Bitcoin, Lightning and Nostr software, on your own 
 ## What works
 
 - A private Bitcoin chain (regtest) with Bitcoin Core, LND, Core Lightning, Nostr relays, zaps and Alby Hub over Nostr Wallet Connect.
+- LND and Core Lightning on either side of a payment.
 - Adding, removing, stopping and starting parts while the lab runs, with several nodes, wallets and apps side by side.
 - Testing your own relay, from an image, a folder or a program on your machine.
 - A relay that loses, delays, repeats or changes messages, and a simulated app that pays.
@@ -26,10 +27,9 @@ No dates, and the order can change. `M4` to `M7` are the names of these stages o
 
 **Next**
 
-1. LND and Core Lightning on either side of a payment. Today LND is always behind the wallet and Core Lightning is always the shop.
-2. A busier network: other wallets and apps with traffic of their own, and strangers who connect uninvited.
-3. Your own app in a test case, in place of the simulated one, and a relay that runs on your machine.
-4. Test cases beyond payments: forged or old messages, recovery after an outage, one honest relay beside a hostile one, and what a relay's operator can learn.
+1. A busier network: other wallets and apps with traffic of their own, and strangers who connect uninvited.
+2. Your own app in a test case, in place of the simulated one, and a relay that runs on your machine.
+3. Test cases beyond payments: forged or old messages, recovery after an outage, one honest relay beside a hostile one, and what a relay's operator can learn.
 
 **Then**
 

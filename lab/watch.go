@@ -361,14 +361,15 @@ func relayNames(addresses []string) []string {
 type askNode func(ctx context.Context) (lights.Report, error)
 
 func (w *watcher) nodes(present members) map[string]askNode {
-	out := map[string]askNode{
-		clnAliceNode: func(ctx context.Context) (lights.Report, error) {
-			return w.m.clnInvoices(ctx, w.kc, w.ns, clnAliceNode)
-		},
-		clnBobNode: func(ctx context.Context) (lights.Report, error) { return w.m.clnInvoices(ctx, w.kc, w.ns, clnBobNode) },
+	out := map[string]askNode{}
+	if shop, ok := present.filling(RoleShopNode); ok {
+		releases, _ := partReleases(shop.role, shop.name)
+		for _, release := range releases {
+			out[release] = w.m.lightning(w.kc, w.ns, shop.component, release).invoices
+		}
 	}
 	for _, node := range present.all(RoleWalletNode) {
-		out[node.name] = func(ctx context.Context) (lights.Report, error) { return w.m.lndPayments(ctx, w.kc, w.ns, node.name) }
+		out[node.name] = w.m.lightning(w.kc, w.ns, node.component, node.name).payments
 	}
 	return out
 }
@@ -410,6 +411,30 @@ func (m *Manager) clnInvoices(ctx context.Context, kc, ns, node string) (lights.
 	for _, i := range list.Invoices {
 		invoice := lights.Invoice{Bolt11: i.Bolt11, Hash: i.Hash, Msat: i.Msat, Paid: i.Status == "paid"}
 		if i.PaidAt > 0 {
+			invoice.PaidAt = time.Unix(i.PaidAt, 0)
+		}
+		report.Invoices = append(report.Invoices, invoice)
+	}
+	return report, nil
+}
+
+func (m *Manager) lndInvoices(ctx context.Context, kc, ns, node string) (lights.Report, error) {
+	var list struct {
+		Invoices []struct {
+			Bolt11 string `json:"payment_request"`
+			Hash   string `json:"r_hash"`
+			Msat   int64  `json:"value_msat,string"`
+			State  string `json:"state"`
+			PaidAt int64  `json:"settle_date,string"`
+		} `json:"invoices"`
+	}
+	if err := m.lndJSON(ctx, kc, ns, node, &list, "listinvoices", "--max_invoices", mostPayments); err != nil {
+		return lights.Report{}, err
+	}
+	var report lights.Report
+	for _, i := range list.Invoices {
+		invoice := lights.Invoice{Bolt11: i.Bolt11, Hash: i.Hash, Msat: i.Msat, Paid: i.State == "SETTLED"}
+		if invoice.Paid {
 			invoice.PaidAt = time.Unix(i.PaidAt, 0)
 		}
 		report.Invoices = append(report.Invoices, invoice)

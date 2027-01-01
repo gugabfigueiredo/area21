@@ -21,7 +21,7 @@ a21 up --run-id demo            # an empty lab
 a21 add demo bitcoind           # add one part at a time; also your own relay, see own-relay.md
 a21 add demo strfry
 a21 add demo strfry --name strfry-2       # another relay, at ws://strfry-2.example.com:7777
-a21 add demo alby-hub --relay strfry,strfry-2   # a wallet is told its relays (needs lnd)
+a21 add demo alby-hub --relay strfry,strfry-2   # a wallet is told its relays (needs a node)
 a21 add demo hostile-relay --in-front-of strfry --steps steps.yaml   # a relay that works against its users
 a21 rm demo strfry              # remove one part and its data; the rest keeps running
 a21 stop demo lnd               # switch one part off; its address and data stay
@@ -66,7 +66,32 @@ a21 cluster destroy --force  # deletes the cluster with the scorecard and every 
 
 ## Parts and their addresses
 
-A lab can hold any number of relays, nodes behind wallets (`lnd`), wallets and apps, each under a name of its own ([Neighbours](#neighbours)), and one of every other part. Each relay has its own address: `ws://<name>.example.com:7777` inside the lab and `ws://<name>.<run-id>.localhost:21080` from this machine. `up` starts at most one relay, `add` brings the others. A wallet gets its relays when you add it and keeps that list; with one relay in the lab you can leave `--relay` out. The zap service needs no list, because each payer names the relays for the receipt. To put another relay behind an address that is in use, remove the old one and give its name to the new one: `a21 add demo khatru --name strfry`. It starts empty. area21 does not repair what the parts make of that: Alby Hub, for one, announces itself only when it starts, so apps on the new relay cannot find it. Removing `bitcoind` or `lnd` leaves the parts that use it running without it. They cannot use a new one, so `add` refuses until you remove them. A relay added with `local:` stays in the lab until you press Ctrl-C.
+A lab can hold any number of relays, nodes behind wallets, wallets and apps, each under a name of its own ([Neighbours](#neighbours)), and one of every other part. Each relay has its own address: `ws://<name>.example.com:7777` inside the lab and `ws://<name>.<run-id>.localhost:21080` from this machine. `up` starts at most one relay, `add` brings the others. A wallet gets its relays when you add it and keeps that list; with one relay in the lab you can leave `--relay` out. The zap service needs no list, because each payer names the relays for the receipt. To put another relay behind an address that is in use, remove the old one and give its name to the new one: `a21 add demo khatru --name strfry`. It starts empty. area21 does not repair what the parts make of that: Alby Hub, for one, announces itself only when it starts, so apps on the new relay cannot find it. Removing `bitcoind` or `lnd` leaves the parts that use it running without it. They cannot use a new one, so `add` refuses until you remove them. The same goes for a Core Lightning node behind a wallet. A relay added with `local:` stays in the lab until you press Ctrl-C.
+
+## LND and Core Lightning trade places
+
+Two nodes have a job in a lab: the shop's, which is paid, and the one behind the wallet, which pays. Without more words `cln` is the shop and `lnd` is behind the wallet. Name the job to choose otherwise, in `--parts` and in `add`:
+
+```bash
+a21 up --run-id demo --parts bitcoind,shop-node=lnd,wallet-node=cln,strfry
+a21 add demo alby-hub
+```
+
+They answer as `lnd-shop` and `cln-wallet`, and those are their names for `stop`, `start` and `rm`. The same software can take both jobs. Core Lightning as the shop is a pair, `cln-alice` and `cln-bob`, and `cln-alice` sells; behind a wallet it is one node.
+
+- **A wallet on Core Lightning can spend everything on that node**, on-chain coins too. Core Lightning documents no way to limit the key a wallet gets for its gRPC port, while on LND the wallet gets a macaroon that leaves those coins alone. `a21 surfaces` says so beside the port, which the lab opens because the wallet is another machine.
+- The zap service works with LND only.
+- `a21 verify` checks the nodes in their default jobs and refuses the others; `a21 test` takes every mix.
+- `up`, and `env.Endpoints` and `env.Credentials` of the Go package, tell about the nodes in their default jobs only. Reach the others with `kubectl`.
+- When Alby Hub stops while a payment hangs, it marks the payment as failed and says so after its restart too, while the Core Lightning node goes on paying. The same on LND is not tried yet.
+
+Core Lightning gives the times of a payment in whole seconds and does not list every failed try, so `a21 watch` knows less than with LND in these cases:
+
+- The app asks to pay an invoice again within about a second of the wallet's no. If the order of the payment and the no cannot be told, the wallet is trusted.
+- A payment takes between 4 and 5 seconds. It may be reported as late, which a payment is from 5 seconds on; the light then says "up to".
+- A retry follows a failed try within about a second and its answer is lost. It counts as failed only when the node has as many failed tries as the app made requests. Otherwise a `DANGER` may come on for a purchase that did fail.
+- The node finds no way to the shop. Core Lightning then refuses and keeps no record of the try. If the answer is lost as well, `a21` cannot know that the payment failed, and the same `DANGER` may come on.
+- A payment is made within a second of the start of the watch. With `--purchases` it may not be counted, and when nobody seems to have asked for it, `a21` may not say so.
 
 ## The network of a lab
 
@@ -78,7 +103,7 @@ Every lab is a small internet of its own. A part answers at `<name>.example.com`
 
 ## Watching a lab in Grafana
 
-After `a21 obs up`, `http://grafana.localhost:21080/d/area21-lab` shows every part of a lab, your own included: whether it is up, down, stopped or just started, its restarts, processor and memory use, and image. A lab stays readable there for 7 days after `down`: pick a time when it ran, and a day or less at a time, because over several days a short lab falls between two points. The same page holds the logs of every part, from its first line to its last, also of a part that ended at once: choose parts, or search for text. It shows the newest 1,000 lines that fit your choice. It needs nothing from the parts themselves; a program that writes to a file of its own instead of its output shows nothing there. Grafana, Prometheus and Loki ask for no login, and whoever opens Grafana is its admin. They answer on this machine only, to every user and program on it. Logs can hold secrets, so use no real keys in a lab. For a `local:` relay it shows the connection to your program, not the program or its logs.
+After `a21 obs up`, `http://grafana.localhost:21080/d/area21-lab` shows every part of a lab, your own included: whether it is up, down, stopped or just started, its restarts, processor and memory use, and image. A lab stays readable there for 7 days after `down`: pick a time when it ran, and a day or less at a time, because over several days a short lab falls between two points. The same page holds the logs of every part, from its first line to its last, also of a part that ended at once: choose parts, or search for text. It shows the newest 1,000 lines that fit your choice. It needs nothing from the parts themselves; a program that writes to a file of its own instead of its output shows nothing there. Grafana, Prometheus, Loki and the Pushgateway ask for no login, and whoever opens Grafana is its admin. They answer on this machine only, to every user and program on it. Logs can hold secrets, so use no real keys in a lab. For a `local:` relay it shows the connection to your program, not the program or its logs.
 
 ## Using kubectl
 
@@ -93,14 +118,14 @@ KUBECONFIG=$(a21 kubeconfig) kubectl get ns
 The real network is open: your app runs among many others. `--name` puts another node, wallet or app in the lab:
 
 ```bash
-a21 add demo lnd --name lnd-2
+a21 add demo lnd --name lnd-2                            # or wallet-node=cln --name cln-2
 a21 add demo alby-hub --name hub-2 --node lnd-2          # which node it pays from
 a21 add demo app --name app-2 --wallet hub-2 --steps buy.yaml
 a21 add demo app --name app-3 --wallet alby-hub --steps buy.yaml   # shares the first wallet
 a21 watch demo --app app-3                               # judge this one; the others are aside
 ```
 
-With one node or wallet to choose from, `--node` and `--wallet` can be left out. The zap service takes `--node` too. Each app gets a connection of its own from its wallet, also when two share one, and each may spend 10,000 sat through it. An app that is removed and added again under the same name gets its old connection back, with what is left on it. `rm` and `stop` touch only the part you name and say which ones used it. All nodes behind wallets have a channel with `cln-alice`, the shop of every app.
+With one node or wallet to choose from, `--node` and `--wallet` can be left out. The zap service takes `--node` too. Each app gets a connection of its own from its wallet, also when two share one, and each may spend 10,000 sat through it. An app that is removed and added again under the same name gets its old connection back, with what is left on it. `rm` and `stop` touch only the part you name and say which ones used it. All nodes behind wallets have a channel with the shop of every app: `cln-alice`, or `lnd-shop`.
 
 What is still missing beside a real network: only one shop, and nobody yet who comes uninvited. Everybody in the lab was given what they use.
 

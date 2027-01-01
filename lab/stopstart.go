@@ -50,7 +50,7 @@ func (m *Manager) Stop(ctx context.Context, namespace, name string) (Stopped, er
 func (m *Manager) Start(ctx context.Context, namespace, name string) error {
 	return m.withPart(ctx, namespace, name, func(kc, ns string, present members, part member) error {
 		needs := needsOf(part)
-		if missing := missingRoles(present, needs); len(missing) > 0 {
+		if missing := missingRoles(present, Part{Role: part.role, Needs: needs}); len(missing) > 0 {
 			return fmt.Errorf("%w: %s needs %s, which %s does not have", ErrInvalidParts, part.name, strings.Join(missing, " and "), ns)
 		}
 		if err := checkUsed(ns, present, part); err != nil {
@@ -119,7 +119,7 @@ func needsOf(part member) []Role {
 		return nil
 	}
 	for _, spec := range partSpecs() {
-		if spec.Role == part.role && spec.Name == part.component {
+		if spec.Role == part.role && spec.component() == part.component {
 			return slices.DeleteFunc(slices.Clone(spec.Needs), func(r Role) bool { return r == RoleRelay || r == RoleChain })
 		}
 	}
@@ -136,11 +136,11 @@ func channelPeers(role Role) []Role {
 	return nil
 }
 
-func missingRoles(present members, needs []Role) []string {
+func missingRoles(present members, part Part) []string {
 	var out []string
-	for _, need := range needs {
+	for _, need := range part.Needs {
 		if _, ok := present.filling(need); !ok {
-			out = append(out, describeRole(need))
+			out = append(out, part.describeNeed(need))
 		}
 	}
 	return out

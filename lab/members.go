@@ -22,6 +22,7 @@ const (
 	nameLabel         = "app.kubernetes.io/name"
 	componentLabel    = "app.kubernetes.io/component"
 	usesLabel         = "area21.dev/uses"
+	roleLabel         = "area21.dev/role"
 	walletRelaysEnv   = "RELAY"
 	clnAliceNode      = "cln-alice"
 	clnBobNode        = "cln-bob"
@@ -151,7 +152,7 @@ func (ms members) usersOf(used member) []string {
 // part is what a21 knows about parts like this one.
 func (m member) part() Part {
 	for _, spec := range knownSpecs() {
-		if spec.Name == m.component {
+		if spec.component() == m.component && (m.role == "" || spec.Role == m.role) {
 			spec.Name, spec.Component = m.name, m.component
 			return spec
 		}
@@ -386,7 +387,7 @@ func (p Part) called(name string) (Part, error) {
 	case isReservedPartName(name) && (p.Role != RoleRelay || !slices.Contains(relayVariants, RelayVariant(name))), p.Role == RoleApp && isWalletGrant(name):
 		return Part{}, fmt.Errorf("%w: name %q is taken by area21", ErrInvalidParts, name)
 	}
-	p.Name, p.Component = name, p.Name
+	p.Name, p.Component = name, p.component()
 	return p, nil
 }
 
@@ -405,7 +406,7 @@ func checkAddition(ns string, present members, part Part, persistent bool) error
 	if other, taken := present.filling(part.Role); taken && !slices.Contains(named, part.Role) {
 		return fmt.Errorf("%w: %s already fills the %s role in %s; remove it first", ErrInvalidParts, other.name, part.Role, ns)
 	}
-	if missing := missingRoles(present, part.Needs); len(missing) > 0 {
+	if missing := missingRoles(present, part); len(missing) > 0 {
 		return fmt.Errorf("%w: %s needs %s, which %s does not have; add it first", ErrInvalidParts, part.Name, strings.Join(missing, " and "), ns)
 	}
 	if err := checkRunning(ns, present, "add "+part.Name, slices.Concat(sharedNeeds(part), channelPeers(part.Role))); err != nil {
@@ -490,6 +491,9 @@ func chooseUsed(ns string, present members, part Part, opts AddOptions) (member,
 	case name == "":
 		used = candidates[0]
 	}
+	if part.Role == RoleZap && used.component != lndNode {
+		return member{}, fmt.Errorf("%w: %s works with lnd only, and %s is %s; name an lnd with --node", ErrInvalidParts, part.Name, used.name, used.component)
+	}
 	if used.stopped {
 		return member{}, fmt.Errorf("%w: cannot add %s while %s in %s is stopped; start it first", ErrPartStopped, part.Name, used.name, ns)
 	}
@@ -530,14 +534,14 @@ func (m *Manager) readRunning(ctx context.Context, d *deployment, present member
 			return "bitcoind", err
 		}
 	}
-	if _, shop := present.filling(RoleShopNode); shop && adding.Role == RoleWalletNode {
-		pub, err := m.clnPubKey(ctx, d.kc, d.ns, "cln-alice")
+	if shop, software, ok := m.shop(d.kc, d.ns, present); ok && adding.Role == RoleWalletNode {
+		pub, err := shop.pubKey(ctx)
 		if err != nil {
-			return "cln", fmt.Errorf("read the running cln: %w", err)
+			return software, fmt.Errorf("read the running %s: %w", software, err)
 		}
-		d.creds.CLNAlicePubKey = pub
+		d.shopPub = pub
 	}
-	if slices.Contains(adding.Needs, RoleWalletNode) {
+	if slices.Contains(adding.Needs, RoleWalletNode) && d.usedSoftware() == lndNode {
 		cert, err := m.lndFile(ctx, d.kc, d.ns, d.uses, lndTLSCertPath)
 		if err != nil {
 			return lndNode, fmt.Errorf("read the running %s: %w", d.uses, err)
@@ -642,6 +646,9 @@ func partReleases(role Role, name string) (releases, secrets []string) {
 	case RoleChain:
 		return []string{"bitcoind"}, nil
 	case RoleShopNode:
+		if name != clnNode {
+			return []string{name}, nil
+		}
 		return []string{clnAliceNode, clnBobNode}, nil
 	case RoleWalletNode:
 		return []string{name}, nil
@@ -894,11 +901,12 @@ func (d k8sDeployment) member() (member, bool) {
 		if spec.Role == RoleRelay {
 			continue
 		}
-		if releases, _ := partReleases(spec.Role, spec.Name); slices.Contains(releases, d.Metadata.Name) {
-			out.role, out.name, out.component = spec.Role, spec.Name, spec.Name
+		place := Role(labels[roleLabel])
+		if releases, _ := partReleases(spec.Role, spec.Name); slices.Contains(releases, d.Metadata.Name) && (spec.Component == "" || spec.standsIn(place)) {
+			out.role, out.name, out.component = spec.Role, spec.Name, spec.component()
 		}
-		if slices.Contains(named, spec.Role) && labels[componentLabel] == spec.Name {
-			out.role, out.name, out.component = spec.Role, d.Metadata.Name, spec.Name
+		if slices.Contains(named, spec.Role) && labels[componentLabel] == spec.component() && spec.standsIn(place) {
+			out.role, out.name, out.component = spec.Role, d.Metadata.Name, spec.component()
 		}
 	}
 	out.uses = labels[usesLabel]

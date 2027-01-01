@@ -81,6 +81,17 @@ func TestManager_Surfaces(t *testing.T) {
 			},
 		},
 		{
+			name:            "nodes that traded places - should say that the lab opened the gRPC port of a wallet's cln and what its key may do",
+			running:         []string{inPlace(deploymentJSON("a21-demo", "cln-wallet", "", "x:1"), "cln", "wallet-node"), inPlace(deploymentJSON("a21-demo", "lnd-shop", "", "x:1"), "lnd", "shop-node")},
+			pods:            []string{podJSON("cln-wallet", 0), podJSON("lnd-shop", 0)},
+			reports:         []scan.Report{open(scan.Port{Number: 9736, TLS: scan.TLSYes, Login: scan.LoginUnknown}), open(scan.Port{Number: 10009, TLS: scan.TLSYes, Login: scan.LoginUnknown})},
+			expectedTargets: []string{"cln-wallet [7171 18443]", "lnd-shop [8080 18443]"}, expectedScanning: true,
+			expectedOutput: Surfaces{Scanned: []string{"cln-wallet", "lnd-shop"}, Open: []Surface{
+				{Part: "cln-wallet", Port: 9736, What: "Core Lightning control (gRPC), where the key of a wallet may spend everything", Encrypted: "yes, TLS", Login: "yes, by design", OpenedBy: "lab setting"},
+				{Part: "lnd-shop", Port: 10009, What: "LND control (gRPC)", Encrypted: "yes, TLS", Login: "yes, by design", OpenedBy: "lab setting"},
+			}},
+		},
+		{
 			name: "relays of every kind - should not guess about a program area21 does not ship", running: []string{strfry, rustRelay, khatruAuth, mine, local},
 			pods:            []string{podJSON("strfry", 7777), podJSON("khatru", 7777), podJSON("mine", 9000), podJSON("local-relay", 7777), podJSON("nostr-rs-relay", 8080)},
 			reports:         []scan.Report{open(plain(7777, scan.LoginUnknown)), open(plain(7070, scan.LoginUnknown), plain(7777, scan.LoginUnknown)), open(scan.Port{Number: 9000, TLS: scan.TLSUnknown, Login: scan.LoginUnknown}, plain(9001, scan.LoginUnknown)), open(plain(8080, scan.LoginUnknown)), open(plain(7777, scan.LoginUnknown))},

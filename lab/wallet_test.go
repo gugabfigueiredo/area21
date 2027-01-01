@@ -158,7 +158,7 @@ func TestAlbyHubClient_Interrupted(t *testing.T) {
 	defer srv.Close()
 	ctx, cancel := context.WithCancel(context.Background())
 	hub := &albyHubClient{baseURL: srv.URL, http: &http.Client{Transport: cancelAfter{cancel: cancel}}, limit: time.Minute}
-	output, err := hub.connect(ctx, walletGrants)
+	output, err := hub.connect(ctx, lndNode, walletGrants)
 	require.ErrorIs(t, err, context.Canceled)
 	assert.Empty(t, output)
 }
@@ -179,7 +179,7 @@ func TestAlbyHubClient_GivesUp(t *testing.T) {
 			srv := httptest.NewServer(tc.hub)
 			defer srv.Close()
 			hub := &albyHubClient{baseURL: srv.URL, http: http.DefaultClient, limit: 700 * time.Millisecond}
-			output, err := hub.connect(context.Background(), walletGrants)
+			output, err := hub.connect(context.Background(), lndNode, walletGrants)
 			require.ErrorContains(t, err, tc.expectedError)
 			assert.Empty(t, output)
 		})

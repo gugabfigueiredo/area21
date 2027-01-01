@@ -293,6 +293,14 @@ func TestWatcher_Nodes_Crowd(t *testing.T) {
 	assert.ElementsMatch(t, []string{"cln-alice", "cln-bob", "lnd", "lnd-2"}, output)
 }
 
+func TestWatcher_Nodes_Swapped(t *testing.T) {
+	var output []string
+	for name := range (&watcher{}).nodes(members{{name: lndShopNode, component: lndNode, role: RoleShopNode}, {name: clnWalletNode, component: clnNode, role: RoleWalletNode}}) {
+		output = append(output, name)
+	}
+	assert.ElementsMatch(t, []string{"lnd-shop", "cln-wallet"}, output)
+}
+
 func TestCharts_NameOfTheirOwn(t *testing.T) {
 	for _, tc := range []struct {
 		chart         string

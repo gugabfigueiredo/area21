@@ -1,5 +1,6 @@
 nodeName: cln-alice
 alias: alice
+role: shop-node
 
 image:
   repository: elementsproject/lightningd

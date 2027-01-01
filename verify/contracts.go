@@ -73,8 +73,16 @@ func AllPassed(results []Result) bool {
 	return len(results) > 0
 }
 
-// CheckParts reports parts whose checks cannot run because the part that pays in them is missing.
+// CheckParts reports parts whose checks cannot run because the part that pays in them is missing, or nodes that have traded places.
 func CheckParts(parts lab.Parts) error {
+	for _, checked := range []struct {
+		role     lab.Role
+		software string
+	}{{lab.RoleShopNode, "cln"}, {lab.RoleWalletNode, "lnd"}} {
+		if got := parts.Software(checked.role); got != "" && got != checked.software {
+			return fmt.Errorf("%w: verify checks %s as the %s, not %s; `a21 test` takes either", lab.ErrInvalidParts, checked.software, checked.role, got)
+		}
+	}
 	if parts.Has(lab.RoleShopNode) {
 		return nil
 	}

@@ -1561,6 +1561,15 @@ func TestPrintParts_Lightning(t *testing.T) {
 	}, "\n"), stdout.String())
 }
 
+func TestPrintParts_PlacesTraded(t *testing.T) {
+	parts, err := lab.NewParts("bitcoind", "shop-node=lnd", "wallet-node=cln")
+	require.NoError(t, err)
+	var stdout bytes.Buffer
+	printParts(&stdout, lab.Env{Parts: parts, Namespace: "a21-demo", Kubeconfig: "kc"})
+	assert.NotContains(t, stdout.String(), "cln_")
+	assert.NotContains(t, stdout.String(), "lnd_")
+}
+
 func networkReply(name string, args []string) ([]byte, bool) {
 	call := strings.Join(args, " ")
 	switch {

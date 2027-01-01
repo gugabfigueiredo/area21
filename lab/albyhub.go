@@ -29,13 +29,12 @@ func deployAlbyHub(ctx context.Context, m *Manager, t walletTarget) ([]string, e
 	if err != nil {
 		return nil, fmt.Errorf("%w: generate wallet password: %w", ErrLabFault, err)
 	}
-	macaroon, err := m.bakeMacaroon(ctx, t.kc, t.ns, t.node, albyHubPermissions)
+	access, err := m.albyHubAccess(ctx, t)
 	if err != nil {
-		return nil, &DeployError{Component: lndNode, Err: err}
+		return nil, &DeployError{Component: t.software, Err: err}
 	}
-	if err := m.createSecret(ctx, t.kc, t.ns, t.name+secretsSuffix, map[string][]byte{
-		"tls.cert": []byte(t.lndCert), "lnd.macaroon": macaroon, "password": []byte(password),
-	}); err != nil {
+	access["password"] = []byte(password)
+	if err := m.createSecret(ctx, t.kc, t.ns, t.name+secretsSuffix, access); err != nil {
 		return nil, err
 	}
 	if err := m.installAlbyHub(ctx, t); err != nil {
@@ -46,7 +45,31 @@ func deployAlbyHub(ctx context.Context, m *Manager, t walletTarget) ([]string, e
 		return nil, err
 	}
 	defer closeForward()
-	return hub.connect(ctx, t.grants)
+	return hub.connect(ctx, t.software, t.grants)
+}
+
+// albyHubAccess reads what lets the wallet into its node.
+func (m *Manager) albyHubAccess(ctx context.Context, t walletTarget) (map[string][]byte, error) {
+	if t.software != clnNode {
+		macaroon, err := m.bakeMacaroon(ctx, t.kc, t.ns, t.node, albyHubPermissions)
+		if err != nil {
+			return nil, err
+		}
+		return map[string][]byte{"tls.cert": []byte(t.lndCert), "lnd.macaroon": macaroon}, nil
+	}
+	// WHY: Core Lightning documents no way to limit a client key of its gRPC port, so this one may spend everything https://docs.corelightning.org/docs/grpc
+	access := map[string][]byte{}
+	for _, file := range []string{"ca.pem", "client.pem", "client-key.pem"} {
+		out, err := m.runner.Run(ctx, "kubectl", m.kubectlArgs(t.kc, "-n", t.ns, "exec", "-c", "lightningd", "deploy/"+t.node, "--", "cat", clnCertificates+file)...)
+		if err != nil {
+			return nil, fmt.Errorf("read %s of %s: %w", file, t.node, err)
+		}
+		if len(out) == 0 {
+			return nil, fmt.Errorf("read %s of %s: file is empty", file, t.node)
+		}
+		access[file] = out
+	}
+	return access, nil
 }
 
 func (m *Manager) albyHub(ctx context.Context, kc, ns, name, password string) (*albyHubClient, func(), error) {
@@ -82,6 +105,7 @@ func (m *Manager) installAlbyHub(ctx context.Context, t walletTarget) error {
 	args := m.partArgs(t.kc, t.ns, t.name, t.charts, albyHubNode,
 		"--set-string", "name="+t.name,
 		"--set-string", "node="+t.node,
+		"--set-string", "backend="+strings.ToUpper(t.software),
 		"--set-string", "image.repository="+comp.Repository,
 		"--set-string", "image.tag="+comp.Tag,
 		"--set-string", "image.digest="+comp.Digest,
@@ -103,10 +127,10 @@ type albyHubClient struct {
 }
 
 // WHY: Alby does not treat this HTTP API as public, so an upgrade can break it https://github.com/getAlby/hub/blob/master/README.md
-func (c *albyHubClient) connect(ctx context.Context, grants []walletGrant) ([]string, error) {
+func (c *albyHubClient) connect(ctx context.Context, software string, grants []walletGrant) ([]string, error) {
 	ctx, cancel := context.WithTimeout(ctx, c.limit)
 	defer cancel()
-	setup := map[string]any{"backendType": "LND", "unlockPassword": c.password}
+	setup := map[string]any{"backendType": strings.ToUpper(software), "unlockPassword": c.password}
 	if err := c.call(ctx, http.MethodPost, "/api/setup", setup, nil); err != nil {
 		return nil, err
 	}

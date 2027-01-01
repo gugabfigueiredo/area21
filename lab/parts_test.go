@@ -28,7 +28,7 @@ func TestParseParts(t *testing.T) {
 		{name: "cln without a chain - should name what it needs", input: "cln", expectedError: "invalid parts: cln needs bitcoind"},
 		{name: "lnd without cln - should accept it", input: "bitcoind,lnd", expectedOutput: []string{"bitcoind", "lnd"}},
 		{name: "lnd without a chain - should name what it needs", input: "lnd", expectedError: "invalid parts: lnd needs bitcoind"},
-		{name: "several things missing - should name them all", input: "zap,alby-hub", expectedError: "invalid parts: zap needs lnd; zap needs a relay (strfry, nostr-rs-relay, khatru); alby-hub needs lnd; alby-hub needs a relay (strfry, nostr-rs-relay, khatru)"},
+		{name: "several things missing - should name them all", input: "zap,alby-hub", expectedError: "invalid parts: zap needs lnd; zap needs a relay (strfry, nostr-rs-relay, khatru); alby-hub needs lnd or wallet-node=cln; alby-hub needs a relay (strfry, nostr-rs-relay, khatru)"},
 	}
 	for _, tc := range tt {
 		t.Run(tc.name, func(t *testing.T) {

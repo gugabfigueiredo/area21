@@ -95,7 +95,7 @@ func TestManager_Start(t *testing.T) {
 		{name: "wallet whose relay was removed - should start it", running: []string{bitcoind, lnd, hub}, part: "alby-hub", expectedCalls: []string{scaleCall("1", "alby-hub"), readyCall("alby-hub")}},
 		{name: "chain is stopped - should start it on its own copy", running: []string{stoppedJSON(bitcoind), alice, bob}, part: "cln", expectedCalls: []string{scaleCall("1", "cln-alice", "cln-bob"), readyCall("cln-alice"), readyCall("cln-bob")}},
 		{name: "lnd is stopped - should ask to start it first", running: []string{bitcoind, stoppedJSON(lnd), hub}, part: "alby-hub", expectedError: "part is stopped: cannot start alby-hub while lnd in a21-demo is stopped; start it first"},
-		{name: "lnd was removed - should say it is missing", running: []string{bitcoind, hub}, part: "alby-hub", expectedError: "invalid parts: alby-hub needs lnd, which a21-demo does not have"},
+		{name: "lnd was removed - should say it is missing", running: []string{bitcoind, hub}, part: "alby-hub", expectedError: "invalid parts: alby-hub needs lnd or wallet-node=cln, which a21-demo does not have"},
 		{name: "part is not there - should list what is", running: []string{bitcoind}, part: "lnd", expectedError: `no such part in the lab: "lnd" (a21-demo has: bitcoind)`},
 		{name: "cluster refuses to scale - should not wait", running: []string{strfry}, part: "strfry", replies: map[string][]scriptedReply{scaleCall("1", "strfry"): {{err: refused}}}, expectedCalls: []string{scaleCall("1", "strfry")}, expectedError: "start strfry: refused"},
 	}

@@ -18,3 +18,8 @@ spec:
     - name: bitcoin-p2p
       port: {{ .Values.bitcoind.p2pPort }}
       targetPort: bitcoin-p2p
+    {{- if eq .Values.role "wallet-node" }}
+    - name: grpc
+      port: {{ .Values.ports.grpc }}
+      targetPort: grpc
+    {{- end }}

@@ -39,6 +39,7 @@ type deployment struct {
 	opts     UpOptions
 	adding   Part
 	uses     string
+	shopPub  string
 	present  members
 	relays   []string
 	bitcoind podInstance
@@ -96,12 +97,9 @@ func (m *Manager) deployPart(ctx context.Context, d *deployment, part Part) (str
 		d.bitcoind = m.runningInstance(ctx, d.kc, d.ns, "bitcoind")
 		return "", nil
 	case RoleShopNode:
-		return part.Name, m.deployCLN(ctx, d)
+		return part.component(), m.deployShop(ctx, d, part)
 	case RoleWalletNode:
-		if err := m.installLND(ctx, d.kc, d.ns, part.Name, d.charts, d.opts.Manifest, d.bitcoinNodes()); err != nil {
-			return part.component(), err
-		}
-		return part.component(), m.bootstrapLND(ctx, d.kc, d.ns, part.Name, &d.creds)
+		return part.component(), m.deployWalletNode(ctx, d, part)
 	case RoleRelay:
 		return part.Name, m.installRelay(ctx, d.kc, d.ns, d.runID, d.charts, part.Name, d.opts)
 	case RoleZap:
@@ -110,7 +108,7 @@ func (m *Manager) deployPart(ctx context.Context, d *deployment, part Part) (str
 		}
 		return part.Name, m.installZap(ctx, d.kc, d.ns, d.uses, d.charts, d.opts.Manifest)
 	case RoleWallet:
-		t := walletTarget{kc: d.kc, ns: d.ns, name: part.Name, node: d.uses, charts: d.charts, manifest: d.opts.Manifest, relays: relayURLs(d.relays)}
+		t := walletTarget{kc: d.kc, ns: d.ns, name: part.Name, node: d.uses, software: d.usedSoftware(), charts: d.charts, manifest: d.opts.Manifest, relays: relayURLs(d.relays)}
 		return string(d.opts.Wallet), m.deployWallet(ctx, d.opts.Wallet, t, &d.creds)
 	case RoleApp:
 		return m.deployApp(ctx, d)
@@ -118,24 +116,72 @@ func (m *Manager) deployPart(ctx context.Context, d *deployment, part Part) (str
 	return part.Name, fmt.Errorf("nothing deploys the %s role", part.Role)
 }
 
-func (m *Manager) deployCLN(ctx context.Context, d *deployment) error {
-	if err := m.installCLNPair(ctx, d.kc, d.ns, d.charts, d.opts.Manifest, d.bitcoinNodes()); err != nil {
-		return err
+func (m *Manager) deployShop(ctx context.Context, d *deployment, part Part) error {
+	if part.component() == clnNode {
+		if err := m.installCLNPair(ctx, d.kc, d.ns, d.charts, d.opts.Manifest, d.bitcoinNodes()); err != nil {
+			return err
+		}
+		nodes, err := m.bootstrapCLN(ctx, d.kc, d.ns)
+		if err != nil {
+			return err
+		}
+		d.creds.CLNAliceRune = nodes.CLNAliceRune
+		d.creds.CLNBobRune = nodes.CLNBobRune
+		d.creds.CLNAlicePubKey = nodes.CLNAlicePubKey
+		d.creds.CLNBobPubKey = nodes.CLNBobPubKey
+		d.shopPub = nodes.CLNAlicePubKey
+	} else {
+		pub, err := m.startNode(ctx, d, part)
+		if err != nil {
+			return err
+		}
+		d.shopPub = pub
 	}
-	nodes, err := m.bootstrapCLN(ctx, d.kc, d.ns)
-	if err != nil {
-		return err
-	}
-	d.creds.CLNAliceRune = nodes.CLNAliceRune
-	d.creds.CLNBobRune = nodes.CLNBobRune
-	d.creds.CLNAlicePubKey = nodes.CLNAlicePubKey
-	d.creds.CLNBobPubKey = nodes.CLNBobPubKey
+	shop, software, _ := m.shop(d.kc, d.ns, members{{name: part.Name, component: part.component(), role: part.Role}})
 	for _, node := range d.present.all(RoleWalletNode) {
-		if err := m.joinRunningLND(ctx, d.kc, d.ns, node.name, nodes.CLNAlicePubKey); err != nil {
-			return &DeployError{Component: lndChannelSeam, Err: err}
+		if err := m.joinRunning(ctx, d.kc, d.ns, m.lightning(d.kc, d.ns, node.component, node.name), shop, d.shopPub); err != nil {
+			return &DeployError{Component: channelSeam(software, node.component), Err: err}
 		}
 	}
 	return nil
+}
+
+func (m *Manager) deployWalletNode(ctx context.Context, d *deployment, part Part) error {
+	pub, err := m.startNode(ctx, d, part)
+	if err != nil {
+		return err
+	}
+	if shop, software, ok := m.shop(d.kc, d.ns, d.present); ok {
+		if err := m.joinShop(ctx, d.kc, d.ns, m.lightning(d.kc, d.ns, part.component(), part.Name), shop, pub, d.shopPub); err != nil {
+			return &DeployError{Component: channelSeam(software, part.component()), Err: err}
+		}
+	}
+	if part.component() != lndNode {
+		return nil
+	}
+	if err := m.readLNDAccess(ctx, d.kc, d.ns, part.Name, &d.creds); err != nil {
+		return err
+	}
+	d.creds.LNDPubKey = pub
+	return nil
+}
+
+// startNode installs a single node, gives it coins and returns its key.
+func (m *Manager) startNode(ctx context.Context, d *deployment, part Part) (string, error) {
+	var err error
+	if part.component() == clnNode {
+		err = m.installCLN(ctx, d.kc, d.ns, d.charts, part.Name, part.Name, part.Role, d.opts.Manifest, d.bitcoinNodes())
+	} else {
+		err = m.installLND(ctx, d.kc, d.ns, part.Name, part.Role, d.charts, d.opts.Manifest, d.bitcoinNodes())
+	}
+	if err != nil {
+		return "", err
+	}
+	node := m.lightning(d.kc, d.ns, part.component(), part.Name)
+	if err := m.fundNode(ctx, d.kc, d.ns, node); err != nil {
+		return "", err
+	}
+	return node.pubKey(ctx)
 }
 
 // WHY: a dead cluster or bitcoind surfaces as whatever step came next, so both are probed before a component is blamed.
@@ -157,27 +203,25 @@ func (m *Manager) deployFailure(ctx context.Context, d *deployment, component st
 		return fmt.Errorf("%w: its name server %s stopped or restarted while %s started: %w", ErrLabFault, labDNS, component, err)
 	}
 	isWallet := slices.Contains(WalletVariants(), WalletVariant(component))
-	if component == "cln" || component == lndNode || isWallet {
+	if component == clnNode || component == lndNode || isWallet {
 		if m.bitcoindFailed(ctx, kc, ns, bitcoind, err) {
 			return &DeployError{Component: "bitcoind", Err: err}
 		}
 	}
-	if isWallet && !m.lndAnswers(ctx, kc, ns, d.uses) {
-		return &DeployError{Component: lndNode, Err: fmt.Errorf("%s stopped answering: %w", d.uses, err)}
+	if isWallet && !m.nodeAnswers(ctx, m.lightning(kc, ns, d.usedSoftware(), d.uses)) {
+		return &DeployError{Component: d.usedSoftware(), Err: fmt.Errorf("%s stopped answering: %w", d.uses, err)}
 	}
 	var channelErr *DeployError
 	if !errors.As(err, &channelErr) {
 		return &DeployError{Component: component, Err: err}
 	}
-	if !answers(ctx, func(ctx context.Context) error {
-		_, err := m.clnPubKey(ctx, kc, ns, clnAliceNode)
-		return err
-	}) {
-		return &DeployError{Component: "cln", Err: fmt.Errorf("cln-alice stopped answering: %w", err)}
+	nodes := d.withAdding()
+	if shop, software, ok := m.shop(kc, ns, nodes); ok && !m.nodeAnswers(ctx, shop) {
+		return &DeployError{Component: software, Err: fmt.Errorf("%s stopped answering: %w", shop.label(), err)}
 	}
-	for _, name := range d.lightningNodes() {
-		if !m.lndAnswers(ctx, kc, ns, name) {
-			return &DeployError{Component: lndNode, Err: fmt.Errorf("%s stopped answering: %w", name, err)}
+	for _, node := range nodes.all(RoleWalletNode) {
+		if !m.nodeAnswers(ctx, m.lightning(kc, ns, node.component, node.name)) {
+			return &DeployError{Component: node.component, Err: fmt.Errorf("%s stopped answering: %w", node.name, err)}
 		}
 	}
 	return channelErr
@@ -201,9 +245,9 @@ func (m *Manager) bitcoindFailed(ctx context.Context, kc, ns string, before podI
 	})
 }
 
-func (m *Manager) lndAnswers(ctx context.Context, kc, ns, node string) bool {
+func (m *Manager) nodeAnswers(ctx context.Context, node lightningNode) bool {
 	return answers(ctx, func(ctx context.Context) error {
-		_, err := m.lndCLI(ctx, kc, ns, node, "getinfo")
+		_, err := node.pubKey(ctx)
 		return err
 	})
 }
@@ -223,11 +267,11 @@ func (m *Manager) installCLNPair(ctx context.Context, kc, ns string, charts labC
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		aliceErr = m.installCLN(ctx, kc, ns, charts, clnAliceNode, "alice", manifest, slices.Concat(peers, []string{clnBobNode}))
+		aliceErr = m.installCLN(ctx, kc, ns, charts, clnAliceNode, "alice", RoleShopNode, manifest, slices.Concat(peers, []string{clnBobNode}))
 	}()
 	go func() {
 		defer wg.Done()
-		bobErr = m.installCLN(ctx, kc, ns, charts, clnBobNode, "bob", manifest, slices.Concat(peers, []string{clnAliceNode}))
+		bobErr = m.installCLN(ctx, kc, ns, charts, clnBobNode, "bob", RoleShopNode, manifest, slices.Concat(peers, []string{clnAliceNode}))
 	}()
 	wg.Wait()
 	return errors.Join(aliceErr, bobErr)
@@ -249,7 +293,7 @@ func (m *Manager) installBitcoind(ctx context.Context, kc, ns string, charts lab
 	return nil
 }
 
-func (m *Manager) installCLN(ctx context.Context, kc, ns string, charts labCharts, nodeName, alias string, manifest versions.Manifest, peers []string) error {
+func (m *Manager) installCLN(ctx context.Context, kc, ns string, charts labCharts, nodeName, alias string, role Role, manifest versions.Manifest, peers []string) error {
 	clnComp, ok := manifest.Components["cln"]
 	if !ok {
 		return fmt.Errorf("install %s: cln component missing from manifest", nodeName)
@@ -261,6 +305,7 @@ func (m *Manager) installCLN(ctx context.Context, kc, ns string, charts labChart
 	args := m.partArgs(kc, ns, nodeName, charts, "cln",
 		"--set-string", "nodeName="+nodeName,
 		"--set-string", "alias="+alias,
+		"--set-string", "role="+string(role),
 		"--set-string", "image.repository="+clnComp.Repository,
 		"--set-string", "image.tag="+clnComp.Tag,
 		"--set-string", "image.digest="+clnComp.Digest,
@@ -290,13 +335,15 @@ func (d *deployment) bitcoinNodes() []string {
 	return nodes
 }
 
-// lightningNodes names every LND there, and the one that is being added.
-func (d *deployment) lightningNodes() []string {
-	names := d.present.all(RoleWalletNode).names()
-	if d.adding.Role == RoleWalletNode {
-		names = append(names, d.adding.Name)
-	}
-	return names
+// withAdding lists the parts there and the one that is being added.
+func (d *deployment) withAdding() members {
+	return append(slices.Clone(d.present), member{name: d.adding.Name, component: d.adding.component(), role: d.adding.Role})
+}
+
+// usedSoftware is what the part that the new one uses runs.
+func (d *deployment) usedSoftware() string {
+	used, _ := d.present.named(d.uses)
+	return used.component
 }
 
 func (m *Manager) installRelay(ctx context.Context, kc, ns, runID string, charts labCharts, name string, opts UpOptions) error {

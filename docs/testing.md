@@ -30,14 +30,14 @@ It holds no key, so it cannot read encrypted content or sign for anybody, like t
 `app` plays an app that pays through a wallet, such as a shop's checkout. It is a stand-in until a real app takes its place, and makes no mistake of its own: it never buys again when it does not know whether it paid. Its steps say what it buys, and what it does when the wallet does not answer:
 
 ```bash
-a21 add demo app --steps buy.yaml      # needs cln and a wallet in the lab
+a21 add demo app --steps buy.yaml      # needs a shop and a wallet in the lab
 kubectl --kubeconfig ~/.config/area21/kubeconfig.yaml -n a21-demo logs deploy/app
 ```
 
 ```yaml
 # buy.yaml
 steps:
-  - pay: 21                  # sat, for one invoice of cln-alice
+  - pay: 21                  # sat, for one invoice of the shop
     times: 3                 # purchases like this one, one after another; default 1
     wait: 5s                 # before each of them; default 0s
     within: 10s              # how long each try may take, reaching a relay included; default 30s
@@ -51,10 +51,11 @@ steps:
 | `ask` | asks the wallet with `lookup_invoice` |
 | `same-invoice` | asks the wallet to pay the same invoice again, which no wallet should pay twice |
 
-Its log says what it `sent`, what it `received` and what it did with that, and what it `believes` about each invoice: `paid`, `not paid` or `unknown`. It believes `paid` only with the preimage, and it takes every refusal of a payment for `not paid`, because Nostr Wallet Connect has no error for "maybe". When it asks, it takes `NOT_FOUND` for `not paid` too, but goes on asking while it has tries, because the payment request may still be on its way. What it believes can be wrong, which is the point. The truth is with cln-alice:
+Its log says what it `sent`, what it `received` and what it did with that, and what it `believes` about each invoice: `paid`, `not paid` or `unknown`. It believes `paid` only with the preimage, and it takes every refusal of a payment for `not paid`, because Nostr Wallet Connect has no error for "maybe". When it asks, it takes `NOT_FOUND` for `not paid` too, but goes on asking while it has tries, because the payment request may still be on its way. What it believes can be wrong, which is the point. The truth is with the shop, `cln-alice` unless you chose [LND](labs.md#lnd-and-core-lightning-trade-places):
 
 ```bash
 kubectl --kubeconfig ~/.config/area21/kubeconfig.yaml -n a21-demo exec -c lightningd deploy/cln-alice -- lightning-cli --network=regtest listinvoices
+kubectl --kubeconfig ~/.config/area21/kubeconfig.yaml -n a21-demo exec -c lnd deploy/lnd-shop -- lncli --network=regtest listinvoices   # with LND as the shop
 ```
 
 It has a connection of its own to the wallet, which may spend 10,000 sat in total, and uses the relays named in it. It remembers what it did over `stop` and `start`: a request that was waiting for its answer counts as not answered, and nothing done is done again. To run other steps, remove it and add it again. All its invoices, 50 at most, are made when it is added.
@@ -149,11 +150,12 @@ Pick a case and change it from the command line. The file stays as it is.
 
 ```bash
 a21 test testcases/payments.yaml --use relay=khatru                        # another part in a slot
+a21 test testcases/payments.yaml --use shop-node=lnd --use wallet-node=cln  # the two nodes trade places
 a21 test testcases/payments.yaml --case honest --set app.1.pay=100         # another value
 a21 test testcases/payments.yaml --use relay=khatru --print > khatru.yaml  # save it as a test file, run nothing
 ```
 
-- `--use <slot>=<part>` takes the slots `chain`, `shop-node`, `wallet-node`, `relay` and `wallet`, and `zap` in a file that has one. So far only `relay` has more than one part to choose from: `strfry`, `nostr-rs-relay`, `khatru`, or [your own](own-relay.md) as `image:`, `build:`, a part file or a description.
+- `--use <slot>=<part>` takes the slots `chain`, `shop-node`, `wallet-node`, `relay` and `wallet`, and `zap` in a file that has one. `shop-node` and `wallet-node` take `lnd` or `cln`. `relay` takes `strfry`, `nostr-rs-relay`, `khatru`, or [your own](own-relay.md) as `image:`, `build:`, a part file or a description.
 - A description holds the fields of a part file, in YAML or JSON: `--use 'relay={"image": "me/my-relay:dev", "port": 7777, "env": {"LOG_LEVEL": "debug"}}'`. `role` and `name` can be left out. `parts:` in a test file takes the same. It is for your own parts, not for settings of the ones area21 ships.
 - `--set <path>=<value>` starts inside a case and counts from 1: `app.1.pay=100`, `expected.paid=0`. Added parts also go by name: `add.hostile-relay.steps.1.times=2`. The value is YAML or JSON, so `app.2='{pay: 5}'` adds a second step to a case with one, and `null` removes what is there. Numbers are whole and plain, here as in a test file: `1.5` and `010` are refused. `for=60s` changes the time of the whole file.
 - Both can be repeated and are applied in the order given, to every case that `--case` picks. A change that fits nothing, or makes a case that cannot run, is refused before a lab starts.

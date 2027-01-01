@@ -1,5 +1,6 @@
 nodeName: lnd
 alias: lnd
+role: wallet-node
 
 image:
   repository: lightninglabs/lnd

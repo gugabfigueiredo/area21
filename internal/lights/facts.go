@@ -117,15 +117,21 @@ const (
 	Failed    PaymentState = "failed"
 )
 
-// Payment is a payment as the node that sends it knows it.
+// Payment is a payment as the node that sends it knows it. Rounded is how much later than Started and Ended things may have happened,
+// for a node that leaves out fractions of a second. Tries counts how often the node began it, or is 0 when it does not say.
 type Payment struct {
 	Bolt11  string
 	Hash    string
 	Msat    int64
 	State   PaymentState
 	Started time.Time
+	Rounded time.Duration
+	Tries   int
 	Ended   time.Time
 }
+
+// begunAfter tells whether the payment can have begun after t.
+func (p Payment) begunAfter(t time.Time) bool { return p.Started.Add(p.Rounded).After(t) }
 
 // Report is everything one node knew. Asked is when a21 asked, so what happened later is not in it.
 type Report struct {

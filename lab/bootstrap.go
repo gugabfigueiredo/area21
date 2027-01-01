@@ -171,27 +171,8 @@ func (m *Manager) bootstrapCLN(ctx context.Context, kc, ns string) (Credentials,
 		return Credentials{}, err
 	}
 
-	if _, err := m.clnCLI(ctx, kc, ns, "cln-alice", "connect", bobPub, "cln-bob", "9735"); err != nil {
-		return Credentials{}, fmt.Errorf("connect cln-alice to cln-bob: %w", err)
-	}
-	// WHY: push_msat splits channel capacity 50/50 so both alice->bob and bob->alice payments work immediately.
-	out, err := m.clnCLI(ctx, kc, ns, "cln-alice", "-k", "fundchannel", "id="+bobPub, "amount=1000000", "push_msat=500000000")
-	if err != nil {
-		return Credentials{}, fmt.Errorf("fundchannel alice->bob: %w", err)
-	}
-	var channel struct {
-		TxID string `json:"txid"`
-	}
-	if err := json.Unmarshal(out, &channel); err != nil {
-		return Credentials{}, fmt.Errorf("parse fundchannel: %w", err)
-	}
-	if err := m.waitTransaction(ctx, kc, ns, channel.TxID); err != nil {
-		return Credentials{}, fmt.Errorf("fundchannel alice->bob: %w", err)
-	}
-	if _, err := m.mineBlocks(ctx, kc, ns, 6); err != nil {
-		return Credentials{}, fmt.Errorf("confirm channel: %w", err)
-	}
-	if err := m.waitChannelNormal(ctx, kc, ns, "cln-alice", bobPub); err != nil {
+	alice, bob := m.lightning(kc, ns, clnNode, clnAliceNode), m.lightning(kc, ns, clnNode, clnBobNode)
+	if err := m.joinShop(ctx, kc, ns, alice, bob, alicePub, bobPub); err != nil {
 		return Credentials{}, err
 	}
 

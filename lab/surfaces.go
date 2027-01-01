@@ -315,13 +315,10 @@ func knownPorts(part member, pod surfacePod) map[int]portFacts {
 	switch part.role {
 	case RoleChain:
 		return bitcoindPorts()
-	case RoleShopNode:
-		return withBitcoind(map[int]portFacts{
-			9735: lightningPeers(),
-			7171: {what: "Core Lightning control (REST)", openedBy: unknownSurface, question: &scan.Question{Method: "POST", Path: "/v1/getinfo"}},
-			9736: {what: "Core Lightning control (gRPC)", login: "yes, by design", openedBy: unknownSurface},
-		})
-	case RoleWalletNode:
+	case RoleShopNode, RoleWalletNode:
+		if part.component == clnNode {
+			return withBitcoind(clnPorts(part.role))
+		}
 		return withBitcoind(map[int]portFacts{
 			9735:  lightningPeers(),
 			8080:  {what: "LND control (REST)", openedBy: byLab, question: &scan.Question{Method: "GET", Path: "/v1/getinfo", Refusal: "macaroon"}},
@@ -335,6 +332,18 @@ func knownPorts(part member, pod surfacePod) map[int]portFacts {
 		return map[int]portFacts{8080: {what: "wallet control (HTTP)", encrypted: "no", openedBy: byPart, question: &scan.Question{Method: "GET", Path: "/api/apps"}}}
 	}
 	return nil
+}
+
+func clnPorts(role Role) map[int]portFacts {
+	grpc := portFacts{what: "Core Lightning control (gRPC)", login: "yes, by design", openedBy: unknownSurface}
+	if role == RoleWalletNode {
+		grpc.what, grpc.openedBy = "Core Lightning control (gRPC), where the key of a wallet may spend everything", byLab
+	}
+	return map[int]portFacts{
+		9735: lightningPeers(),
+		7171: {what: "Core Lightning control (REST)", openedBy: unknownSurface, question: &scan.Question{Method: "POST", Path: "/v1/getinfo"}},
+		9736: grpc,
+	}
 }
 
 // WHY: bitcoind opens its control ports to this machine alone unless it is told otherwise, so who opened them here is not known https://github.com/bitcoin/bitcoin/blob/v32.1/doc/JSON-RPC-interface.md#security

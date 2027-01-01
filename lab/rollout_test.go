@@ -304,7 +304,7 @@ func TestManager_DeployFailure(t *testing.T) {
 				cancel()
 			}
 			runner := &probeRunnerStub{failOn: tc.failOn, pods: `{"items":[{"metadata":{"name":"btc-1"}}]}`}
-			err := NewManager(runner, Options{}).deployFailure(ctx, &deployment{kc: "/tmp/kc.yaml", ns: "a21-demo", uses: "lnd", bitcoind: tc.before}, tc.component, tc.cause)
+			err := NewManager(runner, Options{}).deployFailure(ctx, &deployment{kc: "/tmp/kc.yaml", ns: "a21-demo", uses: "lnd", present: members{{name: "lnd", component: lndNode, role: RoleWalletNode}}, bitcoind: tc.before}, tc.component, tc.cause)
 			require.EqualError(t, err, tc.expectedError.Error())
 			var output string
 			var deployErr *DeployError
@@ -443,6 +443,8 @@ func (r *probeRunnerStub) RunInput(ctx context.Context, _ []byte, name string, a
 		return nil, errors.New("refused")
 	}
 	switch {
+	case slices.Contains(args, "lncli") && slices.Contains(args, "getinfo"):
+		return []byte(`{"identity_pubkey":"02lnd"}`), nil
 	case slices.Contains(args, "pods") && r.pods != "":
 		return []byte(r.pods), nil
 	case strings.HasSuffix(args[len(args)-1], "/.cookie"):

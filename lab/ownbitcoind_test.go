@@ -66,7 +66,8 @@ func TestManager_WaitTransaction(t *testing.T) {
 		m := NewManager(runner, Options{})
 		_, err := m.bootstrapCLN(context.Background(), "kc", "a21-demo")
 		require.NoError(t, err)
-		require.NoError(t, m.openLNDChannel(context.Background(), "kc", "a21-demo", "lnd", "03cln", "02lnd"))
+		lnd, alice := m.lightning("kc", "a21-demo", lndNode, lndNode), m.lightning("kc", "a21-demo", clnNode, clnAliceNode)
+		require.NoError(t, m.joinShop(context.Background(), "kc", "a21-demo", lnd, alice, "02lnd", "03cln"))
 		for _, txid := range []string{"f1", "f2"} {
 			i := slices.Index(runner.calls, "bitcoin-cli -datadir=/home/bitcoin/.bitcoin -regtest getrawtransaction "+txid)
 			require.Positive(t, i)
@@ -86,16 +87,18 @@ func TestCharts_BitcoindIsClosed(t *testing.T) {
 	tt := []struct {
 		name             string
 		chart            string
+		args             []string
 		expectedServices []string
 		expectedOpen     []string
 	}{
 		{name: "bitcoind part - should offer other nodes its peer port alone", chart: "bitcoind", expectedServices: []string{"p2p 18444"}},
 		{name: "cln - should offer peer ports alone", chart: "cln", expectedServices: []string{"p2p 9735", "bitcoin-p2p 18444"}, expectedOpen: []string{"--bind-addr=0.0.0.0:9735"}},
+		{name: "cln of a wallet - should offer its gRPC port too", chart: "cln", args: []string{"--set-string", "role=wallet-node"}, expectedServices: []string{"p2p 9735", "bitcoin-p2p 18444", "grpc 9736"}, expectedOpen: []string{"--bind-addr=0.0.0.0:9735", "--grpc-host=0.0.0.0"}},
 		{name: "lnd - should offer peer ports and its own control ports", chart: "lnd", expectedServices: []string{"p2p 9735", "bitcoin-p2p 18444", "rest 8080", "grpc 10009"}, expectedOpen: []string{"--listen=0.0.0.0:9735", "--rpclisten=0.0.0.0:10009", "--restlisten=0.0.0.0:8080"}},
 	}
 	for _, tc := range tt {
 		t.Run(tc.name, func(t *testing.T) {
-			out := renderChart(t, tc.chart)
+			out := renderChart(t, tc.chart, tc.args...)
 			var services []string
 			for _, match := range regexp.MustCompile(`- name: (\S+)\s+port: (\d+)`).FindAllStringSubmatch(out, -1) {
 				services = append(services, match[1]+" "+match[2])
@@ -104,7 +107,7 @@ func TestCharts_BitcoindIsClosed(t *testing.T) {
 			assert.Equal(t, tc.expectedOpen, regexp.MustCompile(`--\S*0\.0\.0\.0\S*`).FindAllString(out, -1))
 			assert.Contains(t, out, "-zmqpubrawblock=tcp://127.0.0.1:28332\n")
 			assert.Contains(t, out, "-zmqpubrawtx=tcp://127.0.0.1:28333\n")
-			for _, opening := range []string{"rpcallowip", "rpcbind", "rpcuser", "rpcpass", "rpcauth", "clnrest-host", "grpc-host", "hostNetwork", "hostPort"} {
+			for _, opening := range []string{"rpcallowip", "rpcbind", "rpcuser", "rpcpass", "rpcauth", "clnrest-host", "hostNetwork", "hostPort"} {
 				assert.NotContains(t, out, opening)
 			}
 		})

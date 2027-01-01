@@ -13,12 +13,11 @@ import (
 
 const (
 	lndNode         = "lnd"
-	lndChannelSeam  = "cln<->lnd"
 	lndTLSCertPath  = "/root/.lnd/tls.cert"
 	lndMacaroonPath = "/root/.lnd/data/chain/bitcoin/regtest/admin.macaroon"
 )
 
-func (m *Manager) installLND(ctx context.Context, kc, ns, name string, charts labCharts, manifest versions.Manifest, peers []string) error {
+func (m *Manager) installLND(ctx context.Context, kc, ns, name string, role Role, charts labCharts, manifest versions.Manifest, peers []string) error {
 	comp, ok := manifest.Components["lnd"]
 	if !ok {
 		return errors.New("install lnd: component missing from manifest")
@@ -29,6 +28,7 @@ func (m *Manager) installLND(ctx context.Context, kc, ns, name string, charts la
 	}
 	args := m.partArgs(kc, ns, name, charts, "lnd",
 		"--set-string", "nodeName="+name,
+		"--set-string", "role="+string(role),
 		"--set-string", "alias="+name,
 		"--set-string", "image.repository="+comp.Repository,
 		"--set-string", "image.tag="+comp.Tag,
@@ -40,19 +40,7 @@ func (m *Manager) installLND(ctx context.Context, kc, ns, name string, charts la
 	return nil
 }
 
-func (m *Manager) bootstrapLND(ctx context.Context, kc, ns, node string, creds *Credentials) error {
-	if err := m.fundLND(ctx, kc, ns, node); err != nil {
-		return err
-	}
-	pub, err := m.lndPubKey(ctx, kc, ns, node)
-	if err != nil {
-		return err
-	}
-	if creds.CLNAlicePubKey != "" {
-		if err := m.openLNDChannel(ctx, kc, ns, node, creds.CLNAlicePubKey, pub); err != nil {
-			return &DeployError{Component: lndChannelSeam, Err: err}
-		}
-	}
+func (m *Manager) readLNDAccess(ctx context.Context, kc, ns, node string, creds *Credentials) error {
 	cert, err := m.lndFile(ctx, kc, ns, node, lndTLSCertPath)
 	if err != nil {
 		return err
@@ -61,47 +49,8 @@ func (m *Manager) bootstrapLND(ctx context.Context, kc, ns, node string, creds *
 	if err != nil {
 		return err
 	}
-	creds.LNDPubKey = pub
 	creds.LNDTLSCert = string(cert)
 	creds.LNDMacaroonHex = hex.EncodeToString(macaroon)
-	return nil
-}
-
-func (m *Manager) joinRunningLND(ctx context.Context, kc, ns, node, alicePub string) error {
-	height, err := m.blockCount(ctx, kc, ns)
-	if err != nil {
-		return err
-	}
-	if err := m.waitLNDFunded(ctx, kc, ns, node, height); err != nil {
-		return fmt.Errorf("wait for lnd funds at height %d: %w", height, err)
-	}
-	pub, err := m.lndPubKey(ctx, kc, ns, node)
-	if err != nil {
-		return err
-	}
-	return m.openLNDChannel(ctx, kc, ns, node, alicePub, pub)
-}
-
-func (m *Manager) fundLND(ctx context.Context, kc, ns, node string) error {
-	var addr struct {
-		Address string `json:"address"`
-	}
-	if err := m.lndJSON(ctx, kc, ns, node, &addr, "newaddress", "p2wkh"); err != nil {
-		return err
-	}
-	if addr.Address == "" {
-		return errors.New("lnd newaddress returned no address")
-	}
-	if _, err := m.bitcoinCLI(ctx, kc, ns, "sendtoaddress", addr.Address, "10"); err != nil {
-		return fmt.Errorf("fund lnd: %w", err)
-	}
-	height, err := m.mineBlocks(ctx, kc, ns, 6)
-	if err != nil {
-		return fmt.Errorf("confirm lnd funding: %w", err)
-	}
-	if err := m.waitLNDFunded(ctx, kc, ns, node, height); err != nil {
-		return fmt.Errorf("wait for lnd funds at height %d: %w", height, err)
-	}
 	return nil
 }
 
@@ -116,32 +65,6 @@ func (m *Manager) lndPubKey(ctx context.Context, kc, ns, node string) (string, e
 		return "", errors.New("lnd getinfo returned no identity_pubkey")
 	}
 	return info.PubKey, nil
-}
-
-func (m *Manager) openLNDChannel(ctx context.Context, kc, ns, node, alicePub, lndPub string) error {
-	if _, err := m.lndCLI(ctx, kc, ns, node, "connect", alicePub+"@cln-alice:9735"); err != nil {
-		return fmt.Errorf("connect lnd to cln-alice: %w", err)
-	}
-	// WHY: push_amt splits channel capacity 50/50 so payments work in both directions immediately.
-	var channel struct {
-		TxID string `json:"funding_txid"`
-	}
-	if err := m.lndJSON(ctx, kc, ns, node, &channel, "openchannel", "--node_key="+alicePub, "--local_amt=1000000", "--push_amt=500000"); err != nil {
-		return fmt.Errorf("open channel lnd->cln-alice: %w", err)
-	}
-	if err := m.waitTransaction(ctx, kc, ns, channel.TxID); err != nil {
-		return fmt.Errorf("open channel lnd->cln-alice: %w", err)
-	}
-	if _, err := m.mineBlocks(ctx, kc, ns, 6); err != nil {
-		return fmt.Errorf("confirm lnd channel: %w", err)
-	}
-	if err := m.waitLNDChannelActive(ctx, kc, ns, node, alicePub); err != nil {
-		return fmt.Errorf("wait for active channel lnd->cln-alice: %w", err)
-	}
-	if err := m.waitChannelNormal(ctx, kc, ns, "cln-alice", lndPub); err != nil {
-		return fmt.Errorf("wait for cln-alice channel to lnd: %w", err)
-	}
-	return nil
 }
 
 func (m *Manager) waitLNDFunded(ctx context.Context, kc, ns, node string, height int) error {

@@ -4,11 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"maps"
 	"slices"
-	"strconv"
 
 	"github.com/gugabfigueiredo/area21/internal/app"
 	"github.com/gugabfigueiredo/area21/versions"
@@ -74,10 +72,14 @@ func (m *Manager) deployApp(ctx context.Context, d *deployment) (string, error) 
 	if err != nil {
 		return AppPart, fmt.Errorf("%w: name the invoices: %w", ErrLabFault, err)
 	}
+	shop, software, ok := m.shop(d.kc, d.ns, d.present)
+	if !ok {
+		return AppPart, fmt.Errorf("%w: no shop for %s", ErrInvalidParts, name)
+	}
 	for i, sat := range settings.Steps.Prices() {
-		invoice, err := m.shopInvoice(ctx, d.kc, d.ns, fmt.Sprintf("a21-%s-%s-%d", name, batch[:8], i+1), sat)
+		invoice, err := shop.invoice(ctx, fmt.Sprintf("a21-%s-%s-%d", name, batch[:8], i+1), sat)
 		if err != nil {
-			return "cln", err
+			return software, err
 		}
 		settings.Invoices = append(settings.Invoices, invoice)
 	}
@@ -179,19 +181,4 @@ func readProgress(raw []byte) Progress {
 		out.Purchases = append(out.Purchases, *asked[number])
 	}
 	return out
-}
-
-func (m *Manager) shopInvoice(ctx context.Context, kc, ns, label string, sat int) (app.Invoice, error) {
-	out, err := m.clnCLI(ctx, kc, ns, clnAliceNode, "invoice", strconv.Itoa(sat*1000), label, "area21 shop")
-	if err != nil {
-		return app.Invoice{}, fmt.Errorf("cln-alice invoice: %w", err)
-	}
-	var invoice app.Invoice
-	if err := json.Unmarshal(out, &invoice); err != nil {
-		return app.Invoice{}, fmt.Errorf("cln-alice parse invoice: %w", err)
-	}
-	if invoice.Bolt11 == "" || invoice.Hash == "" {
-		return app.Invoice{}, errors.New("cln-alice returned an incomplete invoice")
-	}
-	return invoice, nil
 }

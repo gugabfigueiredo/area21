@@ -6,7 +6,9 @@ image:
 
 name: alby-hub
 node: lnd
+backend: LND
 lndPort: 10009
+clnPort: 9736
 network: regtest
 relay: ws://strfry.example.com:7777
 secretName: alby-hub-secrets
