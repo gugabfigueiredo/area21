@@ -1,22 +1,59 @@
 # area21 (`a21`)
 
-Kubernetes-native, ephemeral testlab and staging harness for Bitcoin, Lightning, and Nostr applications.
+Kubernetes-native, ephemeral testlab for Bitcoin, Lightning, and Nostr applications.
+
+> **Beta, in open development.** Nothing here is final: commands, test files, the Go package and the results format change without notice and without a way to move old files over. There is no release yet, only `main`.
 
 See [docs/architecture.md](docs/architecture.md) for design invariants, kubeconfig isolation, networking, and runtime constraints.
 
+## Status
+
+What works today, each part run in a live lab:
+
+- a private Bitcoin chain (regtest) with Bitcoin Core, LND, Core Lightning, Nostr relays, zaps and Alby Hub over Nostr Wallet Connect
+- adding, removing, stopping and starting parts while the lab runs, and several nodes, wallets and apps side by side
+- a relay that works against its users, and a simulated app that pays
+- warning lights and test cases for payments, with the results in Grafana
+
+What is missing:
+
+- your own app in a test case: a test file can only name the simulated app, and no relay that runs on your machine
+- test cases for anything but payments
+- Core Lightning behind the wallet, and LND as the shop
+- HTTPS and WSS inside the lab
+- other machines: it has been run on one Linux x86-64 computer only
+
+Small defects that were found and left are in [docs/known-issues.md](docs/known-issues.md).
+
+**What a passed test means.** The app did what the case expects, once, in this lab. It does not prove that the app is safe with real money. Use the lab with its own test coins and with keys made for it, never with a real seed, a real key or a wallet that holds money.
+
+Reports of a case that gives the wrong verdict are the most useful thing to send, with the test file and the output of the run.
+
 ## Prerequisites
 
-Install pinned tools via [mise](https://mise.jdx.dev):
+You need Docker, [mise](https://mise.jdx.dev) and a clone of this repository. In the clone, install the pinned tools (`go`, `helm`, `k3d`, `kubectl`) and switch them on in this shell:
 
 ```bash
-mise install
+mise trust && mise install
+export PATH=~/go/bin:$PATH      # a21 goes here; before mise, which restores PATH when you leave the clone
+eval "$(mise activate bash)"    # or zsh; put both lines in your shell's startup file to keep them
 ```
 
-Install `a21` into `$GOBIN` and create the isolated local `k3d` cluster once (never touches `~/.kube/config`, works from any directory):
+Install `a21` and create its own local `k3d` cluster, once. It never touches `~/.kube/config`:
 
 ```bash
-go install ./cmd/a21
+GOBIN=~/go/bin go install ./cmd/a21
 a21 cluster init
+a21 doctor
+```
+
+mise switches these tools on only inside the clone. To use `a21` in other folders, have `helm`, `k3d` and `kubectl` on your PATH there too.
+
+The images of the `khatru` relay and of the zap service are not published. Build them in the clone before a lab uses them, once for each cluster, and again if a lab says that the registry is unavailable (nodes delete unused images when the disk is almost full):
+
+```bash
+a21 relay build    # for --relay khatru
+a21 zap build      # for --profile zaps
 ```
 
 ## CLI Usage
@@ -60,8 +97,7 @@ a21 verify --parts bitcoind,khatru
 a21 verify --profile lightning
 a21 verify --profile lightning --override lnd=v0.21.8-beta   # an older version works the same way
 
-# Build and import the zap service, then prove a NIP-57 zap end to end (one scorecard row per relay)
-a21 zap build
+# Prove a NIP-57 zap end to end (one scorecard row per relay)
 a21 verify --profile zaps
 a21 verify --profile zaps --relay khatru
 
@@ -69,8 +105,7 @@ a21 verify --profile zaps --relay khatru
 a21 verify --profile nwc
 a21 verify --profile nwc --wallet alby-hub --relay khatru
 
-# Build and import the programmable NIP-42 relay locally, then verify NIP-42 AUTH
-a21 relay build
+# Verify NIP-42 AUTH on our programmable relay
 a21 verify --profile nostr --relay khatru --require-auth
 
 # Cluster-wide Prometheus + Pushgateway + Loki + Grafana OSS: scorecard, lab state and logs
@@ -279,7 +314,7 @@ The `bitcoind` part is the only miner of a lab. Outside there are many, so one t
 area21 does not repair it. Mine one block and wait about a minute, so that the miner has its peers back and accepts transactions. Then hand the transaction to the node's own `bitcoind` again, which announces it again; here for LND, and with `deploy/cln-alice` for CLN:
 
 ```bash
-kubectl -n a21-demo exec deploy/lnd -c bitcoind -- sh -c \
+kubectl --kubeconfig ~/.config/area21/kubeconfig.yaml -n a21-demo exec deploy/lnd -c bitcoind -- sh -c \
   'bitcoin-cli -datadir=/bitcoin -regtest sendrawtransaction $(bitcoin-cli -datadir=/bitcoin -regtest getrawtransaction <txid>)'
 ```
 
@@ -332,3 +367,7 @@ _ = env.Endpoints.NostrRelayWS
 ```
 
 `Relay: "build:./my-relay"` and `Parts: []string{"bitcoind", "./my-relay.yaml"}` work here too.
+
+## License
+
+[MIT](LICENSE). The programs that the lab starts, such as Bitcoin Core, LND, strfry and Grafana, are downloaded as images and keep their own licenses.
