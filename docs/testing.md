@@ -40,7 +40,7 @@ steps:
   - pay: 21                  # sat, for one invoice of the shop
     times: 3                 # purchases like this one, one after another; default 1
     wait: 5s                 # before each of them; default 0s
-    # every: 1m              # instead of wait: from the start of one purchase to the start of the next, at least
+    # every: 1m              # instead of wait, with times: from the start of one of them to the start of the next, at least
     within: 10s              # how long each try may take, reaching a relay included; default 30s
     no-answer: same-invoice  # what it does then; default give-up
     tries: 2                 # how often it does that; default 1
@@ -145,7 +145,7 @@ cases:
       - {at: 5s, stop: wallet, for: 3s}  # at: after the app was started; for: until a21 starts it again
 ```
 
-`stop` takes the name of a part, or its job when one part alone does it, so that the case still holds with another part there. Relays and Lightning nodes cannot be stopped in a case yet, because `a21` learns from them what happened, and neither can the app under test. A part needs some seconds to stop and to get ready, so it is away longer than `for`. With `waiting-shop` in the lab, a restart counts only when a payment of the app was under way until the part was gone, by what the nodes say; otherwise the case is inconclusive. Without it, `a21` can only tell whether the app was in the middle of a purchase.
+`stop` takes the name of a part, or its job when one part alone does it, so that the case still holds with another part there. Relays and Lightning nodes cannot be stopped in a case yet, because `a21` learns from them what happened, and neither can the app under test. A part needs some seconds to stop and to get ready, so it is away longer than `for`. With `waiting-shop` in the lab, a restart counts only when a payment of the app was under way until the part was gone, by what the nodes say; otherwise the case is inconclusive. So a wallet that finishes its payments before it stops needs a longer `hold`, or nothing hangs across the restart. A part that is not ready 3 minutes after its start counts as broken, on a slow machine too. Without `waiting-shop`, `a21` can only tell whether the app was in the middle of a purchase.
 
 Outages run by the clock and not by what the app does, so give the app a pace with `every` when there are several: without it, a purchase that ends early moves all later ones. `testcases/outages.yaml` uses this: the app buys six times, and during each payment the wallet restarts while `waiting-shop` holds the money. Six times, because such a fault can depend on a race inside the wallet, and one good run would prove little. The shop takes the money 15 s after it arrived, and a wallet has to know of it 30 s after the app asked. The app begins a purchase every 45 s, so each restart falls into its payment whatever the wallet said about the one before. The case before it is the same without the restarts, so the two together tell whether they make the difference. `--use wallet-node=cln` runs both with the wallet on Core Lightning.
 

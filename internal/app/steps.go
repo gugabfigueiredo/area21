@@ -21,6 +21,7 @@ const (
 	defaultWithin = wait.Time(30 * time.Second)
 	mostInvoices  = 50
 	mostSat       = 100_000_000
+	longest       = wait.Time(24 * time.Hour)
 )
 
 // Step is one or more purchases of the same price. Within is how long the app waits for each answer,
@@ -69,6 +70,8 @@ func (s Step) validate() error {
 		return errors.New("times and tries cannot be negative")
 	case s.Wait < 0 || s.Within < 0 || s.Every < 0:
 		return errors.New("wait, every and within cannot be negative")
+	case max(s.Wait, s.Within, s.Every) > longest:
+		return errors.New("wait, every and within can be 24h at most")
 	case s.Every > 0 && s.Times < 2:
 		return errors.New("every is the time from one purchase to the next; set times to 2 or more")
 	case s.Every > 0 && s.Wait > 0:

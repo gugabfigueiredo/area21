@@ -395,6 +395,14 @@ func TestApp_StartedAgain(t *testing.T) {
 		log := runApp(t, relay.settings(Steps{{Pay: 21, Wait: wait.Time(time.Hour)}}), book, "all steps done")
 		assert.Equal(t, []string{"0 unknown: it stopped before an answer came"}, log.beliefs())
 	})
+	t.Run("purchases done at a pace - should not wait for them again", func(t *testing.T) {
+		t.Parallel()
+		relay, book := newRelay(t, answer{result: map[string]any{"preimage": preimage(2)}}), filepath.Join(t.TempDir(), "book")
+		require.NoError(t, os.WriteFile(book, []byte(`{"purchases":[{"rounds":1,"done":true},{"rounds":1,"done":true},{}]}`), 0o600))
+		log := runApp(t, relay.settings(Steps{{Pay: 21, Times: 3, Every: wait.Time(time.Hour), Within: short}}), book, "all steps done")
+		assert.Equal(t, []string{"pay_invoice 2"}, relay.asked())
+		assert.Equal(t, []string{"2 paid: wallet answered with the preimage"}, log.beliefs())
+	})
 	t.Run("stopped while it waited - should go on with what it does without an answer", func(t *testing.T) {
 		t.Parallel()
 		settled := answer{result: map[string]any{"state": "settled", "preimage": preimage(0)}}

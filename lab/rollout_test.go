@@ -25,6 +25,7 @@ func TestManager_InstallRelease(t *testing.T) {
 		helmTimesOut  time.Duration
 		expectedAfter time.Duration
 		expectedError error
+		expectedBlame bool
 	}{
 		{
 			name:          "container crash-loops - should stop waiting and report its last log line",
@@ -32,12 +33,14 @@ func TestManager_InstallRelease(t *testing.T) {
 			pods:          `{"items":[{"metadata":{"name":"lnd-1"},"status":{"containerStatuses":[{"name":"lnd","restartCount":2,"state":{"waiting":{"reason":"CrashLoopBackOff"}}}]}}]}`,
 			logs:          "starting\neither bitcoin.active or litecoin.active must be set\n\n",
 			expectedError: errors.New("lnd keeps crashing: either bitcoin.active or litecoin.active must be set"),
+			expectedBlame: true,
 		},
 		{
 			name:          "command does not exist - should report why it never ran",
 			expectedAfter: 3 * time.Second,
 			pods:          `{"items":[{"metadata":{"name":"lnd-1"},"status":{"containerStatuses":[{"name":"lnd","restartCount":2,"state":{"waiting":{"reason":"CrashLoopBackOff"}},"lastState":{"terminated":{"message":"exec: \"--verbose\": executable file not found in $PATH"}}}]}}]}`,
 			expectedError: errors.New(`lnd keeps crashing: exec: "--verbose": executable file not found in $PATH`),
+			expectedBlame: true,
 		},
 		{
 			name:          "image has no command - should say so after the grace period",
@@ -105,6 +108,7 @@ func TestManager_InstallRelease(t *testing.T) {
 				} else {
 					require.NoError(t, err)
 				}
+				assert.Equal(t, tc.expectedBlame, errors.As(err, new(partFailure)))
 				assert.Equal(t, tc.expectedAfter, time.Since(start))
 			})
 		})

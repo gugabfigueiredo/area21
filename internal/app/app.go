@@ -126,6 +126,9 @@ func (a *App) Run(ctx context.Context) error {
 	defer cancel()
 	var began time.Time
 	for i, p := range a.purchases {
+		if a.book.Purchases[p.number-1].Done {
+			continue
+		}
 		if i > 0 && a.purchases[i-1].step == p.step {
 			pause(ctx, time.Until(began.Add(time.Duration(p.Every))))
 		}
@@ -144,9 +147,6 @@ func (a *App) Run(ctx context.Context) error {
 
 func (a *App) buy(ctx context.Context, p purchase) error {
 	e, invoice := &a.book.Purchases[p.number-1], a.invoices[p.number-1]
-	if e.Done {
-		return nil
-	}
 	log := a.log.With("purchase", p.number, "step", p.step, "sat", p.Pay)
 	if e.Rounds == 0 {
 		pause(ctx, time.Duration(p.Wait))
